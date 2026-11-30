@@ -4,9 +4,13 @@ import path from "node:path";
 import * as configModule from "../src/config.ts";
 import {
   assertConfigSafeForBuild,
+  type ConfigValidationResult,
   DEFAULT_INTERFACE,
   DEFAULT_MAX_RESPONSE_BYTES,
   defineConfig,
+  type ResolvedHeaderSource,
+  type ResolvedServiceConfig,
+  type ResolvedServiceRequestResult,
   resolveServiceRequestConfig,
   validateConfig,
   validateDestinationUrl,
@@ -1771,5 +1775,302 @@ describe("own-property security opt-ins (absent, inherited, and own)", () => {
         );
       }
     }
+  });
+});
+
+describe("canonical URL size parity and name-first runtime header checks", () => {
+  // Each "é" is 2 raw UTF-8 bytes and 6 canonical bytes ("%C3%A9") after URL normalization.
+  const HTTPS_BASE = "https://example.com/"; // 20 bytes: 338 é → canonical exactly 2048 bytes
+  const LOOPBACK_BASE = "http://127.0.0.1:8787/"; // 22 bytes: 337 é → canonical 2044 bytes
+  const rawUrlFor = (base: string, count: number) => `${base}${"é".repeat(count)}`;
+  const canonicalUrlFor = (base: string, count: number) => `${base}${"%C3%A9".repeat(count)}`;
+  const HTTPS_SIZE_CLASSES = [
+    { count: 338, accepted: true },
+    { count: 339, accepted: false },
+    { count: 400, accepted: false },
+  ] as const;
+
+  type Summary = {
+    readonly ok: boolean;
+    readonly url?: unknown;
+    readonly issues?: readonly { readonly code: string; readonly field: string }[];
+  };
+
+  function summarizeConfig(result: ConfigValidationResult): Summary {
+    return result.ok
+      ? { ok: true, url: result.config.services[0]?.url }
+      : { ok: false, issues: result.issues.map(({ code, field }) => ({ code, field })) };
+  }
+
+  function summarizeRequest(result: ResolvedServiceRequestResult): Summary {
+    return result.ok
+      ? { ok: true, url: result.url }
+      : { ok: false, issues: result.issues.map(({ code, field }) => ({ code, field })) };
+  }
+
+  function validatedHttpsService(): ResolvedServiceConfig {
+    const valid = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: makeUuidV4() }],
+    });
+    if (!valid.ok || valid.config.services[0] === undefined) {
+      throw new Error("valid fixture refused");
+    }
+    return valid.config.services[0];
+  }
+
+  test("applies the 2048-byte cap to the canonical HTTPS URL in shared and service scope with and without loopback opt-ins", () => {
+    for (const { count, accepted } of HTTPS_SIZE_CLASSES) {
+      const rawUrl = rawUrlFor(HTTPS_BASE, count);
+      const canonical = canonicalUrlFor(HTTPS_BASE, count);
+      expect(Buffer.byteLength(rawUrl)).toBeLessThanOrEqual(2048);
+      expect(Buffer.byteLength(canonical) <= 2048).toBe(accepted);
+
+      const cases = [
+        {
+          label: "shared, no opt-in",
+          field: "url",
+          input: { mode: "bundled", url: rawUrl, services: [{ uuid: makeUuidV4() }] },
+        },
+        {
+          label: "shared { value }, no opt-in",
+          field: "url",
+          input: { mode: "bundled", url: { value: rawUrl }, services: [{ uuid: makeUuidV4() }] },
+        },
+        {
+          label: "shared, consumer own opt-in",
+          field: "url",
+          input: {
+            mode: "bundled",
+            url: rawUrl,
+            services: [{ uuid: makeUuidV4(), allowLoopbackHttp: true }],
+          },
+        },
+        {
+          label: "shared, root own opt-in",
+          field: "url",
+          input: {
+            mode: "bundled",
+            allowLoopbackHttp: true,
+            url: rawUrl,
+            services: [{ uuid: makeUuidV4() }],
+          },
+        },
+        {
+          label: "service, no opt-in",
+          field: "services[0].url",
+          input: { mode: "bundled", services: [{ uuid: makeUuidV4(), url: rawUrl }] },
+        },
+        {
+          label: "service, own opt-in",
+          field: "services[0].url",
+          input: {
+            mode: "bundled",
+            services: [{ uuid: makeUuidV4(), url: rawUrl, allowLoopbackHttp: true }],
+          },
+        },
+        {
+          label: "service, root own opt-in",
+          field: "services[0].url",
+          input: {
+            mode: "bundled",
+            allowLoopbackHttp: true,
+            services: [{ uuid: makeUuidV4(), url: rawUrl }],
+          },
+        },
+      ];
+
+      const observed = cases.map(({ label, input }) => ({
+        label,
+        ...summarizeConfig(validateConfig(input)),
+      }));
+      const expected = cases.map(({ label, field }) =>
+        accepted
+          ? { label, ok: true, url: { kind: "value", value: canonical } }
+          : { label, ok: false, issues: [{ code: "invalid_url", field }] },
+      );
+      expect({ count, observed }).toEqual({ count, observed: expected });
+
+      for (const allowLoopbackHttp of [false, true]) {
+        const direct = validateDestinationUrl(rawUrl, { allowLoopbackHttp });
+        expect({
+          count,
+          allowLoopbackHttp,
+          ok: direct.ok,
+          value: direct.ok ? direct.url : direct.code,
+        }).toEqual({
+          count,
+          allowLoopbackHttp,
+          ok: accepted,
+          value: accepted ? canonical : "invalid_url",
+        });
+      }
+    }
+  });
+
+  test("checks a shared loopback URL's canonical size once at the root before per-consumer permission", () => {
+    const optedIn = { uuid: makeUuidV4(), allowLoopbackHttp: true };
+    const plain = { uuid: makeUuidV4() };
+
+    const overCap = rawUrlFor(LOOPBACK_BASE, 400);
+    expect(Buffer.byteLength(overCap)).toBeLessThanOrEqual(2048);
+    for (const services of [[optedIn], [optedIn, plain], [plain]]) {
+      const result = validateConfig({ mode: "bundled", url: overCap, services });
+      expect(summarizeConfig(result)).toEqual({
+        ok: false,
+        issues: [{ code: "invalid_url", field: "url" }],
+      });
+    }
+
+    const underCap = rawUrlFor(LOOPBACK_BASE, 337);
+    const underCapCanonical = canonicalUrlFor(LOOPBACK_BASE, 337);
+    expect(Buffer.byteLength(underCapCanonical)).toBeLessThanOrEqual(2048);
+    expect(
+      summarizeConfig(validateConfig({ mode: "bundled", url: underCap, services: [optedIn] })),
+    ).toEqual({ ok: true, url: { kind: "value", value: underCapCanonical } });
+    expect(
+      summarizeConfig(
+        validateConfig({ mode: "bundled", url: underCap, services: [optedIn, plain] }),
+      ),
+    ).toEqual({ ok: false, issues: [{ code: "https_required", field: "services[1].url" }] });
+    expect(
+      summarizeConfig(validateConfig({ mode: "bundled", url: underCap, services: [plain] })),
+    ).toEqual({ ok: false, issues: [{ code: "https_required", field: "url" }] });
+  });
+
+  test("applies the same canonical size and transport rules to runtime literals, env references, and validated destinations", () => {
+    const base = validatedHttpsService();
+
+    for (const { count, accepted } of HTTPS_SIZE_CLASSES) {
+      const rawUrl = rawUrlFor(HTTPS_BASE, count);
+      const canonical = canonicalUrlFor(HTTPS_BASE, count);
+      const expected = accepted
+        ? { ok: true, url: canonical }
+        : { ok: false, issues: [{ code: "invalid_url", field: "url" }] };
+
+      for (const allowLoopbackHttp of [false, true]) {
+        const literal = resolveServiceRequestConfig(
+          { ...base, allowLoopbackHttp, url: { kind: "value", value: rawUrl } },
+          { env: {} },
+        );
+        const reference = resolveServiceRequestConfig(
+          { ...base, allowLoopbackHttp, url: { kind: "ref", ref: "CANONICAL_BASE_URL" } },
+          { env: { CANONICAL_BASE_URL: rawUrl } },
+        );
+        expect({ count, allowLoopbackHttp, literal: summarizeRequest(literal) }).toEqual({
+          count,
+          allowLoopbackHttp,
+          literal: expected,
+        });
+        expect({ count, allowLoopbackHttp, reference: summarizeRequest(reference) }).toEqual({
+          count,
+          allowLoopbackHttp,
+          reference: expected,
+        });
+      }
+
+      // A destination accepted by config validation is accepted by the runtime resolver.
+      for (const input of [
+        { mode: "bundled", url: rawUrl, services: [{ uuid: makeUuidV4() }] },
+        { mode: "bundled", services: [{ uuid: makeUuidV4(), url: rawUrl }] },
+      ]) {
+        const validated = validateConfig(input);
+        expect(validated.ok).toBe(accepted);
+        if (validated.ok && validated.config.services[0]) {
+          expect(
+            summarizeRequest(
+              resolveServiceRequestConfig(validated.config.services[0], { env: {} }),
+            ),
+          ).toEqual({ ok: true, url: canonical });
+        }
+      }
+    }
+
+    // Transport rule at runtime: loopback HTTP only with the service's own opt-in.
+    for (const allowLoopbackHttp of [false, true]) {
+      const expected = allowLoopbackHttp
+        ? { ok: true, url: "http://127.0.0.1:8787/trpc" }
+        : { ok: false, issues: [{ code: "https_required", field: "url" }] };
+      const literal = resolveServiceRequestConfig(
+        {
+          ...base,
+          allowLoopbackHttp,
+          url: { kind: "value", value: "http://127.0.0.1:8787/trpc/" },
+        },
+        { env: {} },
+      );
+      const reference = resolveServiceRequestConfig(
+        { ...base, allowLoopbackHttp, url: { kind: "ref", ref: "LOOPBACK_BASE_URL" } },
+        { env: { LOOPBACK_BASE_URL: "http://127.0.0.1:8787/trpc/" } },
+      );
+      expect(summarizeRequest(literal)).toEqual(expected);
+      expect(summarizeRequest(reference)).toEqual(expected);
+    }
+  });
+
+  test("runtime refuses an own Authorization header name before reading or omitting an undefined value", () => {
+    const base = validatedHttpsService();
+
+    for (const enumerable of [true, false]) {
+      for (const key of ["Authorization", "authorization", "AUTHORIZATION"]) {
+        const headers: Record<string, ResolvedHeaderSource> = {};
+        Object.defineProperty(headers, key, { value: undefined, enumerable });
+        expect(Object.hasOwn(headers, key)).toBe(true);
+
+        const runtime = resolveServiceRequestConfig({ ...base, headers }, { env: {} });
+        expect({ enumerable, key, runtime: summarizeRequest(runtime) }).toEqual({
+          enumerable,
+          key,
+          runtime: {
+            ok: false,
+            issues: [{ code: "authorization_header_forbidden", field: "headers.authorization" }],
+          },
+        });
+
+        const raw = validateConfig({
+          mode: "bundled",
+          url: "https://example.com/trpc",
+          headers,
+          services: [{ uuid: makeUuidV4() }],
+        });
+        expect({ enumerable, key, raw: summarizeConfig(raw) }).toEqual({
+          enumerable,
+          key,
+          raw: {
+            ok: false,
+            issues: [{ code: "authorization_header_forbidden", field: "headers.authorization" }],
+          },
+        });
+      }
+    }
+  });
+
+  test("runtime applies the raw config's name-only header rules before reading any value", () => {
+    const base = validatedHttpsService();
+
+    const invalidName: Record<string, ResolvedHeaderSource> = {};
+    Object.defineProperty(invalidName, "bad header", { value: undefined, enumerable: false });
+    expect(
+      summarizeRequest(resolveServiceRequestConfig({ ...base, headers: invalidName }, { env: {} })),
+    ).toEqual({ ok: false, issues: [{ code: "invalid_header_name", field: "headers" }] });
+
+    const duplicate: Record<string, ResolvedHeaderSource> = {
+      "X-Tenant": { kind: "value", value: "alpha" },
+      "x-tenant": { kind: "value", value: "beta" },
+    };
+    expect(
+      summarizeRequest(resolveServiceRequestConfig({ ...base, headers: duplicate }, { env: {} })),
+    ).toEqual({
+      ok: false,
+      issues: [{ code: "duplicate_header_name", field: "headers.x-tenant" }],
+    });
+
+    // A valid name with an undefined value is still omitted, as before.
+    const optionalGap: Record<string, ResolvedHeaderSource> = {};
+    Object.defineProperty(optionalGap, "X-Trace", { value: undefined, enumerable: true });
+    const omitted = resolveServiceRequestConfig({ ...base, headers: optionalGap }, { env: {} });
+    expect(omitted.ok).toBe(true);
+    if (omitted.ok) expect(Object.hasOwn(omitted.headers, "X-Trace")).toBe(false);
   });
 });

@@ -183,6 +183,19 @@ type UrlValidationResult =
   | { readonly ok: true; readonly url: string }
   | { readonly ok: false; readonly code: ConfigRefusalCode; readonly message: string };
 
+/** HTTPS is always permitted; loopback HTTP needs an own `allowLoopbackHttp: true`. */
+type UrlTransport = "https" | "loopback_http";
+
+type ParsedDestinationUrl =
+  | { readonly ok: true; readonly url: string; readonly transport: UrlTransport }
+  | { readonly ok: false; readonly code: ConfigRefusalCode };
+
+type UrlSourceInput =
+  | { readonly kind: "value"; readonly value: string; readonly transport: UrlTransport }
+  | { readonly kind: "ref"; readonly ref: string };
+
+type HeaderNameRefusal = { readonly code: ConfigRefusalCode; readonly segment?: string };
+
 type RawValueOrRef =
   | { readonly kind: "value"; readonly value: string }
   | { readonly kind: "ref"; readonly ref: string; readonly optional: boolean };
@@ -350,6 +363,64 @@ function hasForbiddenUrlPath(rawUrl: string): boolean {
 }
 
 /**
+ * The single parse and normalization step for every destination URL: config
+ * values (shared or per service), runtime literals and resolved environment
+ * references. Both the raw input and the canonical URL it produces must fit the
+ * 2048-byte cap. Returns the canonical URL with its transport; loopback
+ * permission is applied per consumer by `transportRefusal`.
+ */
+function parseDestinationUrl(rawUrl: unknown): ParsedDestinationUrl {
+  if (
+    typeof rawUrl !== "string" ||
+    rawUrl.length === 0 ||
+    utf8ByteLength(rawUrl) > MAX_URL_BYTES ||
+    hasUrlControlOrSpace(rawUrl)
+  ) {
+    return { ok: false, code: "invalid_url" };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, code: "invalid_url" };
+  }
+
+  if (parsed.username !== "" || parsed.password !== "") {
+    return { ok: false, code: "url_credentials_forbidden" };
+  }
+  if (parsed.search !== "" || parsed.hash !== "" || rawUrl.includes("?") || rawUrl.includes("#")) {
+    return { ok: false, code: "url_query_or_hash_forbidden" };
+  }
+
+  let transport: UrlTransport;
+  if (parsed.protocol === "https:") {
+    transport = "https";
+  } else if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    transport = "loopback_http";
+  } else {
+    return { ok: false, code: "https_required" };
+  }
+
+  if (hasForbiddenUrlPath(rawUrl)) {
+    return { ok: false, code: "url_path_traversal_forbidden" };
+  }
+
+  const canonical = `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+  if (utf8ByteLength(canonical) > MAX_URL_BYTES) {
+    return { ok: false, code: "invalid_url" };
+  }
+  return { ok: true, url: canonical, transport };
+}
+
+function transportRefusal(
+  transport: UrlTransport,
+  allowLoopbackHttp: boolean,
+): ConfigRefusalCode | null {
+  return transport === "loopback_http" && !allowLoopbackHttp ? "https_required" : null;
+}
+
+/**
  * Validates a pinned, credential-free HTTPS destination URL with optional clean
  * path prefix (e.g. `/trpc`) and explicit opt-in for loopback HTTP.
  */
@@ -357,58 +428,30 @@ export function validateDestinationUrl(
   rawUrl: string,
   options: { readonly allowLoopbackHttp?: boolean } = {},
 ): UrlValidationResult {
-  if (
-    typeof rawUrl !== "string" ||
-    rawUrl.length === 0 ||
-    utf8ByteLength(rawUrl) > MAX_URL_BYTES ||
-    hasUrlControlOrSpace(rawUrl)
-  ) {
-    return { ok: false, code: "invalid_url", message: REFUSAL_MESSAGES.invalid_url };
+  const parsed = parseDestinationUrl(rawUrl);
+  if (!parsed.ok) {
+    return { ok: false, code: parsed.code, message: REFUSAL_MESSAGES[parsed.code] };
   }
+  const code = transportRefusal(parsed.transport, readOwnTrueFlag(options, "allowLoopbackHttp"));
+  if (code !== null) return { ok: false, code, message: REFUSAL_MESSAGES[code] };
+  return { ok: true, url: parsed.url };
+}
 
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return { ok: false, code: "invalid_url", message: REFUSAL_MESSAGES.invalid_url };
+/**
+ * Name-only header rules shared by raw config validation and the runtime
+ * resolver. Callers run it on every own string name before reading the value.
+ */
+function refuseHeaderName(name: string, seenLower: Set<string>): HeaderNameRefusal | null {
+  if (name.trim().toLowerCase() === "authorization") {
+    return { code: "authorization_header_forbidden", segment: "authorization" };
   }
-
-  if (parsed.username !== "" || parsed.password !== "") {
-    return {
-      ok: false,
-      code: "url_credentials_forbidden",
-      message: REFUSAL_MESSAGES.url_credentials_forbidden,
-    };
+  if (!HEADER_NAME_PATTERN.test(name) || FORBIDDEN_RECORD_KEYS.has(name)) {
+    return { code: "invalid_header_name" };
   }
-
-  if (parsed.search !== "" || parsed.hash !== "" || rawUrl.includes("?") || rawUrl.includes("#")) {
-    return {
-      ok: false,
-      code: "url_query_or_hash_forbidden",
-      message: REFUSAL_MESSAGES.url_query_or_hash_forbidden,
-    };
-  }
-
-  const isHttps = parsed.protocol === "https:";
-  const isAllowedLoopback =
-    parsed.protocol === "http:" &&
-    readOwnTrueFlag(options, "allowLoopbackHttp") &&
-    LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
-
-  if (!isHttps && !isAllowedLoopback) {
-    return { ok: false, code: "https_required", message: REFUSAL_MESSAGES.https_required };
-  }
-
-  if (hasForbiddenUrlPath(rawUrl)) {
-    return {
-      ok: false,
-      code: "url_path_traversal_forbidden",
-      message: REFUSAL_MESSAGES.url_path_traversal_forbidden,
-    };
-  }
-
-  const strippedPath = parsed.pathname.replace(/\/+$/, "");
-  return { ok: true, url: `${parsed.origin}${strippedPath}` };
+  const lower = name.toLowerCase();
+  if (seenLower.has(lower)) return { code: "duplicate_header_name", segment: name };
+  seenLower.add(lower);
+  return null;
 }
 
 function validateAuthTokenString(value: string): ConfigRefusalCode | null {
@@ -527,21 +570,12 @@ function validateAndNormalizeHeadersInput(
 
   const seenLower = new Set<string>();
   for (const key of Object.getOwnPropertyNames(raw)) {
-    const trimmedLower = key.trim().toLowerCase();
-    if (trimmedLower === "authorization") {
-      addCodeIssue(ctx, [...basePath, "authorization"], "authorization_header_forbidden");
+    const nameRefusal = refuseHeaderName(key, seenLower);
+    if (nameRefusal !== null) {
+      const { code, segment } = nameRefusal;
+      addCodeIssue(ctx, segment === undefined ? basePath : [...basePath, segment], code);
       continue;
     }
-    if (!HEADER_NAME_PATTERN.test(key) || FORBIDDEN_RECORD_KEYS.has(key)) {
-      addCodeIssue(ctx, basePath, "invalid_header_name");
-      continue;
-    }
-    const lower = key.toLowerCase();
-    if (seenLower.has(lower)) {
-      addCodeIssue(ctx, [...basePath, key], "duplicate_header_name");
-      continue;
-    }
-    seenLower.add(lower);
 
     const parsed = inspectValueOrRef(raw[key], ctx, [...basePath, key], true);
     if (parsed === null) continue;
@@ -559,32 +593,42 @@ function validateAndNormalizeHeadersInput(
   return normalized;
 }
 
-function validateAndNormalizeUrlInput(
+/** Parses a config `url` (string, `{ value }` or `{ ref }`) once, before any permission check. */
+function inspectUrlInput(
   raw: unknown,
   ctx: z.RefinementCtx,
   path: readonly (string | number)[],
-  allowLoopbackHttp: boolean,
-): ResolvedValueSource | undefined {
+): UrlSourceInput | undefined {
   if (raw === undefined) return undefined;
-  if (typeof raw === "string") {
-    const check = validateDestinationUrl(raw, { allowLoopbackHttp });
-    if (!check.ok) {
-      addCodeIssue(ctx, path, check.code);
-      return undefined;
-    }
-    return { kind: "value", value: check.url };
+  let literal: unknown = raw;
+  if (typeof raw !== "string") {
+    const parsed = inspectValueOrRef(raw, ctx, path, false);
+    if (parsed === null) return undefined;
+    if (parsed.kind === "ref") return { kind: "ref", ref: parsed.ref };
+    literal = parsed.value;
   }
-  const parsed = inspectValueOrRef(raw, ctx, path, false);
-  if (parsed === null) return undefined;
-  if (parsed.kind === "ref") {
-    return { kind: "ref", ref: parsed.ref };
-  }
-  const check = validateDestinationUrl(parsed.value, { allowLoopbackHttp });
+  const check = parseDestinationUrl(literal);
   if (!check.ok) {
     addCodeIssue(ctx, path, check.code);
     return undefined;
   }
-  return { kind: "value", value: check.url };
+  return { kind: "value", value: check.url, transport: check.transport };
+}
+
+/** Applies one consumer's effective loopback permission to an already parsed URL. */
+function permitUrlForConsumer(
+  source: UrlSourceInput | undefined,
+  ctx: z.RefinementCtx,
+  path: readonly (string | number)[],
+  allowLoopbackHttp: boolean,
+): ResolvedValueSource | undefined {
+  if (source === undefined || source.kind === "ref") return source;
+  const code = transportRefusal(source.transport, allowLoopbackHttp);
+  if (code !== null) {
+    addCodeIssue(ctx, path, code);
+    return undefined;
+  }
+  return { kind: "value", value: source.value };
 }
 
 function validateAndNormalizeOperationAuthInput(
@@ -749,12 +793,12 @@ function createConfigValidatorSchema(target: ConfigValidationTarget) {
           readOwnBooleanProperty(service, "allowLoopbackHttp") === true,
       );
 
-    const topUrl = validateAndNormalizeUrlInput(
-      data.url,
-      ctx,
-      ["url"],
-      topLoopback || hasOptedInSharedUrlConsumer,
-    );
+    // A shared URL is parsed once. When no consumer may use its transport, it is
+    // refused on `url`; otherwise each consumer's own permission is checked below.
+    const parsedTopUrl = inspectUrlInput(data.url, ctx, ["url"]);
+    const anyConsumerMayUse = topLoopback || hasOptedInSharedUrlConsumer;
+    const rootPermitted = permitUrlForConsumer(parsedTopUrl, ctx, ["url"], anyConsumerMayUse);
+    const sharedUrl = rootPermitted === undefined ? undefined : parsedTopUrl;
     const topAuth = validateAndNormalizeAuthInput(data.auth, ctx, ["auth"], target, allowInline);
     const topHeaders = validateAndNormalizeHeadersInput(data.headers, ctx, ["headers"]);
 
@@ -782,26 +826,17 @@ function createConfigValidatorSchema(target: ConfigValidationTarget) {
 
       const serviceLoopback = readOwnBooleanProperty(service, "allowLoopbackHttp");
       const effectiveLoopback = serviceLoopback ?? topLoopback;
-      let resolvedUrl: ResolvedValueSource | undefined;
-      if (service.url !== undefined) {
-        resolvedUrl = validateAndNormalizeUrlInput(
-          service.url,
-          ctx,
-          ["services", i, "url"],
-          effectiveLoopback,
-        );
-      } else if (data.url === undefined) {
+      if (service.url === undefined && data.url === undefined) {
         addCodeIssue(ctx, ["services", i, "url"], "missing_service_url");
-      } else if (topUrl !== undefined && !effectiveLoopback && topUrl.kind === "value") {
-        const check = validateDestinationUrl(topUrl.value, { allowLoopbackHttp: false });
-        if (!check.ok) {
-          addCodeIssue(ctx, ["services", i, "url"], check.code);
-        } else {
-          resolvedUrl = { kind: "value", value: check.url };
-        }
-      } else {
-        resolvedUrl = topUrl;
       }
+      const resolvedUrl = permitUrlForConsumer(
+        service.url !== undefined
+          ? inspectUrlInput(service.url, ctx, ["services", i, "url"])
+          : sharedUrl,
+        ctx,
+        ["services", i, "url"],
+        effectiveLoopback,
+      );
 
       const serviceAuth = validateAndNormalizeAuthInput(
         service.auth,
@@ -972,16 +1007,11 @@ export function resolveServiceRequestConfig(
     issues.push(refusal("tls_verification_disabled", "env.NODE_TLS_REJECT_UNAUTHORIZED"));
   }
 
-  let resolvedUrl = "";
+  // Runtime literals and resolved env references go through the same parse,
+  // canonical size cap and transport rule as config values.
+  let rawUrl: string | undefined;
   if (service.url.kind === "value") {
-    const check = validateDestinationUrl(service.url.value, {
-      allowLoopbackHttp,
-    });
-    if (check.ok) {
-      resolvedUrl = check.url;
-    } else {
-      issues.push(refusal(check.code, "url"));
-    }
+    rawUrl = service.url.value;
   } else {
     const envUrl = readOwnEnvEntry(env, service.url.ref);
     if (envUrl.state === "missing") {
@@ -989,30 +1019,31 @@ export function resolveServiceRequestConfig(
     } else if (envUrl.state === "non_string") {
       issues.push(refusal("invalid_url", "url"));
     } else {
-      const check = validateDestinationUrl(envUrl.value, {
-        allowLoopbackHttp,
-      });
-      if (check.ok) {
-        resolvedUrl = check.url;
-      } else {
-        issues.push(refusal(check.code, "url"));
-      }
+      rawUrl = envUrl.value;
+    }
+  }
+  let resolvedUrl = "";
+  if (rawUrl !== undefined) {
+    const check = validateDestinationUrl(rawUrl, { allowLoopbackHttp });
+    if (check.ok) {
+      resolvedUrl = check.url;
+    } else {
+      issues.push(refusal(check.code, "url"));
     }
   }
 
   const headers: Record<string, string> = {};
   if (isPlainObject(service.headers)) {
+    const seenLower = new Set<string>();
     for (const name of Object.getOwnPropertyNames(service.headers)) {
+      const nameRefusal = refuseHeaderName(name, seenLower);
+      if (nameRefusal !== null) {
+        const { code, segment } = nameRefusal;
+        issues.push(refusal(code, segment === undefined ? "headers" : `headers.${segment}`));
+        continue;
+      }
       const source = service.headers[name];
       if (source === undefined) continue;
-      if (name.trim().toLowerCase() === "authorization") {
-        issues.push(refusal("authorization_header_forbidden", "headers.authorization"));
-        continue;
-      }
-      if (!HEADER_NAME_PATTERN.test(name) || FORBIDDEN_RECORD_KEYS.has(name)) {
-        issues.push(refusal("invalid_header_name", "headers"));
-        continue;
-      }
 
       if (source.kind === "value") {
         const err = validateHeaderValueString(source.value);
