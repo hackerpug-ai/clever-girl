@@ -1527,4 +1527,249 @@ describe("own-property security opt-ins (absent, inherited, and own)", () => {
       });
     }
   });
+
+  test("validates shared loopback URL per consuming service effective opt-in", () => {
+    const uuidOptedIn = makeUuidV4();
+    const uuidPlain = makeUuidV4();
+
+    // Sole consuming service supplies own allowLoopbackHttp: true for root loopback URL
+    const soleOptedIn = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [{ uuid: uuidOptedIn, allowLoopbackHttp: true }],
+    });
+    expect(soleOptedIn.ok).toBe(true);
+    if (soleOptedIn.ok) {
+      expect(soleOptedIn.config.allowLoopbackHttp).toBe(false);
+      expect(soleOptedIn.config.services[0]?.allowLoopbackHttp).toBe(true);
+      expect(soleOptedIn.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "http://127.0.0.1:8787/trpc",
+      });
+    }
+
+    // Object { value } form of shared loopback URL also honors service own opt-in
+    const soleOptedInValueObj = validateConfig({
+      mode: "bundled",
+      url: { value: "http://127.0.0.1:8787/trpc" },
+      services: [{ uuid: uuidOptedIn, allowLoopbackHttp: true }],
+    });
+    expect(soleOptedInValueObj.ok).toBe(true);
+    if (soleOptedInValueObj.ok) {
+      expect(soleOptedInValueObj.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "http://127.0.0.1:8787/trpc",
+      });
+    }
+
+    // Opted-in consumer plus non-opted-in consumer: non-opted-in service must still be refused
+    const mixedConsumers = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [{ uuid: uuidOptedIn, allowLoopbackHttp: true }, { uuid: uuidPlain }],
+    });
+    expect(mixedConsumers.ok).toBe(false);
+    if (!mixedConsumers.ok) {
+      expect(mixedConsumers.issues).toEqual([
+        expect.objectContaining({ code: "https_required", field: "services[1].url" }),
+      ]);
+    }
+
+    // Opted-in consumer plus consumer that only inherits allowLoopbackHttp: true must be refused
+    const inheritedConsumer = Object.assign(Object.create({ allowLoopbackHttp: true }), {
+      uuid: uuidPlain,
+    });
+    expect(Object.hasOwn(inheritedConsumer, "allowLoopbackHttp")).toBe(false);
+    const mixedWithInherited = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [{ uuid: uuidOptedIn, allowLoopbackHttp: true }, inheritedConsumer],
+    });
+    expect(mixedWithInherited.ok).toBe(false);
+    if (!mixedWithInherited.ok) {
+      expect(mixedWithInherited.issues).toEqual([
+        expect.objectContaining({ code: "https_required", field: "services[1].url" }),
+      ]);
+    }
+
+    // Sole consumer inheriting allowLoopbackHttp: true must still be refused on url
+    const soleInherited = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [Object.assign(Object.create({ allowLoopbackHttp: true }), { uuid: uuidPlain })],
+    });
+    expect(soleInherited.ok).toBe(false);
+    if (!soleInherited.ok) {
+      expect(soleInherited.issues).toEqual([
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      ]);
+    }
+
+    // Opted-in consumer of shared loopback URL alongside sibling with its own HTTPS URL succeeds
+    const optedInPlusHttpsSibling = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [
+        { uuid: uuidOptedIn, allowLoopbackHttp: true },
+        { uuid: uuidPlain, url: "https://remote.example.com/trpc" },
+      ],
+    });
+    expect(optedInPlusHttpsSibling.ok).toBe(true);
+    if (optedInPlusHttpsSibling.ok) {
+      expect(optedInPlusHttpsSibling.config.allowLoopbackHttp).toBe(false);
+      expect(optedInPlusHttpsSibling.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "http://127.0.0.1:8787/trpc",
+      });
+      expect(optedInPlusHttpsSibling.config.services[1]?.url).toEqual({
+        kind: "value",
+        value: "https://remote.example.com/trpc",
+      });
+      expect(optedInPlusHttpsSibling.config.services[1]?.allowLoopbackHttp).toBe(false);
+    }
+
+    // Shared remote HTTP URL is still refused even with service allowLoopbackHttp: true
+    const remoteSharedWithServiceOptIn = validateConfig({
+      mode: "bundled",
+      url: "http://example.com/trpc",
+      services: [{ uuid: uuidOptedIn, allowLoopbackHttp: true }],
+    });
+    expect(remoteSharedWithServiceOptIn.ok).toBe(false);
+    if (!remoteSharedWithServiceOptIn.ok) {
+      expect(remoteSharedWithServiceOptIn.issues).toEqual([
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      ]);
+    }
+  });
+
+  test("refuses own non-enumerable Authorization header in global, per-service, and runtime headers", () => {
+    const secret = makeRuntimeToken("nonenum-auth");
+    const uuid = makeUuidV4();
+
+    for (const key of ["Authorization", "authorization", "AuThOrIzAtIoN"]) {
+      const globalHeaders: Record<string, unknown> = {};
+      Object.defineProperty(globalHeaders, key, {
+        value: { ref: "NONENUM_TOKEN" },
+        enumerable: false,
+      });
+      expect(Object.hasOwn(globalHeaders, key)).toBe(true);
+
+      const globalResult = validateConfig({
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        headers: globalHeaders,
+        services: [{ uuid }],
+      });
+      expect(globalResult.ok).toBe(false);
+      if (!globalResult.ok) {
+        expect(JSON.stringify(globalResult).toLowerCase()).toContain("authorization");
+        expect(globalResult.issues).toContainEqual(
+          expect.objectContaining({
+            code: "authorization_header_forbidden",
+            field: "headers.authorization",
+          }),
+        );
+      }
+
+      const serviceHeaders: Record<string, unknown> = {};
+      Object.defineProperty(serviceHeaders, key, {
+        value: { ref: "NONENUM_SERVICE_TOKEN" },
+        enumerable: false,
+      });
+      expect(Object.hasOwn(serviceHeaders, key)).toBe(true);
+
+      const serviceResult = validateConfig({
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        services: [{ uuid, headers: serviceHeaders }],
+      });
+      expect(serviceResult.ok).toBe(false);
+      if (!serviceResult.ok) {
+        expect(JSON.stringify(serviceResult).toLowerCase()).toContain("authorization");
+        expect(serviceResult.issues).toContainEqual(
+          expect.objectContaining({
+            code: "authorization_header_forbidden",
+            field: "services[0].headers.authorization",
+          }),
+        );
+      }
+    }
+
+    // Non-enumerable Authorization with inline value never leaks secret text
+    const globalValueHeaders: Record<string, unknown> = {};
+    Object.defineProperty(globalValueHeaders, "Authorization", {
+      value: { value: `Bearer ${secret}` },
+      enumerable: false,
+    });
+    const valueResult = validateConfig({
+      mode: "bundled",
+      allowInlineAuthValues: true,
+      url: "https://example.com/trpc",
+      headers: globalValueHeaders,
+      services: [{ uuid }],
+    });
+    expect(valueResult.ok).toBe(false);
+    if (!valueResult.ok) {
+      expect(JSON.stringify(valueResult)).not.toContain(secret);
+      expect(valueResult.issues).toContainEqual(
+        expect.objectContaining({
+          code: "authorization_header_forbidden",
+          field: "headers.authorization",
+        }),
+      );
+    }
+
+    // Non-enumerable headers property itself containing Authorization is also refused
+    const configWithNonEnumHeaders: Record<string, unknown> = {
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid }],
+    };
+    Object.defineProperty(configWithNonEnumHeaders, "headers", {
+      value: { Authorization: { ref: "HIDDEN_PROP_TOKEN" } },
+      enumerable: false,
+    });
+    const hiddenPropResult = validateConfig(configWithNonEnumHeaders);
+    expect(hiddenPropResult.ok).toBe(false);
+    if (!hiddenPropResult.ok) {
+      expect(hiddenPropResult.issues).toContainEqual(
+        expect.objectContaining({
+          code: "authorization_header_forbidden",
+          field: "headers.authorization",
+        }),
+      );
+    }
+
+    // Runtime resolver also refuses an own non-enumerable Authorization entry
+    const valid = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid }],
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok && valid.config.services[0]) {
+      const forgedHeaders: Record<
+        string,
+        { readonly kind: "ref"; readonly ref: string; readonly optional: boolean }
+      > = {};
+      Object.defineProperty(forgedHeaders, "Authorization", {
+        value: { kind: "ref", ref: "RUNTIME_TOKEN", optional: false },
+        enumerable: false,
+      });
+      const runtimeRes = resolveServiceRequestConfig(
+        { ...valid.config.services[0], headers: forgedHeaders },
+        { env: { RUNTIME_TOKEN: secret } },
+      );
+      expect(runtimeRes.ok).toBe(false);
+      if (!runtimeRes.ok) {
+        expect(JSON.stringify(runtimeRes)).not.toContain(secret);
+        expect(runtimeRes.issues).toContainEqual(
+          expect.objectContaining({
+            code: "authorization_header_forbidden",
+            field: "headers.authorization",
+          }),
+        );
+      }
+    }
+  });
 });

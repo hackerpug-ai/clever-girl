@@ -251,25 +251,17 @@ function readOwnTrueFlag(obj: unknown, key: string): boolean {
   return readOwnProperty(obj, key) === true;
 }
 
-function copyOwnObject(
-  raw: Record<string, unknown>,
-  explicitOwnKeys: readonly string[] = [],
-): Record<string, unknown> {
+function copyOwnObject(raw: Record<string, unknown>): Record<string, unknown> {
   const copy = Object.create(null) as Record<string, unknown>;
-  for (const key of Object.keys(raw)) {
+  for (const key of Object.getOwnPropertyNames(raw)) {
     copy[key] = raw[key];
-  }
-  for (const key of explicitOwnKeys) {
-    if (Object.hasOwn(raw, key) && !Object.hasOwn(copy, key)) {
-      copy[key] = raw[key];
-    }
   }
   return copy;
 }
 
 function sanitizeConfigInput(input: unknown): unknown {
   if (!isPlainObject(input)) return input;
-  const rootCopy = copyOwnObject(input, ["allowLoopbackHttp", "allowInlineAuthValues"]);
+  const rootCopy = copyOwnObject(input);
   if (Object.hasOwn(rootCopy, "services") && Array.isArray(rootCopy.services)) {
     const rawServices = rootCopy.services;
     const sanitizedServices: unknown[] = [];
@@ -279,9 +271,7 @@ function sanitizeConfigInput(input: unknown): unknown {
         continue;
       }
       const entry: unknown = rawServices[i];
-      sanitizedServices.push(
-        isPlainObject(entry) ? copyOwnObject(entry, ["allowLoopbackHttp"]) : entry,
-      );
+      sanitizedServices.push(isPlainObject(entry) ? copyOwnObject(entry) : entry);
     }
     rootCopy.services = sanitizedServices;
   }
@@ -469,7 +459,7 @@ function inspectValueOrRef(
   }
 
   let hasInvalidKey = false;
-  for (const key of Object.keys(raw)) {
+  for (const key of Object.getOwnPropertyNames(raw)) {
     if (key === "value" || key === "ref") continue;
     if (allowOptional && hasRef && key === "optional") continue;
     addCodeIssue(ctx, [...path, sanitizeFieldSegment(key)], "unknown_field");
@@ -536,7 +526,7 @@ function validateAndNormalizeHeadersInput(
   }
 
   const seenLower = new Set<string>();
-  for (const key of Object.keys(raw)) {
+  for (const key of Object.getOwnPropertyNames(raw)) {
     const trimmedLower = key.trim().toLowerCase();
     if (trimmedLower === "authorization") {
       addCodeIssue(ctx, [...basePath, "authorization"], "authorization_header_forbidden");
@@ -610,7 +600,7 @@ function validateAndNormalizeOperationAuthInput(
     return undefined;
   }
   const normalized: Record<string, ResolvedValueSource | null> = {};
-  for (const opKey of Object.keys(raw)) {
+  for (const opKey of Object.getOwnPropertyNames(raw)) {
     if (!OPERATION_KEY_PATTERN.test(opKey) || FORBIDDEN_RECORD_KEYS.has(opKey)) {
       addCodeIssue(ctx, basePath, "invalid_operation_name");
       continue;
@@ -750,7 +740,21 @@ function createConfigValidatorSchema(target: ConfigValidationTarget) {
     const topMaxResponseBytes = data.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     const topTimeoutMs = data.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-    const topUrl = validateAndNormalizeUrlInput(data.url, ctx, ["url"], topLoopback);
+    const hasOptedInSharedUrlConsumer =
+      data.url !== undefined &&
+      data.services.some(
+        (service) =>
+          service !== undefined &&
+          service.url === undefined &&
+          readOwnBooleanProperty(service, "allowLoopbackHttp") === true,
+      );
+
+    const topUrl = validateAndNormalizeUrlInput(
+      data.url,
+      ctx,
+      ["url"],
+      topLoopback || hasOptedInSharedUrlConsumer,
+    );
     const topAuth = validateAndNormalizeAuthInput(data.auth, ctx, ["auth"], target, allowInline);
     const topHeaders = validateAndNormalizeHeadersInput(data.headers, ctx, ["headers"]);
 
@@ -788,8 +792,13 @@ function createConfigValidatorSchema(target: ConfigValidationTarget) {
         );
       } else if (data.url === undefined) {
         addCodeIssue(ctx, ["services", i, "url"], "missing_service_url");
-      } else if (serviceLoopback === false && topLoopback) {
-        resolvedUrl = validateAndNormalizeUrlInput(data.url, ctx, ["services", i, "url"], false);
+      } else if (topUrl !== undefined && !effectiveLoopback && topUrl.kind === "value") {
+        const check = validateDestinationUrl(topUrl.value, { allowLoopbackHttp: false });
+        if (!check.ok) {
+          addCodeIssue(ctx, ["services", i, "url"], check.code);
+        } else {
+          resolvedUrl = { kind: "value", value: check.url };
+        }
       } else {
         resolvedUrl = topUrl;
       }
@@ -908,8 +917,9 @@ export function assertConfigSafeForBuild(
     if (service.auth?.kind === "value") {
       issues.push(refusal("inline_auth_forbidden", `services[${i}].auth`));
     }
-    if (service.operationAuth !== undefined) {
-      for (const [opName, source] of Object.entries(service.operationAuth)) {
+    if (isPlainObject(service.operationAuth)) {
+      for (const opName of Object.getOwnPropertyNames(service.operationAuth)) {
+        const source = service.operationAuth[opName];
         if (source?.kind === "value") {
           issues.push(refusal("inline_auth_forbidden", `services[${i}].operationAuth.${opName}`));
         }
@@ -991,37 +1001,41 @@ export function resolveServiceRequestConfig(
   }
 
   const headers: Record<string, string> = {};
-  for (const [name, source] of Object.entries(service.headers)) {
-    if (name.trim().toLowerCase() === "authorization") {
-      issues.push(refusal("authorization_header_forbidden", "headers.authorization"));
-      continue;
-    }
-    if (!HEADER_NAME_PATTERN.test(name) || FORBIDDEN_RECORD_KEYS.has(name)) {
-      issues.push(refusal("invalid_header_name", "headers"));
-      continue;
-    }
-
-    if (source.kind === "value") {
-      const err = validateHeaderValueString(source.value);
-      if (err !== null) {
-        issues.push(refusal(err, `headers.${name}`));
-      } else {
-        headers[name] = source.value;
+  if (isPlainObject(service.headers)) {
+    for (const name of Object.getOwnPropertyNames(service.headers)) {
+      const source = service.headers[name];
+      if (source === undefined) continue;
+      if (name.trim().toLowerCase() === "authorization") {
+        issues.push(refusal("authorization_header_forbidden", "headers.authorization"));
+        continue;
       }
-    } else {
-      const envHeader = readOwnEnvEntry(env, source.ref);
-      if (envHeader.state === "missing") {
-        if (!source.optional) {
-          issues.push(refusal("missing_env_var", `headers.${name}`));
-        }
-      } else if (envHeader.state === "non_string") {
-        issues.push(refusal("invalid_header_value", `headers.${name}`));
-      } else {
-        const err = validateHeaderValueString(envHeader.value);
+      if (!HEADER_NAME_PATTERN.test(name) || FORBIDDEN_RECORD_KEYS.has(name)) {
+        issues.push(refusal("invalid_header_name", "headers"));
+        continue;
+      }
+
+      if (source.kind === "value") {
+        const err = validateHeaderValueString(source.value);
         if (err !== null) {
           issues.push(refusal(err, `headers.${name}`));
         } else {
-          headers[name] = envHeader.value;
+          headers[name] = source.value;
+        }
+      } else {
+        const envHeader = readOwnEnvEntry(env, source.ref);
+        if (envHeader.state === "missing") {
+          if (!source.optional) {
+            issues.push(refusal("missing_env_var", `headers.${name}`));
+          }
+        } else if (envHeader.state === "non_string") {
+          issues.push(refusal("invalid_header_value", `headers.${name}`));
+        } else {
+          const err = validateHeaderValueString(envHeader.value);
+          if (err !== null) {
+            issues.push(refusal(err, `headers.${name}`));
+          } else {
+            headers[name] = envHeader.value;
+          }
         }
       }
     }
