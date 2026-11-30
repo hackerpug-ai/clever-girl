@@ -1,0 +1,906 @@
+import { describe, expect, test } from "bun:test";
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+import {
+  assertConfigSafeForBuild,
+  DEFAULT_INTERFACE,
+  DEFAULT_MAX_RESPONSE_BYTES,
+  defineConfig,
+  resolveServiceRequestConfig,
+  validateConfig,
+  validateDestinationUrl,
+} from "../src/config.ts";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
+const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
+
+function makeRuntimeToken(prefix = "rt"): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return `${prefix}-${Buffer.from(bytes).toString("hex")}`;
+}
+
+function makeUuidV4(): string {
+  return crypto.randomUUID().toLowerCase();
+}
+
+describe("repository layout and package metadata", () => {
+  test("root workspace package.json, LICENSE, and isolated linker defaults", async () => {
+    const rootPkg = (await Bun.file(path.join(REPO_ROOT, "package.json")).json()) as {
+      private?: boolean;
+      workspaces?: string[];
+    };
+    expect(rootPkg.private).toBe(true);
+    expect(rootPkg.workspaces).toEqual(["packages/action-network-client-generator"]);
+
+    const licenseText = await Bun.file(path.join(REPO_ROOT, "LICENSE")).text();
+    expect(licenseText).toContain("MIT License");
+
+    const bunfigExists = await Bun.file(path.join(REPO_ROOT, "bunfig.toml")).exists();
+    if (bunfigExists) {
+      const bunfigText = await Bun.file(path.join(REPO_ROOT, "bunfig.toml")).text();
+      expect(bunfigText).not.toMatch(/linker\s*=\s*["']hoisted["']/);
+    }
+  });
+
+  test("package manifest declares name, bin, @trpc/server dep, zod peer, and optional hono peers", async () => {
+    const pkg = (await Bun.file(path.join(PACKAGE_ROOT, "package.json")).json()) as {
+      name?: string;
+      bin?: Record<string, string>;
+      dependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    };
+
+    expect(pkg.name).toBe("@hackerpug-ai/action-network-client-generator");
+    expect(pkg.bin).toBeDefined();
+    expect(Object.keys(pkg.bin ?? {})).toContain("action-network-client-generator");
+    expect(pkg.dependencies?.["@trpc/server"]).toBe("^11.0.0");
+    expect(pkg.peerDependencies?.zod).toBe("^4.0.0");
+    expect(pkg.peerDependencies?.["@hono/zod-openapi"]).toBeDefined();
+    expect(pkg.peerDependencies?.hono).toBeDefined();
+    expect(pkg.peerDependenciesMeta?.["@hono/zod-openapi"]?.optional).toBe(true);
+    expect(pkg.peerDependenciesMeta?.hono?.optional).toBe(true);
+  });
+
+  test("source files contain zero imports from home-one and src/contract.ts holds types only", async () => {
+    const srcDir = path.join(PACKAGE_ROOT, "src");
+    const entries = await readdir(srcDir);
+    for (const entry of entries) {
+      if (!entry.endsWith(".ts")) continue;
+      const content = await Bun.file(path.join(srcDir, entry)).text();
+      expect(content).not.toMatch(/home-one/);
+      expect(content).not.toMatch(/\.\.\/\.\.\/\.\./);
+    }
+
+    const contractText = await Bun.file(path.join(srcDir, "contract.ts")).text();
+    expect(contractText).not.toMatch(/\bexport\s+(?:function|const|class|let|var)\b/);
+  });
+});
+
+describe("mode and interface validation", () => {
+  test("omitted interface resolves to trpc at top level and per service", () => {
+    const uuid = makeUuidV4();
+    const input = defineConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid }],
+    });
+
+    const result = validateConfig(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(DEFAULT_INTERFACE).toBe("trpc");
+    expect(result.config.mode).toBe("bundled");
+    expect(result.config.interface).toBe("trpc");
+    expect(result.config.services[0]?.interface).toBe("trpc");
+  });
+
+  test("accepts unbundled mode and explicit openapi interface at top level or per service", () => {
+    const uuidA = makeUuidV4();
+    const uuidB = makeUuidV4();
+    const result = validateConfig({
+      mode: "unbundled",
+      url: "https://example.com/api",
+      services: [
+        { uuid: uuidA },
+        { uuid: uuidB, interface: "openapi", url: "https://api.example.com/v1" },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.mode).toBe("unbundled");
+    expect(result.config.interface).toBe("trpc");
+    expect(result.config.services[0]?.interface).toBe("trpc");
+    expect(result.config.services[1]?.interface).toBe("openapi");
+  });
+
+  test("refuses invalid mode and any third interface form without echoing offending values", () => {
+    const badMode = makeRuntimeToken("badmode");
+    const badInterface = makeRuntimeToken("plainzod");
+    const result = validateConfig({
+      mode: badMode,
+      interface: badInterface,
+      url: "https://example.com/trpc",
+      services: [{ uuid: makeUuidV4() }],
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain(badMode);
+    expect(serialized).not.toContain(badInterface);
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ code: "invalid_mode", field: "mode" }),
+    );
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ code: "invalid_interface", field: "interface" }),
+    );
+  });
+});
+
+describe("service UUIDv4 rules", () => {
+  test("accepts canonical lowercase UUIDv4 and refuses uppercase, non-v4, and duplicate UUIDs", () => {
+    const valid = makeUuidV4();
+    const uppercase = valid.toUpperCase();
+    const v5Uuid = "550e8400-e29b-51d4-a716-446655440000";
+    const badVariantUuid = "550e8400-e29b-41d4-0716-446655440000";
+
+    const upperResult = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: uppercase }],
+    });
+    expect(upperResult.ok).toBe(false);
+    if (!upperResult.ok) {
+      expect(JSON.stringify(upperResult)).not.toContain(uppercase);
+      expect(upperResult.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_service_uuid", field: "services[0].uuid" }),
+      );
+    }
+
+    const v5Result = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: v5Uuid }],
+    });
+    expect(v5Result.ok).toBe(false);
+    if (!v5Result.ok) {
+      expect(JSON.stringify(v5Result)).not.toContain(v5Uuid);
+      expect(v5Result.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_service_uuid", field: "services[0].uuid" }),
+      );
+    }
+
+    const variantResult = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: badVariantUuid }],
+    });
+    expect(variantResult.ok).toBe(false);
+    if (!variantResult.ok) {
+      expect(variantResult.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_service_uuid", field: "services[0].uuid" }),
+      );
+    }
+
+    const dupResult = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: valid }, { uuid: valid }],
+    });
+    expect(dupResult.ok).toBe(false);
+    if (!dupResult.ok) {
+      expect(JSON.stringify(dupResult)).not.toContain(valid);
+      expect(dupResult.issues).toContainEqual(
+        expect.objectContaining({ code: "duplicate_service_uuid", field: "services[1].uuid" }),
+      );
+    }
+  });
+
+  test("refuses empty services list", () => {
+    const result = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [],
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ code: "empty_services", field: "services" }),
+    );
+  });
+});
+
+describe("URL security and precedence rules", () => {
+  test("accepts https://example.com/trpc and refuses http://example.com", () => {
+    const accepted = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) {
+      expect(accepted.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "https://example.com/trpc",
+      });
+    }
+
+    const refused = validateConfig({
+      mode: "bundled",
+      url: "http://example.com",
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(JSON.stringify(refused)).not.toContain("http://example.com");
+      expect(refused.issues).toContainEqual(
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      );
+    }
+  });
+
+  test("refuses loopback HTTP by default and allows it only with explicit opt-in, never remote HTTP", () => {
+    const uuid = makeUuidV4();
+
+    const deniedLoopback = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [{ uuid }],
+    });
+    expect(deniedLoopback.ok).toBe(false);
+    if (!deniedLoopback.ok) {
+      expect(deniedLoopback.issues).toContainEqual(
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      );
+    }
+
+    for (const loopbackUrl of [
+      "http://127.0.0.1:8787/trpc",
+      "http://localhost:8787/trpc",
+      "http://[::1]:8787/trpc",
+    ]) {
+      const allowed = validateConfig({
+        mode: "bundled",
+        allowLoopbackHttp: true,
+        url: loopbackUrl,
+        services: [{ uuid }],
+      });
+      expect(allowed.ok).toBe(true);
+    }
+
+    const remoteHttpWithOptIn = validateConfig({
+      mode: "bundled",
+      allowLoopbackHttp: true,
+      url: "http://example.com/trpc",
+      services: [{ uuid }],
+    });
+    expect(remoteHttpWithOptIn.ok).toBe(false);
+    if (!remoteHttpWithOptIn.ok) {
+      expect(remoteHttpWithOptIn.issues).toContainEqual(
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      );
+    }
+
+    const zeroAddrWithOptIn = validateDestinationUrl("http://0.0.0.0:8787/trpc", {
+      allowLoopbackHttp: true,
+    });
+    expect(zeroAddrWithOptIn.ok).toBe(false);
+    if (!zeroAddrWithOptIn.ok) {
+      expect(zeroAddrWithOptIn.code).toBe("https_required");
+    }
+  });
+
+  test("per-service url overrides general url and missing url on a service is refused", () => {
+    const uuidA = makeUuidV4();
+    const uuidB = makeUuidV4();
+    const okResult = validateConfig({
+      mode: "bundled",
+      url: "https://shared.example.com/trpc/",
+      services: [{ uuid: uuidA }, { uuid: uuidB, url: "https://dedicated.example.com/api/trpc" }],
+    });
+    expect(okResult.ok).toBe(true);
+    if (okResult.ok) {
+      expect(okResult.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "https://shared.example.com/trpc",
+      });
+      expect(okResult.config.services[1]?.url).toEqual({
+        kind: "value",
+        value: "https://dedicated.example.com/api/trpc",
+      });
+    }
+
+    const missingResult = validateConfig({
+      mode: "unbundled",
+      services: [{ uuid: uuidA }],
+    });
+    expect(missingResult.ok).toBe(false);
+    if (!missingResult.ok) {
+      expect(missingResult.issues).toContainEqual(
+        expect.objectContaining({ code: "missing_service_url", field: "services[0].url" }),
+      );
+    }
+  });
+
+  test("refuses URL credentials, query/hash, path traversal, and validates env-ref URLs at runtime", () => {
+    const secretPass = makeRuntimeToken("urlpass");
+    const credResult = validateConfig({
+      mode: "bundled",
+      url: `https://user:${secretPass}@example.com/trpc`,
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(credResult.ok).toBe(false);
+    if (!credResult.ok) {
+      expect(JSON.stringify(credResult)).not.toContain(secretPass);
+      expect(credResult.issues).toContainEqual(
+        expect.objectContaining({ code: "url_credentials_forbidden", field: "url" }),
+      );
+    }
+
+    const queryResult = validateDestinationUrl("https://example.com/trpc?batch=1");
+    expect(queryResult.ok).toBe(false);
+    if (!queryResult.ok) expect(queryResult.code).toBe("url_query_or_hash_forbidden");
+
+    const hashResult = validateDestinationUrl("https://example.com/trpc#frag");
+    expect(hashResult.ok).toBe(false);
+    if (!hashResult.ok) expect(hashResult.code).toBe("url_query_or_hash_forbidden");
+
+    const traversalResult = validateDestinationUrl("https://example.com/trpc/../admin");
+    expect(traversalResult.ok).toBe(false);
+    if (!traversalResult.ok) expect(traversalResult.code).toBe("url_path_traversal_forbidden");
+
+    const envUrlConfig = validateConfig({
+      mode: "bundled",
+      url: { ref: "SERVICE_BASE_URL" },
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(envUrlConfig.ok).toBe(true);
+    if (!envUrlConfig.ok) return;
+
+    const service = envUrlConfig.config.services[0];
+    expect(service).toBeDefined();
+    if (!service) return;
+
+    const goodRuntime = resolveServiceRequestConfig(service, {
+      env: { SERVICE_BASE_URL: "https://env.example.com/trpc" },
+    });
+    expect(goodRuntime.ok).toBe(true);
+    if (goodRuntime.ok) expect(goodRuntime.url).toBe("https://env.example.com/trpc");
+
+    const badRuntime = resolveServiceRequestConfig(service, {
+      env: { SERVICE_BASE_URL: "http://example.com/trpc" },
+    });
+    expect(badRuntime.ok).toBe(false);
+    if (!badRuntime.ok) {
+      expect(JSON.stringify(badRuntime)).not.toContain("http://example.com");
+      expect(badRuntime.issues).toContainEqual(
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      );
+    }
+  });
+});
+
+describe("bearer auth rules and inline-value guard", () => {
+  test("omitted auth resolves to no Authorization header", () => {
+    const result = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const service = result.config.services[0];
+    expect(service?.auth).toBeUndefined();
+    if (!service) return;
+
+    const resolved = resolveServiceRequestConfig(service, { env: {} });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    const headerKeys = Object.keys(resolved.headers).map((k) => k.toLowerCase());
+    expect(headerKeys).not.toContain("authorization");
+  });
+
+  test("refuses literal { value } auth for a build unless allowInlineAuthValues is true, without echoing secret", () => {
+    const token = makeRuntimeToken("bearer");
+    const uuid = makeUuidV4();
+
+    const refusedTopLevel = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      auth: { value: token },
+      services: [{ uuid }],
+    });
+    expect(refusedTopLevel.ok).toBe(false);
+    if (!refusedTopLevel.ok) {
+      expect(JSON.stringify(refusedTopLevel)).not.toContain(token);
+      expect(refusedTopLevel.issues).toContainEqual(
+        expect.objectContaining({ code: "inline_auth_forbidden", field: "auth" }),
+      );
+    }
+
+    const refusedPerService = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid, auth: { value: token } }],
+    });
+    expect(refusedPerService.ok).toBe(false);
+    if (!refusedPerService.ok) {
+      expect(JSON.stringify(refusedPerService)).not.toContain(token);
+      expect(refusedPerService.issues).toContainEqual(
+        expect.objectContaining({ code: "inline_auth_forbidden", field: "services[0].auth" }),
+      );
+    }
+
+    const allowedWithFlag = validateConfig({
+      mode: "bundled",
+      allowInlineAuthValues: true,
+      url: "https://example.com/trpc",
+      services: [{ uuid, auth: { value: token } }],
+    });
+    expect(allowedWithFlag.ok).toBe(true);
+    if (allowedWithFlag.ok) {
+      expect(assertConfigSafeForBuild(allowedWithFlag.config).ok).toBe(true);
+    }
+
+    const allowedRuntimeOnly = validateConfig(
+      {
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        services: [{ uuid, auth: { value: token } }],
+      },
+      { target: "runtime" },
+    );
+    expect(allowedRuntimeOnly.ok).toBe(true);
+    if (allowedRuntimeOnly.ok) {
+      const buildCheck = assertConfigSafeForBuild(allowedRuntimeOnly.config);
+      expect(buildCheck.ok).toBe(false);
+      if (!buildCheck.ok) {
+        expect(JSON.stringify(buildCheck)).not.toContain(token);
+        expect(buildCheck.issues).toContainEqual(
+          expect.objectContaining({ code: "inline_auth_forbidden", field: "services[0].auth" }),
+        );
+      }
+    }
+  });
+
+  test("supports general and per-service { ref } auth, per-service override, explicit null opt-out, and fails closed when env var is missing", () => {
+    const sharedToken = makeRuntimeToken("shared");
+    const serviceToken = makeRuntimeToken("svc");
+    const uuidShared = makeUuidV4();
+    const uuidOverride = makeUuidV4();
+    const uuidPublic = makeUuidV4();
+
+    const parsed = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      auth: { ref: "SHARED_TOKEN" },
+      services: [
+        { uuid: uuidShared },
+        { uuid: uuidOverride, auth: { ref: "SERVICE_TOKEN" } },
+        { uuid: uuidPublic, auth: null },
+      ],
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const env = { SHARED_TOKEN: sharedToken, SERVICE_TOKEN: serviceToken };
+
+    const s0 = parsed.config.services[0];
+    const s1 = parsed.config.services[1];
+    const s2 = parsed.config.services[2];
+    expect(s0 && s1 && s2).toBeDefined();
+    if (!s0 || !s1 || !s2) return;
+
+    const r0 = resolveServiceRequestConfig(s0, { env });
+    expect(r0.ok).toBe(true);
+    if (r0.ok) expect(r0.headers.Authorization).toBe(`Bearer ${sharedToken}`);
+
+    const r1 = resolveServiceRequestConfig(s1, { env });
+    expect(r1.ok).toBe(true);
+    if (r1.ok) expect(r1.headers.Authorization).toBe(`Bearer ${serviceToken}`);
+
+    const r2 = resolveServiceRequestConfig(s2, { env });
+    expect(r2.ok).toBe(true);
+    if (r2.ok) expect(r2.headers.Authorization).toBeUndefined();
+
+    const missingEnv = resolveServiceRequestConfig(s0, { env: {} });
+    expect(missingEnv.ok).toBe(false);
+    if (!missingEnv.ok) {
+      expect(missingEnv.issues).toContainEqual(
+        expect.objectContaining({ code: "missing_env_var", field: "auth" }),
+      );
+    }
+  });
+
+  test("refuses CRLF in auth values and ambiguous { value, ref } objects without leaking values", () => {
+    const token = makeRuntimeToken("crlf");
+    const badAuthValue = `${token}\r\nX-Injected: yes`;
+
+    const crlfResult = validateConfig(
+      {
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        auth: { value: badAuthValue },
+        services: [{ uuid: makeUuidV4() }],
+      },
+      { target: "runtime" },
+    );
+    expect(crlfResult.ok).toBe(false);
+    if (!crlfResult.ok) {
+      expect(JSON.stringify(crlfResult)).not.toContain(token);
+      expect(crlfResult.issues).toContainEqual(
+        expect.objectContaining({ code: "auth_crlf_forbidden", field: "auth" }),
+      );
+    }
+
+    const ambiguousResult = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      auth: { value: token, ref: "MY_TOKEN" },
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(ambiguousResult.ok).toBe(false);
+    if (!ambiguousResult.ok) {
+      expect(JSON.stringify(ambiguousResult)).not.toContain(token);
+      expect(ambiguousResult.issues).toContainEqual(
+        expect.objectContaining({ code: "ambiguous_value_or_ref", field: "auth" }),
+      );
+    }
+  });
+});
+
+describe("headers rules, precedence, Authorization refusal, and CRLF refusal", () => {
+  test("refuses Authorization header (case-insensitive) in general or per-service headers, naming the header and never the value", () => {
+    const secret = makeRuntimeToken("hdrsecret");
+    const variants = ["authorization", "Authorization", "AUTHORIZATION", "AuThOrIzAtIoN"];
+
+    for (const key of variants) {
+      const topLevel = validateConfig({
+        mode: "bundled",
+        allowInlineAuthValues: true,
+        url: "https://example.com/trpc",
+        headers: { [key]: { value: `Bearer ${secret}` } },
+        services: [{ uuid: makeUuidV4() }],
+      });
+      expect(topLevel.ok).toBe(false);
+      if (!topLevel.ok) {
+        const serialized = JSON.stringify(topLevel);
+        expect(serialized).not.toContain(secret);
+        expect(serialized.toLowerCase()).toContain("authorization");
+        expect(topLevel.issues).toContainEqual(
+          expect.objectContaining({
+            code: "authorization_header_forbidden",
+            field: "headers.authorization",
+          }),
+        );
+      }
+
+      const perService = validateConfig({
+        mode: "bundled",
+        allowInlineAuthValues: true,
+        url: "https://example.com/trpc",
+        services: [{ uuid: makeUuidV4(), headers: { [key]: { ref: "SOME_TOKEN" } } }],
+      });
+      expect(perService.ok).toBe(false);
+      if (!perService.ok) {
+        const serialized = JSON.stringify(perService);
+        expect(serialized.toLowerCase()).toContain("authorization");
+        expect(perService.issues).toContainEqual(
+          expect.objectContaining({
+            code: "authorization_header_forbidden",
+            field: "services[0].headers.authorization",
+          }),
+        );
+      }
+    }
+  });
+
+  test("per-service header overrides general header (including case-insensitive match)", () => {
+    const result = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      headers: {
+        "X-Tenant": { value: "global-tenant" },
+        "X-Shared": { value: "keep-me" },
+      },
+      services: [
+        {
+          uuid: makeUuidV4(),
+          headers: {
+            "x-tenant": { value: "service-tenant" },
+            "X-Project": { ref: "PROJECT_ID" },
+          },
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const service = result.config.services[0];
+    expect(service).toBeDefined();
+    if (!service) return;
+
+    const resolved = resolveServiceRequestConfig(service, {
+      env: { PROJECT_ID: "proj-42" },
+    });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+
+    expect(resolved.headers["X-Shared"]).toBe("keep-me");
+    expect(resolved.headers["X-Project"]).toBe("proj-42");
+    expect(resolved.headers["x-tenant"]).toBe("service-tenant");
+    expect(resolved.headers["X-Tenant"]).toBeUndefined();
+  });
+
+  test("refuses CR or LF in general, per-service, and runtime-resolved header values without echoing value", () => {
+    const marker = makeRuntimeToken("injected");
+    const crlfValues = [`ok\r\nX-Evil: ${marker}`, `ok\r${marker}`, `ok\n${marker}`];
+
+    for (const badVal of crlfValues) {
+      const topResult = validateConfig({
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        headers: { "X-Trace": { value: badVal } },
+        services: [{ uuid: makeUuidV4() }],
+      });
+      expect(topResult.ok).toBe(false);
+      if (!topResult.ok) {
+        expect(JSON.stringify(topResult)).not.toContain(marker);
+        expect(topResult.issues).toContainEqual(
+          expect.objectContaining({ code: "header_crlf_forbidden", field: "headers.X-Trace" }),
+        );
+      }
+
+      const svcResult = validateConfig({
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        services: [{ uuid: makeUuidV4(), headers: { "X-Trace": { value: badVal } } }],
+      });
+      expect(svcResult.ok).toBe(false);
+      if (!svcResult.ok) {
+        expect(JSON.stringify(svcResult)).not.toContain(marker);
+        expect(svcResult.issues).toContainEqual(
+          expect.objectContaining({
+            code: "header_crlf_forbidden",
+            field: "services[0].headers.X-Trace",
+          }),
+        );
+      }
+    }
+
+    const refConfig = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: makeUuidV4(), headers: { "X-Trace": { ref: "TRACE_HDR" } } }],
+    });
+    expect(refConfig.ok).toBe(true);
+    if (!refConfig.ok) return;
+
+    const service = refConfig.config.services[0];
+    expect(service).toBeDefined();
+    if (!service) return;
+
+    const runtimeCrlf = resolveServiceRequestConfig(service, {
+      env: { TRACE_HDR: `val\r\nX-Smuggled: ${marker}` },
+    });
+    expect(runtimeCrlf.ok).toBe(false);
+    if (!runtimeCrlf.ok) {
+      expect(JSON.stringify(runtimeCrlf)).not.toContain(marker);
+      expect(runtimeCrlf.issues).toContainEqual(
+        expect.objectContaining({ code: "header_crlf_forbidden", field: "headers.X-Trace" }),
+      );
+    }
+  });
+
+  test("refuses duplicate case-insensitive header keys in the same map and invalid header names", () => {
+    const dupResult = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      headers: {
+        "X-Trace": { value: "one" },
+        "x-trace": { value: "two" },
+      },
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(dupResult.ok).toBe(false);
+    if (!dupResult.ok) {
+      expect(dupResult.issues).toContainEqual(
+        expect.objectContaining({ code: "duplicate_header_name" }),
+      );
+    }
+
+    const secretKey = makeRuntimeToken("badkey");
+    const badNameResult = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      headers: { [`X-${secretKey}\r\nBad`]: { value: "one" } },
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(badNameResult.ok).toBe(false);
+    if (!badNameResult.ok) {
+      expect(JSON.stringify(badNameResult)).not.toContain(secretKey);
+      expect(badNameResult.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_header_name", field: "headers" }),
+      );
+    }
+  });
+});
+
+describe("response size caps, unknown fields, and TLS safety", () => {
+  test("defaults maxResponseBytes to 64 KiB and allows per-service override above 8 MiB", () => {
+    const uuidA = makeUuidV4();
+    const uuidB = makeUuidV4();
+    const result = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: uuidA }, { uuid: uuidB, maxResponseBytes: 16 * 1024 * 1024 }],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(DEFAULT_MAX_RESPONSE_BYTES).toBe(65_536);
+    expect(result.config.services[0]?.maxResponseBytes).toBe(65_536);
+    expect(result.config.services[1]?.maxResponseBytes).toBe(16 * 1024 * 1024);
+  });
+
+  test("refuses unknown top-level or service fields and NODE_TLS_REJECT_UNAUTHORIZED=0 at runtime", () => {
+    const unknownResult = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      unexpectedFlag: true,
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(unknownResult.ok).toBe(false);
+    if (!unknownResult.ok) {
+      expect(unknownResult.issues).toContainEqual(
+        expect.objectContaining({ code: "unknown_field", field: "unexpectedFlag" }),
+      );
+    }
+
+    const valid = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    const service = valid.config.services[0];
+    expect(service).toBeDefined();
+    if (!service) return;
+
+    const tlsDenied = resolveServiceRequestConfig(service, {
+      env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+    });
+    expect(tlsDenied.ok).toBe(false);
+    if (!tlsDenied.ok) {
+      expect(tlsDenied.issues).toContainEqual(
+        expect.objectContaining({ code: "tls_verification_disabled" }),
+      );
+    }
+  });
+
+  test("enforces inline-auth guard on operationAuth and top-level auth even when services override", () => {
+    const token = makeRuntimeToken("opsec");
+    const uuid = makeUuidV4();
+
+    const opInlineRefused = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid, operationAuth: { bind: { value: token } } }],
+    });
+    expect(opInlineRefused.ok).toBe(false);
+    if (!opInlineRefused.ok) {
+      expect(JSON.stringify(opInlineRefused)).not.toContain(token);
+      expect(opInlineRefused.issues).toContainEqual(
+        expect.objectContaining({
+          code: "inline_auth_forbidden",
+          field: "services[0].operationAuth.bind",
+        }),
+      );
+    }
+
+    const topAuthShadowed = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      auth: { value: token },
+      services: [{ uuid, auth: { ref: "SAFE_TOKEN" } }],
+    });
+    expect(topAuthShadowed.ok).toBe(false);
+    if (!topAuthShadowed.ok) {
+      expect(JSON.stringify(topAuthShadowed)).not.toContain(token);
+      expect(topAuthShadowed.issues).toContainEqual(
+        expect.objectContaining({ code: "inline_auth_forbidden", field: "auth" }),
+      );
+    }
+
+    const opRefConfig = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [
+        {
+          uuid,
+          operationAuth: {
+            health: null,
+            bind: { ref: "DEVICE_SECRET" },
+          },
+        },
+      ],
+    });
+    expect(opRefConfig.ok).toBe(true);
+    if (!opRefConfig.ok) return;
+    const svc = opRefConfig.config.services[0];
+    if (!svc) return;
+
+    const healthReq = resolveServiceRequestConfig(svc, { env: {}, operation: "health" });
+    expect(healthReq.ok).toBe(true);
+    if (healthReq.ok) expect(healthReq.headers.Authorization).toBeUndefined();
+
+    const bindReq = resolveServiceRequestConfig(svc, {
+      env: { DEVICE_SECRET: token },
+      operation: "bind",
+    });
+    expect(bindReq.ok).toBe(true);
+    if (bindReq.ok) expect(bindReq.headers.Authorization).toBe(`Bearer ${token}`);
+  });
+
+  test("handles optional vs required header refs, per-service loopback opt-in, and encoded CRLF in URL paths", () => {
+    const encodedCrlf = validateDestinationUrl("https://example.com/trpc%0d%0aX-Evil:1");
+    expect(encodedCrlf.ok).toBe(false);
+    if (!encodedCrlf.ok) expect(encodedCrlf.code).toBe("url_path_traversal_forbidden");
+
+    const perServiceLoopback = validateConfig({
+      mode: "bundled",
+      services: [
+        { uuid: makeUuidV4(), url: "http://127.0.0.1:8787/trpc", allowLoopbackHttp: true },
+        { uuid: makeUuidV4(), url: "http://127.0.0.1:8788/trpc" },
+      ],
+    });
+    expect(perServiceLoopback.ok).toBe(false);
+    if (!perServiceLoopback.ok) {
+      expect(perServiceLoopback.issues).toEqual([
+        expect.objectContaining({ code: "https_required", field: "services[1].url" }),
+      ]);
+    }
+
+    const headerRefCfg = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [
+        {
+          uuid: makeUuidV4(),
+          headers: {
+            "X-Optional-Project": { ref: "OPT_PROJECT", optional: true },
+            "X-Required-Tenant": { ref: "REQ_TENANT" },
+          },
+        },
+      ],
+    });
+    expect(headerRefCfg.ok).toBe(true);
+    if (!headerRefCfg.ok) return;
+    const svc = headerRefCfg.config.services[0];
+    if (!svc) return;
+
+    const missingRequired = resolveServiceRequestConfig(svc, { env: {} });
+    expect(missingRequired.ok).toBe(false);
+    if (!missingRequired.ok) {
+      expect(missingRequired.issues).toEqual([
+        expect.objectContaining({ code: "missing_env_var", field: "headers.X-Required-Tenant" }),
+      ]);
+    }
+
+    const withRequiredOnly = resolveServiceRequestConfig(svc, {
+      env: { REQ_TENANT: "acme" },
+    });
+    expect(withRequiredOnly.ok).toBe(true);
+    if (withRequiredOnly.ok) {
+      expect(withRequiredOnly.headers["X-Required-Tenant"]).toBe("acme");
+      expect(withRequiredOnly.headers["X-Optional-Project"]).toBeUndefined();
+    }
+  });
+});
