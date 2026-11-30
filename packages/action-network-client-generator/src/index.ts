@@ -1,7 +1,6 @@
 export {
   assertConfigSafeForBuild,
   type CleverGirlConfigInput,
-  ConfigInputSchema,
   type ConfigMode,
   type ConfigRefusal,
   type ConfigRefusalCode,

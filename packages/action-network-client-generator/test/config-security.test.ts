@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import * as configModule from "../src/config.ts";
 import {
   assertConfigSafeForBuild,
   DEFAULT_INTERFACE,
@@ -10,6 +11,7 @@ import {
   validateConfig,
   validateDestinationUrl,
 } from "../src/config.ts";
+import * as pkgEntry from "../src/index.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
@@ -901,6 +903,218 @@ describe("response size caps, unknown fields, and TLS safety", () => {
     if (withRequiredOnly.ok) {
       expect(withRequiredOnly.headers["X-Required-Tenant"]).toBe("acme");
       expect(withRequiredOnly.headers["X-Optional-Project"]).toBeUndefined();
+    }
+  });
+});
+
+describe("public entry point boundary and prototype-safe lookups", () => {
+  test("does not export an unguarded schema from package entry point or config module", () => {
+    expect(Object.hasOwn(pkgEntry, "ConfigInputSchema")).toBe(false);
+    expect(Object.hasOwn(configModule, "ConfigInputSchema")).toBe(false);
+
+    const token = makeRuntimeToken("boundary");
+    const unsafeConfig = {
+      mode: "bundled",
+      url: "http://example.com",
+      auth: { value: token },
+      headers: { authorization: { value: `Bearer ${token}` } },
+      services: [{ uuid: makeUuidV4() }],
+    };
+
+    for (const exported of Object.values(pkgEntry)) {
+      if (
+        typeof exported === "object" &&
+        exported !== null &&
+        "safeParse" in exported &&
+        typeof (exported as { safeParse?: unknown }).safeParse === "function"
+      ) {
+        const parsed = (exported as { safeParse: (v: unknown) => { success: boolean } }).safeParse(
+          unsafeConfig,
+        );
+        expect(parsed.success).toBe(false);
+      }
+    }
+
+    const viaEntry = pkgEntry.validateConfig(unsafeConfig);
+    expect(viaEntry.ok).toBe(false);
+    if (!viaEntry.ok) {
+      expect(JSON.stringify(viaEntry)).not.toContain(token);
+      expect(viaEntry.issues).toContainEqual(
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      );
+      expect(viaEntry.issues).toContainEqual(
+        expect.objectContaining({ code: "inline_auth_forbidden", field: "auth" }),
+      );
+      expect(viaEntry.issues).toContainEqual(
+        expect.objectContaining({
+          code: "authorization_header_forbidden",
+          field: "headers.authorization",
+        }),
+      );
+    }
+  });
+
+  test("normalizes value-or-ref sources from own properties only, ignoring inherited prototype properties", () => {
+    const token = makeRuntimeToken("ownval");
+    const urlWithInheritedRef = Object.assign(Object.create({ ref: "INHERITED_URL" }), {
+      value: "https://own.example.com/trpc",
+    });
+    const authWithInheritedRef = Object.assign(Object.create({ ref: "INHERITED_AUTH" }), {
+      value: token,
+    });
+    const authWithInheritedValue = Object.assign(Object.create({ value: token }), {
+      ref: "OWN_AUTH_ENV",
+    });
+    const headerWithInheritedRef = Object.assign(Object.create({ ref: "INHERITED_HDR" }), {
+      value: "own-header-val",
+    });
+    const headerWithInheritedOptional = Object.assign(Object.create({ optional: true }), {
+      ref: "OWN_REQ_HDR",
+    });
+
+    const inlineCheck = validateConfig({
+      mode: "bundled",
+      allowInlineAuthValues: true,
+      url: urlWithInheritedRef,
+      auth: authWithInheritedRef,
+      headers: {
+        "X-Own-Value": headerWithInheritedRef,
+        "X-Own-Req": headerWithInheritedOptional,
+      },
+      services: [{ uuid: makeUuidV4() }, { uuid: makeUuidV4(), auth: authWithInheritedValue }],
+    });
+
+    expect(inlineCheck.ok).toBe(true);
+    if (!inlineCheck.ok) return;
+
+    const svc0 = inlineCheck.config.services[0];
+    const svc1 = inlineCheck.config.services[1];
+    expect(svc0 && svc1).toBeDefined();
+    if (!svc0 || !svc1) return;
+
+    expect(svc0.url).toEqual({ kind: "value", value: "https://own.example.com/trpc" });
+    expect(svc0.auth).toEqual({ kind: "value", value: token });
+    expect(svc0.headers["X-Own-Value"]).toEqual({ kind: "value", value: "own-header-val" });
+    expect(svc0.headers["X-Own-Req"]).toEqual({
+      kind: "ref",
+      ref: "OWN_REQ_HDR",
+      optional: false,
+    });
+    expect(svc1.auth).toEqual({ kind: "ref", ref: "OWN_AUTH_ENV" });
+  });
+
+  test("reads own string environment properties only and never throws on inherited prototype keys or non-string env entries", () => {
+    const protoToken = makeRuntimeToken("prototok");
+    const parsed = validateConfig({
+      mode: "bundled",
+      url: { ref: "constructor" },
+      auth: { ref: "hasOwnProperty" },
+      headers: {
+        "X-Req-Proto": { ref: "isPrototypeOf" },
+        "X-Opt-Proto": { ref: "hasOwnProperty", optional: true },
+      },
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const svc = parsed.config.services[0];
+    if (!svc) return;
+
+    const plainEnvResult = resolveServiceRequestConfig(svc, { env: {} });
+    expect(plainEnvResult.ok).toBe(false);
+    if (!plainEnvResult.ok) {
+      expect(plainEnvResult.issues).toContainEqual(
+        expect.objectContaining({ code: "missing_env_var", field: "url" }),
+      );
+      expect(plainEnvResult.issues).toContainEqual(
+        expect.objectContaining({ code: "missing_env_var", field: "auth" }),
+      );
+      expect(plainEnvResult.issues).toContainEqual(
+        expect.objectContaining({ code: "missing_env_var", field: "headers.X-Req-Proto" }),
+      );
+      expect(plainEnvResult.issues.some((issue) => issue.field === "headers.X-Opt-Proto")).toBe(
+        false,
+      );
+    }
+
+    const optOnlyParsed = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      headers: { "X-Opt-Proto": { ref: "hasOwnProperty", optional: true } },
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(optOnlyParsed.ok).toBe(true);
+    if (!optOnlyParsed.ok) return;
+    const optSvc = optOnlyParsed.config.services[0];
+    if (!optSvc) return;
+    const optRes = resolveServiceRequestConfig(optSvc, { env: {} });
+    expect(optRes.ok).toBe(true);
+    if (optRes.ok) {
+      expect(optRes.headers["X-Opt-Proto"]).toBeUndefined();
+    }
+
+    const customProtoEnv = Object.create({
+      PROTO_URL: "https://proto.example.com/trpc",
+      PROTO_TOKEN: protoToken,
+      PROTO_HDR: "from-proto",
+      NODE_TLS_REJECT_UNAUTHORIZED: "0",
+    }) as Record<string, string | undefined>;
+    const customProtoCfg = validateConfig({
+      mode: "bundled",
+      url: { ref: "PROTO_URL" },
+      auth: { ref: "PROTO_TOKEN" },
+      headers: { "X-Proto": { ref: "PROTO_HDR", optional: true } },
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(customProtoCfg.ok).toBe(true);
+    if (!customProtoCfg.ok) return;
+    const customSvc = customProtoCfg.config.services[0];
+    if (!customSvc) return;
+    const customRes = resolveServiceRequestConfig(customSvc, { env: customProtoEnv });
+    expect(customRes.ok).toBe(false);
+    if (!customRes.ok) {
+      expect(JSON.stringify(customRes)).not.toContain(protoToken);
+      expect(customRes.issues).toContainEqual(
+        expect.objectContaining({ code: "missing_env_var", field: "url" }),
+      );
+      expect(customRes.issues).toContainEqual(
+        expect.objectContaining({ code: "missing_env_var", field: "auth" }),
+      );
+      expect(customRes.issues.some((issue) => issue.code === "tls_verification_disabled")).toBe(
+        false,
+      );
+    }
+
+    const nonStringMarker = 987654321;
+    const nonStringEnv = {
+      BAD_URL: nonStringMarker,
+      BAD_AUTH: nonStringMarker,
+      BAD_HDR: nonStringMarker,
+    } as unknown as Record<string, string | undefined>;
+    const nonStringCfg = validateConfig({
+      mode: "bundled",
+      url: { ref: "BAD_URL" },
+      auth: { ref: "BAD_AUTH" },
+      headers: { "X-Bad": { ref: "BAD_HDR" } },
+      services: [{ uuid: makeUuidV4() }],
+    });
+    expect(nonStringCfg.ok).toBe(true);
+    if (!nonStringCfg.ok) return;
+    const nonStringSvc = nonStringCfg.config.services[0];
+    if (!nonStringSvc) return;
+    const nonStringRes = resolveServiceRequestConfig(nonStringSvc, { env: nonStringEnv });
+    expect(nonStringRes.ok).toBe(false);
+    if (!nonStringRes.ok) {
+      expect(JSON.stringify(nonStringRes)).not.toContain(String(nonStringMarker));
+      expect(nonStringRes.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_url", field: "url" }),
+      );
+      expect(nonStringRes.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_auth_value", field: "auth" }),
+      );
+      expect(nonStringRes.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_header_value", field: "headers.X-Bad" }),
+      );
     }
   });
 });

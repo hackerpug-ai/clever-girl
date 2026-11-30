@@ -183,43 +183,14 @@ type UrlValidationResult =
   | { readonly ok: true; readonly url: string }
   | { readonly ok: false; readonly code: ConfigRefusalCode; readonly message: string };
 
-type RawValueOrRef = {
-  readonly kind: "value" | "ref";
-  readonly text: string;
-  readonly optional: boolean;
-};
+type RawValueOrRef =
+  | { readonly kind: "value"; readonly value: string }
+  | { readonly kind: "ref"; readonly ref: string; readonly optional: boolean };
 
-type ParsedConfig = {
-  readonly mode: ConfigMode;
-  readonly interface?: ServiceInterfaceKind;
-  readonly url?: UrlInput;
-  readonly allowLoopbackHttp?: boolean;
-  readonly auth?: ValueOrRefInput | null;
-  readonly headers?: Record<string, HeaderValueOrRefInput>;
-  readonly allowInlineAuthValues?: boolean;
-  readonly maxResponseBytes?: number;
-  readonly timeoutMs?: number;
-  readonly userAgent?: string;
-  readonly binaryName?: string;
-  readonly services: readonly ParsedService[];
-};
-
-type ParsedService = {
-  readonly uuid: string;
-  readonly name?: string;
-  readonly interface?: ServiceInterfaceKind;
-  readonly url?: UrlInput;
-  readonly allowLoopbackHttp?: boolean;
-  readonly auth?: ValueOrRefInput | null;
-  readonly operationAuth?: Record<string, ValueOrRefInput | null>;
-  readonly headers?: Record<string, HeaderValueOrRefInput>;
-  readonly maxResponseBytes?: number;
-  readonly timeoutMs?: number;
-  readonly actionPrefix?: string;
-  readonly binaryName?: string;
-  readonly module?: string;
-  readonly exportName?: string;
-};
+type EnvLookupResult =
+  | { readonly state: "missing" }
+  | { readonly state: "present"; readonly value: string }
+  | { readonly state: "non_string" };
 
 function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).length;
@@ -461,12 +432,12 @@ function inspectValueOrRef(
       addCodeIssue(ctx, path, "invalid_env_var_name");
       return null;
     }
-    const optVal = raw.optional;
+    const optVal = Object.hasOwn(raw, "optional") ? raw.optional : undefined;
     if (optVal !== undefined && typeof optVal !== "boolean") {
       addCodeIssue(ctx, [...path, "optional"], "invalid_boolean");
       return null;
     }
-    return { kind: "ref", text: refVal, optional: optVal === true };
+    return { kind: "ref", ref: refVal, optional: optVal === true };
   }
 
   const val = raw.value;
@@ -474,38 +445,43 @@ function inspectValueOrRef(
     addCodeIssue(ctx, path, "invalid_value_or_ref");
     return null;
   }
-  return { kind: "value", text: val, optional: false };
+  return { kind: "value", value: val };
 }
 
-function validateAuthInput(
+function validateAndNormalizeAuthInput(
   raw: unknown,
   ctx: z.RefinementCtx,
   path: readonly (string | number)[],
   target: ConfigValidationTarget,
   allowInlineAuthValues: boolean,
-): void {
-  if (raw === undefined || raw === null) return;
+): ResolvedValueSource | undefined {
+  if (raw === undefined || raw === null) return undefined;
   const parsed = inspectValueOrRef(raw, ctx, path, false);
-  if (parsed === null || parsed.kind !== "value") return;
+  if (parsed === null) return undefined;
+  if (parsed.kind === "ref") {
+    return { kind: "ref", ref: parsed.ref };
+  }
 
-  const tokenError = validateAuthTokenString(parsed.text);
+  const tokenError = validateAuthTokenString(parsed.value);
   if (tokenError !== null) {
     addCodeIssue(ctx, path, tokenError);
   }
   if (target === "build" && !allowInlineAuthValues) {
     addCodeIssue(ctx, path, "inline_auth_forbidden");
   }
+  return { kind: "value", value: parsed.value };
 }
 
-function validateHeadersInput(
+function validateAndNormalizeHeadersInput(
   raw: unknown,
   ctx: z.RefinementCtx,
   basePath: readonly (string | number)[],
-): void {
-  if (raw === undefined) return;
+): Readonly<Record<string, ResolvedHeaderSource>> {
+  const normalized: Record<string, ResolvedHeaderSource> = {};
+  if (raw === undefined) return normalized;
   if (!isPlainObject(raw)) {
     addCodeIssue(ctx, basePath, "invalid_config");
-    return;
+    return normalized;
   }
 
   const seenLower = new Set<string>();
@@ -527,52 +503,82 @@ function validateHeadersInput(
     seenLower.add(lower);
 
     const parsed = inspectValueOrRef(raw[key], ctx, [...basePath, key], true);
-    if (parsed !== null && parsed.kind === "value") {
-      const valueError = validateHeaderValueString(parsed.text);
-      if (valueError !== null) {
-        addCodeIssue(ctx, [...basePath, key], valueError);
-      }
+    if (parsed === null) continue;
+    if (parsed.kind === "ref") {
+      normalized[key] = { kind: "ref", ref: parsed.ref, optional: parsed.optional };
+      continue;
     }
+    const valueError = validateHeaderValueString(parsed.value);
+    if (valueError !== null) {
+      addCodeIssue(ctx, [...basePath, key], valueError);
+      continue;
+    }
+    normalized[key] = { kind: "value", value: parsed.value };
   }
+  return normalized;
 }
 
-function validateUrlInput(
+function validateAndNormalizeUrlInput(
   raw: unknown,
   ctx: z.RefinementCtx,
   path: readonly (string | number)[],
   allowLoopbackHttp: boolean,
-): void {
-  if (raw === undefined) return;
+): ResolvedValueSource | undefined {
+  if (raw === undefined) return undefined;
   if (typeof raw === "string") {
     const check = validateDestinationUrl(raw, { allowLoopbackHttp });
-    if (!check.ok) addCodeIssue(ctx, path, check.code);
-    return;
+    if (!check.ok) {
+      addCodeIssue(ctx, path, check.code);
+      return undefined;
+    }
+    return { kind: "value", value: check.url };
   }
   const parsed = inspectValueOrRef(raw, ctx, path, false);
-  if (parsed === null || parsed.kind !== "value") return;
-  const check = validateDestinationUrl(parsed.text, { allowLoopbackHttp });
-  if (!check.ok) addCodeIssue(ctx, path, check.code);
+  if (parsed === null) return undefined;
+  if (parsed.kind === "ref") {
+    return { kind: "ref", ref: parsed.ref };
+  }
+  const check = validateDestinationUrl(parsed.value, { allowLoopbackHttp });
+  if (!check.ok) {
+    addCodeIssue(ctx, path, check.code);
+    return undefined;
+  }
+  return { kind: "value", value: check.url };
 }
 
-function validateOperationAuthInput(
+function validateAndNormalizeOperationAuthInput(
   raw: unknown,
   ctx: z.RefinementCtx,
   basePath: readonly (string | number)[],
   target: ConfigValidationTarget,
   allowInlineAuthValues: boolean,
-): void {
-  if (raw === undefined) return;
+): Readonly<Record<string, ResolvedValueSource | null>> | undefined {
+  if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) {
     addCodeIssue(ctx, basePath, "invalid_config");
-    return;
+    return undefined;
   }
+  const normalized: Record<string, ResolvedValueSource | null> = {};
   for (const opKey of Object.keys(raw)) {
     if (!OPERATION_KEY_PATTERN.test(opKey) || FORBIDDEN_RECORD_KEYS.has(opKey)) {
       addCodeIssue(ctx, basePath, "invalid_operation_name");
       continue;
     }
-    validateAuthInput(raw[opKey], ctx, [...basePath, opKey], target, allowInlineAuthValues);
+    const entry = raw[opKey];
+    if (entry === null) {
+      normalized[opKey] = null;
+      continue;
+    }
+    const resolved = validateAndNormalizeAuthInput(
+      entry,
+      ctx,
+      [...basePath, opKey],
+      target,
+      allowInlineAuthValues,
+    );
+    normalized[opKey] = resolved ?? null;
   }
+  return normalized;
 }
 
 const ConfigModeSchema = z.enum(["bundled", "unbundled"], {
@@ -635,7 +641,7 @@ const ServiceInputSchema = z
   })
   .strict();
 
-export const ConfigInputSchema = z
+const ConfigInputSchema = z
   .object({
     mode: ConfigModeSchema,
     interface: ServiceInterfaceSchema.optional(),
@@ -664,17 +670,42 @@ export const ConfigInputSchema = z
   })
   .strict();
 
+function mergeResolvedHeaders(
+  general: Readonly<Record<string, ResolvedHeaderSource>>,
+  perService: Readonly<Record<string, ResolvedHeaderSource>>,
+): Readonly<Record<string, ResolvedHeaderSource>> {
+  const byLower = new Map<
+    string,
+    { readonly name: string; readonly source: ResolvedHeaderSource }
+  >();
+  for (const [name, source] of Object.entries(general)) {
+    byLower.set(name.toLowerCase(), { name, source });
+  }
+  for (const [name, source] of Object.entries(perService)) {
+    byLower.set(name.toLowerCase(), { name, source });
+  }
+  const merged: Record<string, ResolvedHeaderSource> = {};
+  for (const entry of byLower.values()) {
+    merged[entry.name] = entry.source;
+  }
+  return merged;
+}
+
 function createConfigValidatorSchema(target: ConfigValidationTarget) {
-  return ConfigInputSchema.superRefine((data, ctx) => {
+  return ConfigInputSchema.transform((data, ctx): ResolvedConfig => {
+    const topInterface = data.interface ?? DEFAULT_INTERFACE;
     const allowInline = data.allowInlineAuthValues === true;
     const topLoopback = data.allowLoopbackHttp === true;
+    const topMaxResponseBytes = data.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    const topTimeoutMs = data.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-    validateUrlInput(data.url, ctx, ["url"], topLoopback);
-    validateAuthInput(data.auth, ctx, ["auth"], target, allowInline);
-    validateHeadersInput(data.headers, ctx, ["headers"]);
+    const topUrl = validateAndNormalizeUrlInput(data.url, ctx, ["url"], topLoopback);
+    const topAuth = validateAndNormalizeAuthInput(data.auth, ctx, ["auth"], target, allowInline);
+    const topHeaders = validateAndNormalizeHeadersInput(data.headers, ctx, ["headers"]);
 
     const seenUuids = new Set<string>();
     const seenNames = new Set<string>();
+    const resolvedServices: ResolvedServiceConfig[] = [];
 
     for (let i = 0; i < data.services.length; i += 1) {
       const service = data.services[i];
@@ -695,24 +726,74 @@ function createConfigValidatorSchema(target: ConfigValidationTarget) {
       }
 
       const effectiveLoopback = service.allowLoopbackHttp ?? topLoopback;
+      let resolvedUrl: ResolvedValueSource | undefined;
       if (service.url !== undefined) {
-        validateUrlInput(service.url, ctx, ["services", i, "url"], effectiveLoopback);
+        resolvedUrl = validateAndNormalizeUrlInput(
+          service.url,
+          ctx,
+          ["services", i, "url"],
+          effectiveLoopback,
+        );
       } else if (data.url === undefined) {
         addCodeIssue(ctx, ["services", i, "url"], "missing_service_url");
       } else if (service.allowLoopbackHttp === false && topLoopback) {
-        validateUrlInput(data.url, ctx, ["services", i, "url"], false);
+        resolvedUrl = validateAndNormalizeUrlInput(data.url, ctx, ["services", i, "url"], false);
+      } else {
+        resolvedUrl = topUrl;
       }
 
-      validateAuthInput(service.auth, ctx, ["services", i, "auth"], target, allowInline);
-      validateOperationAuthInput(
+      const serviceAuth = validateAndNormalizeAuthInput(
+        service.auth,
+        ctx,
+        ["services", i, "auth"],
+        target,
+        allowInline,
+      );
+      const effectiveAuth =
+        service.auth === null ? undefined : service.auth !== undefined ? serviceAuth : topAuth;
+
+      const operationAuth = validateAndNormalizeOperationAuthInput(
         service.operationAuth,
         ctx,
         ["services", i, "operationAuth"],
         target,
         allowInline,
       );
-      validateHeadersInput(service.headers, ctx, ["services", i, "headers"]);
+      const serviceHeaders = validateAndNormalizeHeadersInput(service.headers, ctx, [
+        "services",
+        i,
+        "headers",
+      ]);
+
+      resolvedServices.push({
+        uuid: service.uuid,
+        ...(service.name !== undefined ? { name: service.name } : {}),
+        interface: service.interface ?? topInterface,
+        url: resolvedUrl ?? { kind: "value", value: "" },
+        allowLoopbackHttp: effectiveLoopback,
+        ...(effectiveAuth !== undefined ? { auth: effectiveAuth } : {}),
+        ...(operationAuth !== undefined ? { operationAuth } : {}),
+        headers: mergeResolvedHeaders(topHeaders, serviceHeaders),
+        maxResponseBytes: service.maxResponseBytes ?? topMaxResponseBytes,
+        timeoutMs: service.timeoutMs ?? topTimeoutMs,
+        ...(service.actionPrefix !== undefined ? { actionPrefix: service.actionPrefix } : {}),
+        ...(service.binaryName !== undefined ? { binaryName: service.binaryName } : {}),
+        ...(service.module !== undefined ? { module: service.module } : {}),
+        ...(service.exportName !== undefined ? { exportName: service.exportName } : {}),
+      });
     }
+
+    return {
+      mode: data.mode,
+      interface: topInterface,
+      allowLoopbackHttp: topLoopback,
+      allowInlineAuthValues: allowInline,
+      maxResponseBytes: topMaxResponseBytes,
+      timeoutMs: topTimeoutMs,
+      userAgent: data.userAgent ?? DEFAULT_USER_AGENT,
+      ...(data.binaryName !== undefined ? { binaryName: data.binaryName } : {}),
+      services: resolvedServices,
+    };
   });
 }
 
@@ -732,117 +813,6 @@ function toConfigRefusals(zodError: z.ZodError): ConfigRefusal[] {
     out.push(refusal(code, formatFieldPath(issue.path)));
   }
   return out;
-}
-
-function normalizeUrlSource(input: UrlInput, allowLoopbackHttp: boolean): ResolvedValueSource {
-  if (typeof input === "string") {
-    const validated = validateDestinationUrl(input, { allowLoopbackHttp });
-    return { kind: "value", value: validated.ok ? validated.url : input };
-  }
-  if ("ref" in input) {
-    return { kind: "ref", ref: input.ref };
-  }
-  const validated = validateDestinationUrl(input.value, { allowLoopbackHttp });
-  return { kind: "value", value: validated.ok ? validated.url : input.value };
-}
-
-function normalizeAuthSource(
-  input: ValueOrRefInput | null | undefined,
-): ResolvedValueSource | undefined {
-  if (input === undefined || input === null) return undefined;
-  return "ref" in input ? { kind: "ref", ref: input.ref } : { kind: "value", value: input.value };
-}
-
-function normalizeHeaderSource(input: HeaderValueOrRefInput): ResolvedHeaderSource {
-  if ("ref" in input) {
-    return { kind: "ref", ref: input.ref, optional: input.optional === true };
-  }
-  return { kind: "value", value: input.value };
-}
-
-function mergeHeaders(
-  general: Readonly<Record<string, HeaderValueOrRefInput>> | undefined,
-  perService: Readonly<Record<string, HeaderValueOrRefInput>> | undefined,
-): Readonly<Record<string, ResolvedHeaderSource>> {
-  const byLower = new Map<
-    string,
-    { readonly name: string; readonly source: ResolvedHeaderSource }
-  >();
-  if (general !== undefined) {
-    for (const [name, source] of Object.entries(general)) {
-      byLower.set(name.toLowerCase(), { name, source: normalizeHeaderSource(source) });
-    }
-  }
-  if (perService !== undefined) {
-    for (const [name, source] of Object.entries(perService)) {
-      byLower.set(name.toLowerCase(), { name, source: normalizeHeaderSource(source) });
-    }
-  }
-  const merged: Record<string, ResolvedHeaderSource> = {};
-  for (const entry of byLower.values()) {
-    merged[entry.name] = entry.source;
-  }
-  return merged;
-}
-
-function normalizeOperationAuth(
-  raw: Readonly<Record<string, ValueOrRefInput | null>> | undefined,
-): Readonly<Record<string, ResolvedValueSource | null>> | undefined {
-  if (raw === undefined) return undefined;
-  const out: Record<string, ResolvedValueSource | null> = {};
-  for (const [opName, source] of Object.entries(raw)) {
-    out[opName] = source === null ? null : (normalizeAuthSource(source) ?? null);
-  }
-  return out;
-}
-
-function normalizeConfig(parsed: ParsedConfig): ResolvedConfig {
-  const topInterface = parsed.interface ?? DEFAULT_INTERFACE;
-  const topLoopback = parsed.allowLoopbackHttp === true;
-  const topMaxResponseBytes = parsed.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
-  const topTimeoutMs = parsed.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const topAuth = normalizeAuthSource(parsed.auth);
-
-  const services: ResolvedServiceConfig[] = parsed.services.map((service) => {
-    const allowLoopbackHttp = service.allowLoopbackHttp ?? topLoopback;
-    const rawUrl = (service.url ?? parsed.url) as UrlInput;
-    const effectiveAuth =
-      service.auth === null
-        ? undefined
-        : service.auth !== undefined
-          ? normalizeAuthSource(service.auth)
-          : topAuth;
-    const operationAuth = normalizeOperationAuth(service.operationAuth);
-
-    return {
-      uuid: service.uuid,
-      ...(service.name !== undefined ? { name: service.name } : {}),
-      interface: service.interface ?? topInterface,
-      url: normalizeUrlSource(rawUrl, allowLoopbackHttp),
-      allowLoopbackHttp,
-      ...(effectiveAuth !== undefined ? { auth: effectiveAuth } : {}),
-      ...(operationAuth !== undefined ? { operationAuth } : {}),
-      headers: mergeHeaders(parsed.headers, service.headers),
-      maxResponseBytes: service.maxResponseBytes ?? topMaxResponseBytes,
-      timeoutMs: service.timeoutMs ?? topTimeoutMs,
-      ...(service.actionPrefix !== undefined ? { actionPrefix: service.actionPrefix } : {}),
-      ...(service.binaryName !== undefined ? { binaryName: service.binaryName } : {}),
-      ...(service.module !== undefined ? { module: service.module } : {}),
-      ...(service.exportName !== undefined ? { exportName: service.exportName } : {}),
-    };
-  });
-
-  return {
-    mode: parsed.mode,
-    interface: topInterface,
-    allowLoopbackHttp: topLoopback,
-    allowInlineAuthValues: parsed.allowInlineAuthValues === true,
-    maxResponseBytes: topMaxResponseBytes,
-    timeoutMs: topTimeoutMs,
-    userAgent: parsed.userAgent ?? DEFAULT_USER_AGENT,
-    ...(parsed.binaryName !== undefined ? { binaryName: parsed.binaryName } : {}),
-    services,
-  };
 }
 
 /** Type-checking identity helper for TypeScript configuration files. */
@@ -865,7 +835,7 @@ export function validateConfig(
   if (!parsed.success) {
     return { ok: false, issues: toConfigRefusals(parsed.error) };
   }
-  return { ok: true, config: normalizeConfig(parsed.data as ParsedConfig) };
+  return { ok: true, config: parsed.data };
 }
 
 /**
@@ -910,6 +880,14 @@ function resolveServiceAuthSource(
   return service.auth;
 }
 
+function readOwnEnvEntry(env: Readonly<Record<string, unknown>>, name: string): EnvLookupResult {
+  if (!Object.hasOwn(env, name)) return { state: "missing" };
+  const raw = env[name];
+  if (raw === undefined || raw === "") return { state: "missing" };
+  if (typeof raw !== "string") return { state: "non_string" };
+  return { state: "present", value: raw };
+}
+
 /**
  * Resolves a validated service configuration against runtime environment variables,
  * re-enforcing URL pinning, header CRLF/Authorization prohibitions, and TLS checks.
@@ -918,10 +896,11 @@ export function resolveServiceRequestConfig(
   service: ResolvedServiceConfig,
   options: ResolveServiceRequestOptions = {},
 ): ResolvedServiceRequestResult {
-  const env = options.env ?? process.env;
+  const env: Readonly<Record<string, unknown>> = options.env ?? process.env;
   const issues: ConfigRefusal[] = [];
 
-  if (env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
+  const tlsSetting = readOwnEnvEntry(env, "NODE_TLS_REJECT_UNAUTHORIZED");
+  if (tlsSetting.state === "present" && tlsSetting.value === "0") {
     issues.push(refusal("tls_verification_disabled", "env.NODE_TLS_REJECT_UNAUTHORIZED"));
   }
 
@@ -936,11 +915,13 @@ export function resolveServiceRequestConfig(
       issues.push(refusal(check.code, "url"));
     }
   } else {
-    const rawEnvUrl = env[service.url.ref];
-    if (rawEnvUrl === undefined || rawEnvUrl.length === 0) {
+    const envUrl = readOwnEnvEntry(env, service.url.ref);
+    if (envUrl.state === "missing") {
       issues.push(refusal("missing_env_var", "url"));
+    } else if (envUrl.state === "non_string") {
+      issues.push(refusal("invalid_url", "url"));
     } else {
-      const check = validateDestinationUrl(rawEnvUrl, {
+      const check = validateDestinationUrl(envUrl.value, {
         allowLoopbackHttp: service.allowLoopbackHttp,
       });
       if (check.ok) {
@@ -970,17 +951,19 @@ export function resolveServiceRequestConfig(
         headers[name] = source.value;
       }
     } else {
-      const rawVal = env[source.ref];
-      if (rawVal === undefined || rawVal.length === 0) {
+      const envHeader = readOwnEnvEntry(env, source.ref);
+      if (envHeader.state === "missing") {
         if (!source.optional) {
           issues.push(refusal("missing_env_var", `headers.${name}`));
         }
+      } else if (envHeader.state === "non_string") {
+        issues.push(refusal("invalid_header_value", `headers.${name}`));
       } else {
-        const err = validateHeaderValueString(rawVal);
+        const err = validateHeaderValueString(envHeader.value);
         if (err !== null) {
           issues.push(refusal(err, `headers.${name}`));
         } else {
-          headers[name] = rawVal;
+          headers[name] = envHeader.value;
         }
       }
     }
@@ -996,15 +979,17 @@ export function resolveServiceRequestConfig(
         headers.Authorization = `Bearer ${authSource.value}`;
       }
     } else {
-      const rawToken = env[authSource.ref];
-      if (rawToken === undefined || rawToken.length === 0) {
+      const envAuth = readOwnEnvEntry(env, authSource.ref);
+      if (envAuth.state === "missing") {
         issues.push(refusal("missing_env_var", "auth"));
+      } else if (envAuth.state === "non_string") {
+        issues.push(refusal("invalid_auth_value", "auth"));
       } else {
-        const err = validateAuthTokenString(rawToken);
+        const err = validateAuthTokenString(envAuth.value);
         if (err !== null) {
           issues.push(refusal(err, "auth"));
         } else {
-          headers.Authorization = `Bearer ${rawToken}`;
+          headers.Authorization = `Bearer ${envAuth.value}`;
         }
       }
     }
