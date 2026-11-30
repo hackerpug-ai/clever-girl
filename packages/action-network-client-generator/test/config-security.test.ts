@@ -1118,3 +1118,413 @@ describe("public entry point boundary and prototype-safe lookups", () => {
     }
   });
 });
+
+describe("own-property security opt-ins (absent, inherited, and own)", () => {
+  test("refuses loopback HTTP and inline auth when opt-ins are absent on root and service", () => {
+    const token = makeRuntimeToken("absent-optin");
+    const uuid = makeUuidV4();
+
+    const absentRootLoopback = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [{ uuid }],
+    });
+    expect(absentRootLoopback.ok).toBe(false);
+    if (!absentRootLoopback.ok) {
+      expect(absentRootLoopback.issues).toEqual([
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      ]);
+    }
+
+    const absentServiceLoopback = validateConfig({
+      mode: "bundled",
+      services: [{ uuid, url: "http://127.0.0.1:8787/trpc" }],
+    });
+    expect(absentServiceLoopback.ok).toBe(false);
+    if (!absentServiceLoopback.ok) {
+      expect(absentServiceLoopback.issues).toEqual([
+        expect.objectContaining({ code: "https_required", field: "services[0].url" }),
+      ]);
+    }
+
+    const absentInlineAuth = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      auth: { value: token },
+      services: [{ uuid }],
+    });
+    expect(absentInlineAuth.ok).toBe(false);
+    if (!absentInlineAuth.ok) {
+      expect(JSON.stringify(absentInlineAuth)).not.toContain(token);
+      expect(absentInlineAuth.issues).toEqual([
+        expect.objectContaining({ code: "inline_auth_forbidden", field: "auth" }),
+      ]);
+    }
+  });
+
+  test("refuses loopback HTTP and inline auth when opt-ins are only inherited through prototype", () => {
+    const token = makeRuntimeToken("inherited-optin");
+    const uuid = makeUuidV4();
+
+    const absentRootLoopback = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [{ uuid }],
+    });
+    const inheritedRootLoopbackInput = Object.assign(Object.create({ allowLoopbackHttp: true }), {
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [{ uuid }],
+    });
+    expect(Object.hasOwn(inheritedRootLoopbackInput, "allowLoopbackHttp")).toBe(false);
+    const inheritedRootLoopback = validateConfig(inheritedRootLoopbackInput);
+    expect(inheritedRootLoopback.ok).toBe(false);
+    if (!inheritedRootLoopback.ok && !absentRootLoopback.ok) {
+      expect(inheritedRootLoopback.issues).toEqual(absentRootLoopback.issues);
+      expect(inheritedRootLoopback.issues).toContainEqual(
+        expect.objectContaining({ code: "https_required", field: "url" }),
+      );
+    }
+
+    const absentServiceLoopback = validateConfig({
+      mode: "bundled",
+      services: [{ uuid, url: "http://127.0.0.1:8787/trpc" }],
+    });
+    const inheritedService = Object.assign(Object.create({ allowLoopbackHttp: true }), {
+      uuid,
+      url: "http://127.0.0.1:8787/trpc",
+    });
+    expect(Object.hasOwn(inheritedService, "allowLoopbackHttp")).toBe(false);
+    const inheritedServiceLoopback = validateConfig({
+      mode: "bundled",
+      services: [inheritedService],
+    });
+    expect(inheritedServiceLoopback.ok).toBe(false);
+    if (!inheritedServiceLoopback.ok && !absentServiceLoopback.ok) {
+      expect(inheritedServiceLoopback.issues).toEqual(absentServiceLoopback.issues);
+      expect(inheritedServiceLoopback.issues).toContainEqual(
+        expect.objectContaining({ code: "https_required", field: "services[0].url" }),
+      );
+    }
+
+    const absentInlineAuth = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      auth: { value: token },
+      services: [{ uuid }],
+    });
+    const inheritedInlineAuthInput = Object.assign(Object.create({ allowInlineAuthValues: true }), {
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      auth: { value: token },
+      services: [{ uuid }],
+    });
+    expect(Object.hasOwn(inheritedInlineAuthInput, "allowInlineAuthValues")).toBe(false);
+    const inheritedInlineAuth = validateConfig(inheritedInlineAuthInput);
+    expect(inheritedInlineAuth.ok).toBe(false);
+    if (!inheritedInlineAuth.ok && !absentInlineAuth.ok) {
+      expect(JSON.stringify(inheritedInlineAuth)).not.toContain(token);
+      expect(inheritedInlineAuth.issues).toEqual(absentInlineAuth.issues);
+      expect(inheritedInlineAuth.issues).toContainEqual(
+        expect.objectContaining({ code: "inline_auth_forbidden", field: "auth" }),
+      );
+    }
+
+    const inheritedInlineServiceAuth = validateConfig(
+      Object.assign(Object.create({ allowInlineAuthValues: true }), {
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        services: [
+          {
+            uuid,
+            auth: { value: token },
+            operationAuth: { bind: { value: token } },
+          },
+        ],
+      }),
+    );
+    expect(inheritedInlineServiceAuth.ok).toBe(false);
+    if (!inheritedInlineServiceAuth.ok) {
+      expect(JSON.stringify(inheritedInlineServiceAuth)).not.toContain(token);
+      expect(inheritedInlineServiceAuth.issues).toContainEqual(
+        expect.objectContaining({ code: "inline_auth_forbidden", field: "services[0].auth" }),
+      );
+      expect(inheritedInlineServiceAuth.issues).toContainEqual(
+        expect.objectContaining({
+          code: "inline_auth_forbidden",
+          field: "services[0].operationAuth.bind",
+        }),
+      );
+    }
+  });
+
+  test("accepts loopback HTTP and inline auth when opt-ins are supplied as own true properties", () => {
+    const token = makeRuntimeToken("own-optin");
+    const uuid = makeUuidV4();
+
+    const ownRootLoopbackInput = {
+      mode: "bundled" as const,
+      url: "http://127.0.0.1:8787/trpc",
+      allowLoopbackHttp: true,
+      services: [{ uuid }],
+    };
+    expect(Object.hasOwn(ownRootLoopbackInput, "allowLoopbackHttp")).toBe(true);
+    const ownRootLoopback = validateConfig(ownRootLoopbackInput);
+    expect(ownRootLoopback.ok).toBe(true);
+    if (ownRootLoopback.ok) {
+      expect(ownRootLoopback.config.allowLoopbackHttp).toBe(true);
+      expect(ownRootLoopback.config.services[0]?.allowLoopbackHttp).toBe(true);
+      expect(ownRootLoopback.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "http://127.0.0.1:8787/trpc",
+      });
+    }
+
+    const ownService = {
+      uuid,
+      url: "http://127.0.0.1:8787/trpc",
+      allowLoopbackHttp: true,
+    };
+    expect(Object.hasOwn(ownService, "allowLoopbackHttp")).toBe(true);
+    const ownServiceLoopback = validateConfig({
+      mode: "bundled",
+      services: [ownService],
+    });
+    expect(ownServiceLoopback.ok).toBe(true);
+    if (ownServiceLoopback.ok) {
+      expect(ownServiceLoopback.config.allowLoopbackHttp).toBe(false);
+      expect(ownServiceLoopback.config.services[0]?.allowLoopbackHttp).toBe(true);
+      expect(ownServiceLoopback.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "http://127.0.0.1:8787/trpc",
+      });
+    }
+
+    const ownInlineAuthInput = {
+      mode: "bundled" as const,
+      url: "https://example.com/trpc",
+      auth: { value: token },
+      allowInlineAuthValues: true,
+      services: [{ uuid }],
+    };
+    expect(Object.hasOwn(ownInlineAuthInput, "allowInlineAuthValues")).toBe(true);
+    const ownInlineAuth = validateConfig(ownInlineAuthInput);
+    expect(ownInlineAuth.ok).toBe(true);
+    if (ownInlineAuth.ok) {
+      expect(ownInlineAuth.config.allowInlineAuthValues).toBe(true);
+      expect(ownInlineAuth.config.services[0]?.auth).toEqual({
+        kind: "value",
+        value: token,
+      });
+      expect(assertConfigSafeForBuild(ownInlineAuth.config).ok).toBe(true);
+    }
+  });
+
+  test("treats inherited opt-ins of any value as absent and enforces own-property checks across helper boundaries", () => {
+    const token = makeRuntimeToken("edge-optin");
+    const uuid = makeUuidV4();
+
+    // Inherited non-boolean flags count as absent (not invalid_boolean)
+    const inheritedBadTypesRoot = Object.assign(
+      Object.create({ allowLoopbackHttp: "not-a-boolean", allowInlineAuthValues: 42 }),
+      {
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        auth: { ref: "SAFE_TOKEN" },
+        services: [Object.assign(Object.create({ allowLoopbackHttp: "also-bad" }), { uuid })],
+      },
+    );
+    const inheritedBadTypesResult = validateConfig(inheritedBadTypesRoot);
+    expect(inheritedBadTypesResult.ok).toBe(true);
+    if (inheritedBadTypesResult.ok) {
+      expect(inheritedBadTypesResult.config.allowLoopbackHttp).toBe(false);
+      expect(inheritedBadTypesResult.config.allowInlineAuthValues).toBe(false);
+      expect(inheritedBadTypesResult.config.services[0]?.allowLoopbackHttp).toBe(false);
+    }
+
+    // Own non-boolean opt-ins are still refused as invalid_boolean
+    const ownBadTypesResult = validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      allowLoopbackHttp: "true",
+      allowInlineAuthValues: 1,
+      services: [{ uuid, allowLoopbackHttp: "yes" }],
+    });
+    expect(ownBadTypesResult.ok).toBe(false);
+    if (!ownBadTypesResult.ok) {
+      expect(ownBadTypesResult.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_boolean", field: "allowLoopbackHttp" }),
+      );
+      expect(ownBadTypesResult.issues).toContainEqual(
+        expect.objectContaining({ code: "invalid_boolean", field: "allowInlineAuthValues" }),
+      );
+      expect(ownBadTypesResult.issues).toContainEqual(
+        expect.objectContaining({
+          code: "invalid_boolean",
+          field: "services[0].allowLoopbackHttp",
+        }),
+      );
+    }
+
+    // Inherited false on service counts as absent (inherits root's own true), whereas own false overrides
+    const serviceInheritedFalse = Object.assign(Object.create({ allowLoopbackHttp: false }), {
+      uuid,
+    });
+    const rootOwnTrueServiceInheritedFalse = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      allowLoopbackHttp: true,
+      services: [serviceInheritedFalse],
+    });
+    expect(rootOwnTrueServiceInheritedFalse.ok).toBe(true);
+    if (rootOwnTrueServiceInheritedFalse.ok) {
+      expect(rootOwnTrueServiceInheritedFalse.config.services[0]?.allowLoopbackHttp).toBe(true);
+      expect(rootOwnTrueServiceInheritedFalse.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "http://127.0.0.1:8787/trpc",
+      });
+    }
+
+    const rootOwnTrueServiceOwnFalse = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      allowLoopbackHttp: true,
+      services: [{ uuid, allowLoopbackHttp: false }],
+    });
+    expect(rootOwnTrueServiceOwnFalse.ok).toBe(false);
+    if (!rootOwnTrueServiceOwnFalse.ok) {
+      expect(rootOwnTrueServiceOwnFalse.issues).toEqual([
+        expect.objectContaining({ code: "https_required", field: "services[0].url" }),
+      ]);
+    }
+
+    // Inherited options on validateDestinationUrl, validateConfig, assertConfigSafeForBuild, and resolveServiceRequestConfig
+    const inheritedUrlOpt = Object.create({ allowLoopbackHttp: true }) as {
+      allowLoopbackHttp?: boolean;
+    };
+    const urlCheck = validateDestinationUrl("http://127.0.0.1:8787/trpc", inheritedUrlOpt);
+    expect(urlCheck.ok).toBe(false);
+    if (!urlCheck.ok) {
+      expect(urlCheck.code).toBe("https_required");
+    }
+
+    const inheritedTargetOpt = Object.create({ target: "runtime" }) as {
+      target?: "build" | "runtime";
+    };
+    const inheritedTargetResult = validateConfig(
+      {
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        auth: { value: token },
+        services: [{ uuid }],
+      },
+      inheritedTargetOpt,
+    );
+    expect(inheritedTargetResult.ok).toBe(false);
+    if (!inheritedTargetResult.ok) {
+      expect(JSON.stringify(inheritedTargetResult)).not.toContain(token);
+      expect(inheritedTargetResult.issues).toEqual([
+        expect.objectContaining({ code: "inline_auth_forbidden", field: "auth" }),
+      ]);
+    }
+
+    const runtimeCfg = validateConfig(
+      {
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        auth: { value: token },
+        services: [{ uuid }],
+      },
+      { target: "runtime" },
+    );
+    expect(runtimeCfg.ok).toBe(true);
+    if (runtimeCfg.ok) {
+      const { allowInlineAuthValues: _dropped, ...rest } = runtimeCfg.config;
+      const forgedResolved = Object.assign(Object.create({ allowInlineAuthValues: true }), rest);
+      const buildGuard = assertConfigSafeForBuild(forgedResolved);
+      expect(buildGuard.ok).toBe(false);
+      if (!buildGuard.ok) {
+        expect(JSON.stringify(buildGuard)).not.toContain(token);
+        expect(buildGuard.issues).toEqual([
+          expect.objectContaining({ code: "inline_auth_forbidden", field: "services[0].auth" }),
+        ]);
+      }
+    }
+
+    const loopbackCfg = validateConfig({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      allowLoopbackHttp: true,
+      services: [{ uuid }],
+    });
+    expect(loopbackCfg.ok).toBe(true);
+    if (loopbackCfg.ok && loopbackCfg.config.services[0]) {
+      const { allowLoopbackHttp: _droppedFlag, ...svcRest } = loopbackCfg.config.services[0];
+      const forgedService = Object.assign(Object.create({ allowLoopbackHttp: true }), svcRest);
+      const reqCheck = resolveServiceRequestConfig(forgedService, { env: {} });
+      expect(reqCheck.ok).toBe(false);
+      if (!reqCheck.ok) {
+        expect(reqCheck.issues).toContainEqual(
+          expect.objectContaining({ code: "https_required", field: "url" }),
+        );
+      }
+    }
+
+    // JSON __proto__ payload must be rejected and never grant opt-ins
+    const jsonProtoPayload: unknown = JSON.parse(
+      JSON.stringify({
+        mode: "bundled",
+        url: "http://127.0.0.1:8787/trpc",
+        services: [{ uuid }],
+      }).replace("{", '{"__proto__":{"allowLoopbackHttp":true},'),
+    );
+    const jsonProtoResult = validateConfig(jsonProtoPayload);
+    expect(jsonProtoResult.ok).toBe(false);
+    if (!jsonProtoResult.ok) {
+      expect(jsonProtoResult.issues).toContainEqual(
+        expect.objectContaining({ code: "unknown_field", field: "__proto__" }),
+      );
+    }
+
+    // Prototype getter for opt-ins is never invoked; non-enumerable own opt-in is honored
+    let getterCalls = 0;
+    const protoWithGetter = {};
+    Object.defineProperty(protoWithGetter, "allowLoopbackHttp", {
+      get() {
+        getterCalls += 1;
+        return true;
+      },
+      enumerable: true,
+    });
+    const getterInheritedResult = validateConfig(
+      Object.assign(Object.create(protoWithGetter), {
+        mode: "bundled",
+        url: "http://127.0.0.1:8787/trpc",
+        services: [{ uuid }],
+      }),
+    );
+    expect(getterInheritedResult.ok).toBe(false);
+    expect(getterCalls).toBe(0);
+
+    const nonEnumOwnConfig: Record<string, unknown> = {
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      auth: { value: token },
+      services: [{ uuid }],
+    };
+    Object.defineProperty(nonEnumOwnConfig, "allowLoopbackHttp", { value: true });
+    Object.defineProperty(nonEnumOwnConfig, "allowInlineAuthValues", { value: true });
+    expect(Object.hasOwn(nonEnumOwnConfig, "allowLoopbackHttp")).toBe(true);
+    expect(Object.hasOwn(nonEnumOwnConfig, "allowInlineAuthValues")).toBe(true);
+    const nonEnumOwnResult = validateConfig(nonEnumOwnConfig);
+    expect(nonEnumOwnResult.ok).toBe(true);
+    if (nonEnumOwnResult.ok) {
+      expect(nonEnumOwnResult.config.allowLoopbackHttp).toBe(true);
+      expect(nonEnumOwnResult.config.allowInlineAuthValues).toBe(true);
+      expect(nonEnumOwnResult.config.services[0]?.url).toEqual({
+        kind: "value",
+        value: "http://127.0.0.1:8787/trpc",
+      });
+    }
+  });
+});

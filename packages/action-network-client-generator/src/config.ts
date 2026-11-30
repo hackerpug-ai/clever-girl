@@ -237,6 +237,57 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function readOwnProperty(obj: unknown, key: string): unknown {
+  if (!isPlainObject(obj) || !Object.hasOwn(obj, key)) return undefined;
+  return obj[key];
+}
+
+function readOwnBooleanProperty(obj: unknown, key: string): boolean | undefined {
+  const value = readOwnProperty(obj, key);
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function readOwnTrueFlag(obj: unknown, key: string): boolean {
+  return readOwnProperty(obj, key) === true;
+}
+
+function copyOwnObject(
+  raw: Record<string, unknown>,
+  explicitOwnKeys: readonly string[] = [],
+): Record<string, unknown> {
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    copy[key] = raw[key];
+  }
+  for (const key of explicitOwnKeys) {
+    if (Object.hasOwn(raw, key) && !Object.hasOwn(copy, key)) {
+      copy[key] = raw[key];
+    }
+  }
+  return copy;
+}
+
+function sanitizeConfigInput(input: unknown): unknown {
+  if (!isPlainObject(input)) return input;
+  const rootCopy = copyOwnObject(input, ["allowLoopbackHttp", "allowInlineAuthValues"]);
+  if (Object.hasOwn(rootCopy, "services") && Array.isArray(rootCopy.services)) {
+    const rawServices = rootCopy.services;
+    const sanitizedServices: unknown[] = [];
+    for (let i = 0; i < rawServices.length; i += 1) {
+      if (!Object.hasOwn(rawServices, i)) {
+        sanitizedServices.push(undefined);
+        continue;
+      }
+      const entry: unknown = rawServices[i];
+      sanitizedServices.push(
+        isPlainObject(entry) ? copyOwnObject(entry, ["allowLoopbackHttp"]) : entry,
+      );
+    }
+    rootCopy.services = sanitizedServices;
+  }
+  return rootCopy;
+}
+
 function isRefusalCode(value: string): value is ConfigRefusalCode {
   return Object.hasOwn(REFUSAL_MESSAGES, value);
 }
@@ -351,7 +402,7 @@ export function validateDestinationUrl(
   const isHttps = parsed.protocol === "https:";
   const isAllowedLoopback =
     parsed.protocol === "http:" &&
-    options.allowLoopbackHttp === true &&
+    readOwnTrueFlag(options, "allowLoopbackHttp") &&
     LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
 
   if (!isHttps && !isAllowedLoopback) {
@@ -694,8 +745,8 @@ function mergeResolvedHeaders(
 function createConfigValidatorSchema(target: ConfigValidationTarget) {
   return ConfigInputSchema.transform((data, ctx): ResolvedConfig => {
     const topInterface = data.interface ?? DEFAULT_INTERFACE;
-    const allowInline = data.allowInlineAuthValues === true;
-    const topLoopback = data.allowLoopbackHttp === true;
+    const allowInline = readOwnBooleanProperty(data, "allowInlineAuthValues") === true;
+    const topLoopback = readOwnBooleanProperty(data, "allowLoopbackHttp") === true;
     const topMaxResponseBytes = data.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     const topTimeoutMs = data.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -725,7 +776,8 @@ function createConfigValidatorSchema(target: ConfigValidationTarget) {
         }
       }
 
-      const effectiveLoopback = service.allowLoopbackHttp ?? topLoopback;
+      const serviceLoopback = readOwnBooleanProperty(service, "allowLoopbackHttp");
+      const effectiveLoopback = serviceLoopback ?? topLoopback;
       let resolvedUrl: ResolvedValueSource | undefined;
       if (service.url !== undefined) {
         resolvedUrl = validateAndNormalizeUrlInput(
@@ -736,7 +788,7 @@ function createConfigValidatorSchema(target: ConfigValidationTarget) {
         );
       } else if (data.url === undefined) {
         addCodeIssue(ctx, ["services", i, "url"], "missing_service_url");
-      } else if (service.allowLoopbackHttp === false && topLoopback) {
+      } else if (serviceLoopback === false && topLoopback) {
         resolvedUrl = validateAndNormalizeUrlInput(data.url, ctx, ["services", i, "url"], false);
       } else {
         resolvedUrl = topUrl;
@@ -830,8 +882,10 @@ export function validateConfig(
   input: unknown,
   options: ValidateConfigOptions = {},
 ): ConfigValidationResult {
-  const target: ConfigValidationTarget = options.target ?? "build";
-  const parsed = createConfigValidatorSchema(target).safeParse(input);
+  const rawTarget = readOwnProperty(options, "target");
+  const target: ConfigValidationTarget = rawTarget === "runtime" ? "runtime" : "build";
+  const sanitizedInput = sanitizeConfigInput(input);
+  const parsed = createConfigValidatorSchema(target).safeParse(sanitizedInput);
   if (!parsed.success) {
     return { ok: false, issues: toConfigRefusals(parsed.error) };
   }
@@ -845,7 +899,7 @@ export function validateConfig(
 export function assertConfigSafeForBuild(
   config: ResolvedConfig,
 ): { readonly ok: true } | { readonly ok: false; readonly issues: readonly ConfigRefusal[] } {
-  if (config.allowInlineAuthValues) return { ok: true };
+  if (readOwnTrueFlag(config, "allowInlineAuthValues")) return { ok: true };
 
   const issues: ConfigRefusal[] = [];
   for (let i = 0; i < config.services.length; i += 1) {
@@ -896,7 +950,11 @@ export function resolveServiceRequestConfig(
   service: ResolvedServiceConfig,
   options: ResolveServiceRequestOptions = {},
 ): ResolvedServiceRequestResult {
-  const env: Readonly<Record<string, unknown>> = options.env ?? process.env;
+  const rawEnv = readOwnProperty(options, "env");
+  const env: Readonly<Record<string, unknown>> = isPlainObject(rawEnv) ? rawEnv : process.env;
+  const rawOperation = readOwnProperty(options, "operation");
+  const operation = typeof rawOperation === "string" ? rawOperation : undefined;
+  const allowLoopbackHttp = readOwnTrueFlag(service, "allowLoopbackHttp");
   const issues: ConfigRefusal[] = [];
 
   const tlsSetting = readOwnEnvEntry(env, "NODE_TLS_REJECT_UNAUTHORIZED");
@@ -907,7 +965,7 @@ export function resolveServiceRequestConfig(
   let resolvedUrl = "";
   if (service.url.kind === "value") {
     const check = validateDestinationUrl(service.url.value, {
-      allowLoopbackHttp: service.allowLoopbackHttp,
+      allowLoopbackHttp,
     });
     if (check.ok) {
       resolvedUrl = check.url;
@@ -922,7 +980,7 @@ export function resolveServiceRequestConfig(
       issues.push(refusal("invalid_url", "url"));
     } else {
       const check = validateDestinationUrl(envUrl.value, {
-        allowLoopbackHttp: service.allowLoopbackHttp,
+        allowLoopbackHttp,
       });
       if (check.ok) {
         resolvedUrl = check.url;
@@ -969,7 +1027,7 @@ export function resolveServiceRequestConfig(
     }
   }
 
-  const authSource = resolveServiceAuthSource(service, options.operation);
+  const authSource = resolveServiceAuthSource(service, operation);
   if (authSource !== undefined) {
     if (authSource.kind === "value") {
       const err = validateAuthTokenString(authSource.value);
