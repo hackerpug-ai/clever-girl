@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer, type Server as HttpServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -1502,7 +1502,7 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
     expect(observed).toEqual(expected);
   }, 180_000);
 
-  test("AC-15: through Rex, a corrupt compressed reply's error is only the program's JSON, and a command that prints no JSON keeps all its text", async () => {
+  test("AC-15: through Rex, a corrupt compressed reply's error is only the program's JSON, and any other error keeps all its text", async () => {
     if (luaToolSkip(REX_BIN)) return;
     if (REX_BIN === null) throw new Error("rex binary required for the Rex error check");
     const rexBin = REX_BIN;
@@ -1517,77 +1517,125 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
         env: headerFixtureEnv({}),
       });
       return (action: string, input: unknown) =>
-        runCmd([
-          rexBin,
-          "--autostart=false",
-          "-S",
-          socketPath,
-          "do",
-          action,
-          "--args",
-          JSON.stringify(input),
-        ]);
+        runCmd(
+          [
+            rexBin,
+            "--autostart=false",
+            "-S",
+            socketPath,
+            "do",
+            action,
+            "--args",
+            JSON.stringify(input),
+          ],
+          { timeoutMs: 15_000 },
+        );
     };
 
     const throughRex = await startRex("items", luaPath);
     for (const target of targets) {
-      target.server.encode = () => ({
-        encoding: "gzip",
-        body: Buffer.from("this is not compressed data"),
-      });
-      for (const [operation, segment] of [
-        ["readItem", "read_item"],
-        ["removeItem", "remove_item"],
-      ] as const) {
-        const error = JSON.stringify(LOST_REPLY[operation].drop);
-        // Run without Rex, the program prints Bun's own line first, then its JSON.
-        const direct = await call(target, operation, 10);
-        expect(direct.stderr.trimEnd().split("\n")).toEqual([
-          expect.stringMatching(/^Decompression error: /),
-          error,
-        ]);
-        const before = target.server.requests;
-        const seen = await throughRex(`items_${target.kind}_${segment}`, { pad: target.pad(10) });
-        expect({ ...seen, requests: target.server.requests - before }).toEqual({
-          exitCode: 1,
-          stdout: "",
-          stderr: `Error: ${error}\n`,
-          requests: 1,
+      for (const encoding of ["gzip", "deflate", "br", "zstd"]) {
+        target.server.encode = () => ({
+          encoding,
+          body: Buffer.from("this is not compressed data"),
         });
+        for (const [operation, segment] of [
+          ["readItem", "read_item"],
+          ["removeItem", "remove_item"],
+        ] as const) {
+          const error = JSON.stringify(LOST_REPLY[operation].drop);
+          // Run without Rex, the program prints Bun's own line first, then its JSON.
+          const direct = await call(target, operation, 10);
+          expect(direct.stderr.trimEnd().split("\n")).toEqual([
+            expect.stringMatching(/^Decompression error: /),
+            error,
+          ]);
+          const before = target.server.requests;
+          const seen = await throughRex(`items_${target.kind}_${segment}`, {
+            pad: target.pad(10),
+          });
+          expect({ encoding, ...seen, requests: target.server.requests - before }).toEqual({
+            encoding,
+            exitCode: 1,
+            stdout: "",
+            stderr: `Error: ${error}\n`,
+            requests: 1,
+          });
+        }
       }
     }
 
-    // `ls` is not the client: it prints several lines of plain text, and all of them are kept.
-    const uuid = makeUuidV4();
-    const wrong = await buildClient({
+    // A command that is not the client. It prints the text in `stderr.txt` and fails.
+    const stderrPath = path.join(rexDir, "stderr.txt");
+    const commandPath = path.join(rexDir, "other-command");
+    await Bun.write(commandPath, `#!/bin/sh\ncat '${stderrPath}' >&2\nexit 1\n`);
+    await chmod(commandPath, 0o755);
+    const other = await buildClient({
       config: {
         mode: "bundled",
         services: [
           {
-            uuid,
-            name: "wrong",
+            uuid: makeUuidV4(),
+            name: "other",
             url: "https://items.invalid/trpc",
             module: modulePath,
             exportName: "router",
           },
         ],
       },
-      outDir: path.join(rexDir, "wrong"),
+      outDir: path.join(rexDir, "other"),
       compile: false,
-      commandPath: "/bin/ls",
+      commandPath,
     });
-    if (!wrong.ok) throw new Error(`the wrong-command Lua did not build: ${wrong.message}`);
-    const direct = await runCmd(["/bin/ls", "call", uuid, "readItem"], {
-      env: headerFixtureEnv({}),
-    });
-    const lines = direct.stderr.trim().split("\n");
-    expect(lines.length).toBeGreaterThan(1);
-    const throughWrong = await startRex("wrong", wrong.luaFiles[0]?.path ?? "");
-    expect(await throughWrong("wrong_read_item", { pad: 10 })).toEqual({
-      exitCode: 1,
-      stdout: "",
-      stderr: `Error: ${lines.join(" ")}\n`,
-    });
+    if (!other.ok) throw new Error(`the other command's Lua did not build: ${other.message}`);
+    const throughOther = await startRex("other", other.luaFiles[0]?.path ?? "");
+
+    const bunLine = "Decompression error: ZlibError";
+    const json = JSON.stringify(LOST_REPLY.removeItem.drop);
+    const ofSize = (size: number) => {
+      const start = `${bunLine}\n{"ok":false,"error":"`;
+      return `${start}${"x".repeat(size - start.length - 3)}"}\n`;
+    };
+    const atLimit = ofSize(1_024);
+    expect(atLimit).toHaveLength(1_024);
+    const kept = (text: string) => text.replace(/[\r\n]+/g, " ").trim();
+    const onlyJson: readonly string[] = [`${bunLine}\r\n${json}\r\n`, atLimit];
+    const keptWhole: readonly string[] = [
+      "one\r\ntwo\r\n",
+      `${json}\n`,
+      'first line\n{"ok":false, not json}\n',
+      'first line\n{"ok":false,"other":1}\n',
+      `first line\n${json}\n`,
+      `first line\n${bunLine}\n${json}\n`,
+      `${bunLine}\nsecond line\n${json}\n`,
+      `${bunLine}\n${json}\nlast line\n`,
+      `${bunLine}\n{"ok":false, not json}\n`,
+      `${bunLine}\n{"ok":false,"other":1}\n`,
+      `${bunLine}\n`,
+      ofSize(1_025),
+      `${bunLine}\n{"ok":false,"error":"${"x".repeat(1_000_000)}"}\n`,
+      `{"ok":false,"error":"${"x".repeat(1_000_000)}"}\n`,
+      `${"\n".repeat(50_000)}diagnostic\n`,
+    ];
+    for (const [text, message] of [
+      ...onlyJson.map((text) => [text, text.trim().split(/[\r\n]+/)[1] ?? ""] as const),
+      ...keptWhole.map((text) => [text, kept(text)] as const),
+    ]) {
+      await Bun.write(stderrPath, text);
+      for (const action of ["other_read_item", "other_remove_item"]) {
+        const started = performance.now();
+        const seen = await throughOther(action, { pad: 10 });
+        const inTime = performance.now() - started < 5_000;
+        expect({ action, start: text.slice(0, 80), inTime, ...seen }).toEqual({
+          action,
+          start: text.slice(0, 80),
+          inTime: true,
+          exitCode: 1,
+          stdout: "",
+          stderr: `Error: ${message}\n`,
+        });
+      }
+    }
   }, 180_000);
 });
 
@@ -1678,11 +1726,11 @@ export const router = t.router({
       [trpcUuid, "none"],
       [openapiUuid, "readWire"],
     ] as const) {
-      const result = await runCmd([program, "call", uuid, operation], { stdinText: "{}" });
-      expect({ operation, exitCode: result.exitCode, stdout: result.stdout.trim() }).toEqual({
+      expect({ operation, ...(await callProgram(program, uuid, operation, {})) }).toEqual({
         operation,
         exitCode: 0,
-        stdout: '{"n":1,"extra":true}',
+        stdout: '{"n":1,"extra":true}\n',
+        stderr: "",
       });
     }
 

@@ -154,8 +154,10 @@ function renderActionBlock(
 }
 
 /**
- * The program's JSON error is always its last line, but Bun can print a line of its own
- * before it. The action's error is then only the JSON. Other text is kept, on one line.
+ * When a compressed reply is corrupt, Bun prints a line of its own before the program's
+ * JSON error. An error of at most 1,024 bytes that is only those two lines becomes just
+ * the JSON; all other text is kept, on one line. The size check runs first because Lua
+ * patterns fail on very long text.
  */
 const RUN_ACTION_HELPER = [
   "local function run_action(cmd, uuid, op, args, timeout_sec, uncertain_on_lost_output)",
@@ -180,9 +182,11 @@ const RUN_ACTION_HELPER = [
   "  if not r.ok then",
   '    local msg = ""',
   '    if type(r.stderr) == "string" then',
-  '      local last = r.stderr:gsub("%s+$", ""):gsub("^.*[\\r\\n]", "")',
-  `      if last:match('^{"ok":false,.*}$') then`,
-  "        msg = last",
+  "      local json = #r.stderr <= 1024",
+  `        and r.stderr:match('^Decompression error: [^\\r\\n]*[\\r\\n]+({"ok":false,[^\\r\\n]*})[\\r\\n]*$')`,
+  '      local parsed, failure = pcall(rex.json.decode, json or "")',
+  '      if json and parsed and type(failure) == "table" and type(failure.error) == "string" then',
+  "        msg = json",
   "      else",
   '        msg = r.stderr:gsub("[\\r\\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")',
   "      end",
