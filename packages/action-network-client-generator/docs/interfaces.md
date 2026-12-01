@@ -1,0 +1,110 @@
+# Interface reference
+
+The generator reads one of two service interfaces. tRPC through its fetch adapter is the default.
+An app built with `@hono/zod-openapi` is the alternative.
+
+Both interfaces produce the same normalized contract: a list of operations, each with a name, a
+Rex action name, a title, a description, keywords, an input schema, an optional output schema, and
+a transport that says how to call it. The compiled program and the generated Lua actions are the
+same for both.
+
+## tRPC through the fetch adapter (default)
+
+Set `interface: "trpc"` or leave `interface` out. Point the service `module` at the file that
+exports the router. The router must be a tRPC v11 router served with
+`@trpc/server/adapters/fetch`; `fetchRequestHandler` is the adapter the tests use.
+
+### How the router is read
+
+The reader takes the procedures from the router's own definition (`router._def.procedures`). For
+each procedure it reads:
+
+- the type, `query` or `mutation`; subscriptions are skipped;
+- the input schemas, which are combined with `z.intersection` when a procedure has more than one;
+- the output schema, when the procedure declares one;
+- the metadata `title`, `description`, `keywords` and `actionName`.
+
+The operation name is the procedure name, including a dot for a nested procedure. The Rex action
+name is the metadata `actionName` when present, or the operation name converted to lowercase
+segments joined by `_`, prefixed with the service's `actionPrefix`, its `name`, or the first 8
+characters of its `uuid`. A procedure with no metadata gets a title made from its name.
+
+### How a call is sent
+
+| Procedure type | Request |
+| --- | --- |
+| `query` | `GET <url>/<procedure>?input=<url-encoded JSON>` |
+| `mutation` | `POST <url>/<procedure>` with `content-type: application/json` and the JSON input as the body |
+
+The URL is the configured service URL with no trailing slash, for example
+`https://api.example.com/trpc`. A procedure named `items.byId` is requested at
+`/trpc/items.byId`. The client never batches requests, so the service does not need batch support.
+
+The client sets `User-Agent` from `userAgent`, adds the resolver's headers (including
+`Authorization` when `auth` is configured), and validates the input before it builds the request.
+`fromLua` repairs the empty Lua table `{}` into `[]` for array arguments before Zod validates them.
+
+### How a reply is read
+
+A tRPC reply must be a JSON object with `result.data` or `error`. The client returns `result.data`
+after validating it against the declared output schema, and it returns the service's object exactly
+as received, so extra keys and number formats survive. An `error` reply becomes `service_error`
+with a reason taken from `error.data.code` or `error.code`. A non-JSON body or a missing
+`result.data` becomes `invalid_response`.
+
+## OpenAPI through `@hono/zod-openapi` (alternative)
+
+Set `interface: "openapi"` on the service or at the top level. Point `module` at the file that
+exports the `OpenAPIHono` app, and set `exportName` to `"app"` when the app is a named export. The
+reader calls the app's own `getOpenAPIDocument` and reads the paths it returns.
+
+### How the app is read
+
+- Paths and the methods `GET`, `POST`, `PUT`, `PATCH` and `DELETE` become operations. Other methods
+  are ignored.
+- The operation name is `operationId`, or `<method>_<path segments>` when `operationId` is absent.
+- The title is `summary`; the description is `description`; the keywords are `operationId` or the
+  operation name.
+- Path, query and header parameters, plus a JSON request body, become one Zod object for the
+  operation's input. Required parameters are required properties; optional parameters are optional.
+  The body is an input property named `body`.
+- The first successful response (a `2xx` status sorted as text) with `application/json` content
+  becomes the output schema.
+- Component references are rewritten from `#/components/schemas/` to `#/$defs/`, and nullable
+  schemas are normalized before conversion.
+
+### How a call is sent
+
+The client calls the route's own method and path:
+
+- Path parameters replace `{name}` with the URL-encoded input value.
+- Query parameters are set on the URL. A non-string value is encoded as JSON.
+- Header parameters become request headers, except reserved names (see below).
+- A request body is sent as JSON from the input's `body` property.
+
+An operation is mutating when its method is not `GET`. A non-2xx reply becomes `service_error` with
+`reason: "http_<status>"`. A `2xx` JSON reply is validated against the output schema.
+
+### Reserved headers
+
+`Authorization` is reserved on every OpenAPI route. The service's own configured header names are
+also reserved, in every letter case. A reserved header is never an action argument and is never
+sent from action input: the request carries the runtime resolver's value, or no such header when
+the resolver has none. This holds even if a route declares the header parameter as required; such a
+parameter is ignored when the contract is read, and the route still gets an action.
+
+## Limits of the compiled program
+
+- The program stores each operation's input and output schemas as JSON Schema. At startup it
+  converts them back to Zod. When that conversion fails, the affected side is left unconstrained
+  and is not validated; the call still runs. In particular, an output schema that cannot be
+  converted at build time is dropped, so replies for that operation are not validated. Generation
+  does not stop for a schema it cannot convert.
+- An input schema that cannot be serialized to JSON Schema at all fails generation with
+  `generation_failed`.
+- In unbundled mode the builder still writes one `actions.lua` for every service. Each service's
+  actions call that service's own program, so the program must exist at the path recorded in the
+  Lua file. The repository's tests call unbundled programs directly rather than through Rex; run
+  one unbundled action through your own Rex deployment to confirm that binding.
+- Only `trpc` and `openapi` are accepted as an interface. There is no MCP transport and no
+  third, plain-Zod interface.

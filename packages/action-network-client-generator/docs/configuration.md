@@ -1,0 +1,214 @@
+# Configuration reference
+
+A configuration describes one build: the interface to read, the services to generate for, and the
+rules the compiled client applies when it calls a service. tRPC through its fetch adapter is the
+default interface; `interface: "openapi"` selects the alternative for an app built with
+`@hono/zod-openapi`.
+
+The CLI loads a configuration module and validates it before it reads any contract. The module
+default-exports the configuration object; it may also export it as `config` or `cleverGirl`.
+`defineConfig()` is an optional identity helper that adds type checking:
+
+```ts
+import { defineConfig } from "@hackerpug-ai/action-network-client-generator";
+
+export default defineConfig({
+  mode: "bundled",
+  url: "https://api.example.com/trpc",
+  services: [
+    {
+      uuid: "0b7f3a52-8c1d-4f6e-9a2b-3c4d5e6f7a8b",
+      name: "example",
+      module: "./router.ts",
+    },
+  ],
+});
+```
+
+A refused configuration returns an `issues` array. Each issue has a `code`, a `field` path such as
+`services[0].auth`, and a fixed `message`. A refusal never includes the offending value.
+
+## Top-level fields
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `mode` | `"bundled"` or `"unbundled"` | required | `bundled` writes one program for every service; `unbundled` writes one program per service. |
+| `interface` | `"trpc"` or `"openapi"` | `"trpc"` | The interface used by services that do not set their own. `"openapi"` is the alternative. |
+| `url` | string, `{ value }`, or `{ ref }` | none | The destination used by services that do not set their own `url`. |
+| `allowLoopbackHttp` | boolean | `false` | Permits `http://` URLs on loopback hosts. |
+| `auth` | `{ ref }`, `{ value }`, or `null` | none | Bearer credentials used by services that do not set their own `auth`. |
+| `headers` | object | `{}` | Headers added to every service request. |
+| `allowInlineAuthValues` | boolean | `false` | Permits literal `{ value }` auth in a build. |
+| `maxResponseBytes` | integer, 1 to 67108864 | `65536` | Reply size ceiling in bytes. |
+| `timeoutMs` | integer, 1 to 300000 | `10000` | Request timeout in milliseconds. |
+| `userAgent` | string, 1 to 256 characters of printable ASCII or tab | `"action-network-client/0.1.0"` | `User-Agent` header sent with every request. |
+| `binaryName` | filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` | `"action-network-client"` | Base name of the compiled program. |
+| `services` | non-empty array | required | The services to generate for. |
+
+## Service fields
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `uuid` | canonical lowercase UUIDv4 | required | Identifies the service in the program, the Lua actions and every call. |
+| `name` | lowercase slug matching `[a-z0-9][a-z0-9_-]{0,63}` | none | Names the service in its default action prefix and program name. |
+| `interface` | `"trpc"` or `"openapi"` | top-level `interface` | Overrides the interface for this service. |
+| `url` | string, `{ value }`, or `{ ref }` | top-level `url` | Overrides the destination for this service. |
+| `allowLoopbackHttp` | boolean | top-level value | Overrides the loopback permission for this service, including when set to `false`. |
+| `auth` | `{ ref }`, `{ value }`, or `null` | top-level `auth` | Overrides the credentials; `null` removes the header for this service. |
+| `operationAuth` | object | none | Per-operation overrides of `auth`, keyed by operation name. |
+| `headers` | object | `{}` | Service headers; a name here replaces a top-level header with the same name. |
+| `maxResponseBytes` | integer, 1 to 67108864 | top-level value | Reply size ceiling for this service. |
+| `timeoutMs` | integer, 1 to 300000 | top-level value | Request timeout for this service. |
+| `actionPrefix` | `[a-z0-9][a-z0-9_]{0,63}` | `name`, else the first 8 characters of `uuid` | Prefix of every Rex action name for this service. |
+| `binaryName` | filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` | `action-network-client-` plus `name` or the first 8 characters of `uuid` | Program name in unbundled mode. |
+| `module` | non-empty string, at most 512 characters, no control characters | none | Module that exports the router or app. Required at build time. |
+| `exportName` | JavaScript identifier | `"default"` | Named export to read. If it is absent, the builder tries `router`, then `app`. |
+
+`module` is optional in the schema, but the builder cannot read a contract without it. A missing
+module fails the build with `contract_read_failed`; it is not a configuration refusal. A relative
+`module` path is resolved from the directory that holds the configuration file.
+
+## Value sources
+
+`url`, `auth`, `operationAuth` entries and header values accept a value source.
+
+| Form | Meaning |
+| --- | --- |
+| `{ value: "..." }` | A literal string. |
+| `{ ref: "NAME" }` | Read the environment variable `NAME` immediately before each call. |
+| `{ ref: "NAME", optional: true }` | Header values only. Send nothing when `NAME` is unset or empty. |
+
+A reference name matches `[A-Za-z_][A-Za-z0-9_]{0,127}`. A source with both `value` and `ref` is
+refused with `ambiguous_value_or_ref`. Any key other than `value`, `ref` and the header-only
+`optional` is refused with `unknown_field`.
+
+The client reads references from the environment at call time, not at build time. An unset or empty
+variable refuses the call with `missing_env_var`; the client sends no request. A URL reference is
+validated again when it is read, so the runtime URL must obey the same rules as a literal URL.
+
+## URL rules
+
+A destination URL must pass every rule:
+
+- It is an absolute URL with an `http` or `https` scheme.
+- It is at most 2048 bytes.
+- It contains no whitespace, control character, username, or password.
+- It contains no query string and no fragment.
+- Its path contains no `.` or `..` segment, no empty segment (`//`), no backslash, and no encoded
+  null, slash or backslash (`%00`, `%2f`, `%5c`). Decoded path text is checked for the same.
+- It uses `https`, or it uses `http` on `127.0.0.1`, `localhost`, `::1` or `[::1]` with
+  `allowLoopbackHttp: true`.
+
+The stored form is the URL's origin plus its path with trailing slashes removed. A top-level URL is
+checked against both the top-level permission and each inheriting service's effective permission,
+so every service that uses a loopback URL must permit it.
+
+## Credentials
+
+`auth` configures one bearer header. The client sends `Authorization: Bearer <value>`; it uses no
+other credential header.
+
+- A literal `{ value }` is refused for a build with `inline_auth_forbidden` unless
+  `allowInlineAuthValues` is `true`. Prefer `{ ref: "SERVICE_TOKEN" }`.
+- A token must be 1 to 4096 bytes, printable ASCII, with no whitespace and no control character.
+  A carriage return or line feed is refused with `auth_crlf_forbidden`.
+- `operationAuth` maps an operation's own name to an override. The operation name is the tRPC
+  procedure name, or the OpenAPI `operationId`. `null` removes the header for that operation; an
+  override applies only to that name.
+- `Authorization` is reserved. Writing it under `headers`, in any spelling, is refused with
+  `authorization_header_forbidden`. Configure the header through `auth` or `operationAuth` instead.
+
+## Headers
+
+Headers are a record of header name to value source.
+
+- A name must be an HTTP token of 1 to 128 characters. Duplicate names that differ only in case are
+  refused within one record. The exact names `__proto__`, `constructor` and `prototype` are refused.
+- A literal value must be 1 to 8192 printable ASCII characters. A tab is allowed; other control
+  characters and carriage returns or line feeds are refused.
+- A reference value is checked with the same rules when it is read at call time.
+- Per-service headers replace top-level headers with the same name, compared without case.
+- In the OpenAPI interface, the service's own configured header names are reserved. A route header
+  parameter with one of those names cannot be supplied by action input. `Authorization` is always
+  reserved.
+
+## Command line
+
+Run the generator from a package that has the dependency installed:
+
+```sh
+bun src/cli.ts generate --config .quickstart/config.ts --out-dir .quickstart/dist
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--config` | required | Path to the configuration module. |
+| `--out-dir` | `dist` | Directory for the programs, the Lua file and the generated entry files. |
+| `--target` | Bun's host target | Passed to `bun build --compile` as its cross-compilation target, for example `bun-linux-x64`. |
+| `--check` | off | Build the Lua content without compiling or writing, and compare it with an existing file. |
+| `--lua` | `<out-dir>/lua/actions.lua` | Write the Lua file here, or compare here with `--check`. |
+| `--command` | `<out-dir>/bin/<program>` | Program path recorded in the Lua actions. |
+
+A normal run prints one JSON object on stdout:
+
+```json
+{"ok":true,"binaries":[{"name":"action-network-client","path":"dist/bin/action-network-client","serviceUuids":["0b7f3a52-8c1d-4f6e-9a2b-3c4d5e6f7a8b"]}],"lua":[{"path":"dist/lua/actions.lua","sha256":"..."}]}
+```
+
+It writes `<out-dir>/bin/<program>`, `<out-dir>/lua/actions.lua` and the generated entry files under
+`<out-dir>/.entries/`. `--check` prints `{"ok":true,"checked":"<path>"}` and exits `0` when the file
+matches; when it differs, it prints `generated Lua drift detected: <path>` on stderr and exits `1`.
+A configuration refusal prints `{"ok":false,"error":"invalid_config","issues":[...]}` on stderr and
+exits `1`.
+
+## Refusals
+
+Every refusal carries one of these codes, the field path that caused it, and a fixed message.
+
+| Code | Refused when |
+| --- | --- |
+| `invalid_config` | The configuration is not a plain object, or `headers` or `operationAuth` is not an object. |
+| `unknown_field` | An unrecognized key appears at the top level, in a service, in a value source, or in a validated service at call time. |
+| `invalid_mode` | `mode` is not `"bundled"` or `"unbundled"`. |
+| `invalid_interface` | `interface` is not `"trpc"` or `"openapi"`. |
+| `empty_services` | `services` is missing, not an array, or empty. |
+| `invalid_service_uuid` | `uuid` is not a canonical lowercase UUIDv4. |
+| `duplicate_service_uuid` | Two services declare the same `uuid`. |
+| `invalid_service_name` | `name` does not match `[a-z0-9][a-z0-9_-]{0,63}`. |
+| `duplicate_service_name` | Two services declare the same `name`. |
+| `invalid_action_prefix` | `actionPrefix` does not match `[a-z0-9][a-z0-9_]{0,63}`. |
+| `invalid_binary_name` | `binaryName` is not a plain filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. |
+| `invalid_module_path` | `module` is empty, longer than 512 characters, or contains a control character. |
+| `invalid_export_name` | `exportName` is not a JavaScript identifier. |
+| `missing_service_url` | A service has no `url` and there is no top-level `url`. |
+| `invalid_url` | A URL is not an absolute URL, exceeds 2048 bytes, contains whitespace or a control character, or a URL read from the environment at call time is not a string. |
+| `https_required` | A URL uses `http` on a non-loopback host, or uses loopback `http` without an effective `allowLoopbackHttp: true`. |
+| `url_credentials_forbidden` | A URL contains a username or password. |
+| `url_query_or_hash_forbidden` | A URL contains a query string or fragment. |
+| `url_path_traversal_forbidden` | A URL path contains a dot segment, an empty segment, a backslash, an encoded null, slash or backslash, or a control character after decoding. |
+| `invalid_value_or_ref` | A value source is not an object, has neither `value` nor `ref`, or has a value of the wrong type. |
+| `ambiguous_value_or_ref` | A value source contains both `value` and `ref`. |
+| `invalid_env_var_name` | A `ref` name does not match `[A-Za-z_][A-Za-z0-9_]{0,127}`. |
+| `invalid_auth_value` | A bearer token is empty, longer than 4096 bytes, or contains whitespace, a control character or non-ASCII text. |
+| `auth_crlf_forbidden` | A bearer token contains a carriage return or line feed. |
+| `inline_auth_forbidden` | A build configuration contains a literal `{ value }` auth and does not set `allowInlineAuthValues: true`. |
+| `authorization_header_forbidden` | `headers` contains `authorization` in any spelling. |
+| `invalid_header_name` | A header name is not an HTTP token of 1 to 128 characters, or is a forbidden record key. |
+| `duplicate_header_name` | Two header names in one record differ only in case. |
+| `header_crlf_forbidden` | A header value contains a carriage return or line feed. |
+| `invalid_header_value` | A header value is empty, longer than 8192 bytes, or not printable ASCII with tabs allowed. |
+| `invalid_operation_name` | An `operationAuth` key does not match `[A-Za-z0-9_.-]{1,128}` or is a forbidden record key. |
+| `invalid_boolean` | A boolean field is not a boolean. |
+| `invalid_max_response_bytes` | `maxResponseBytes` is not an integer from 1 to 67108864. |
+| `invalid_timeout_ms` | `timeoutMs` is not an integer from 1 to 300000. |
+| `invalid_user_agent` | `userAgent` is empty, longer than 256 characters, or contains a character other than printable ASCII or a tab, including a carriage return or line feed. |
+| `missing_env_var` | A referenced environment variable is unset or empty when a call starts. The field names the URL, auth or header that needed it. |
+| `tls_verification_disabled` | A call starts while `NODE_TLS_REJECT_UNAUTHORIZED` is `"0"`. |
+
+## Response and timeout limits
+
+`maxResponseBytes` is enforced while the reply is read. A reply that exceeds the ceiling is
+cancelled and refused with `response_too_large`; it is never truncated silently. `timeoutMs` is
+applied to each request. A timed-out query returns `service_unavailable` with `reason: "timeout"`.
+A timed-out mutation returns `unknown_outcome`, because the service may have applied it; the client
+does not retry a mutating call whose reply was lost.
