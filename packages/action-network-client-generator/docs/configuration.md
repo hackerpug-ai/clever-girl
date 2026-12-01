@@ -25,8 +25,9 @@ export default defineConfig({
 });
 ```
 
-A refused configuration returns an `issues` array. Each issue has a `code`, a `field` path such as
-`services[0].auth`, and a fixed `message`. A refusal never includes the offending value.
+A configuration that `validateConfig` refuses returns an `issues` array. Each issue has a `code`, a
+`field` path such as `services[0].auth`, and a fixed `message`. A refusal never includes the
+offending value.
 
 ## Top-level fields
 
@@ -99,22 +100,36 @@ again when it is read, so the runtime URL must obey the same rules as a literal 
 A destination URL must pass every rule:
 
 - It is an absolute URL.
-- It is at most 2048 bytes.
+- Both the input string and its canonical form are at most 2048 bytes. The canonical form is the
+  URL's origin plus its path with trailing slashes removed; normalization can lengthen the string.
 - It contains no whitespace, control character, username, or password.
 - It contains no query string and no fragment.
 - Its path contains no `.` or `..` segment, no empty segment (`//`), no backslash, and no encoded
-  null, slash or backslash (`%00`, `%2f`, `%5c`). Decoded path text is checked for the same, and a
-  malformed percent escape such as `%zz` is refused.
-- It uses `https`, or it uses `http` on `127.0.0.1`, `localhost`, `::1` or `[::1]` with
-  `allowLoopbackHttp: true`.
+  null, slash or backslash (`%00`, `%2f`, `%5c`). A malformed percent escape such as `%zz` is
+  refused. The decoded path is checked again for backslashes, empty segments, dot segments and
+  control characters.
+- It uses `https`, or it uses `http` on a loopback host and its consumer permits loopback HTTP.
 
-The checks run in this order: a non-empty string of at most 2048 bytes without whitespace or control
-characters; a value that parses as an absolute URL; no username or password; no query string or
-fragment; a scheme of `https`, or `http` on a loopback host with `allowLoopbackHttp: true`; then the
-path rules. A URL that parses but uses another scheme, such as `ftp://example.com/trpc`, is refused
-with `https_required`, not `invalid_url`. Because the credential and query checks run first,
+The checks run in this order:
+
+1. The value is a non-empty string of at most 2048 bytes without whitespace or control characters.
+2. It parses as an absolute URL.
+3. It contains no username or password.
+4. It contains no query string or fragment.
+5. Its scheme is `https`, or it is `http` on a loopback host. The loopback permission is not checked
+   yet.
+6. The raw path passes the path rules.
+7. The canonical form passes the path rules again and is at most 2048 bytes.
+8. Only then is the loopback permission applied: a loopback `http` URL that its consumer does not
+   permit is refused with `https_required`.
+
+A URL that parses but uses another scheme, such as `ftp://example.com/trpc`, is refused with
+`https_required`, not `invalid_url`. Because the credential and query checks run first,
 `ftp://user@example.com/trpc` is refused with `url_credentials_forbidden` and
-`ftp://example.com/trpc?x=1` with `url_query_or_hash_forbidden`.
+`ftp://example.com/trpc?x=1` with `url_query_or_hash_forbidden`. Because the path checks run before
+the loopback permission, `http://127.0.0.1:3210/%zz` without `allowLoopbackHttp: true` is refused
+with `url_path_traversal_forbidden`, not `https_required`. A raw URL of 1020 bytes whose canonical
+form is 3020 bytes is refused with `invalid_url`.
 
 The stored form is the URL's origin plus its path with trailing slashes removed. A top-level loopback
 `http` URL is admitted when the top-level `allowLoopbackHttp` is `true`, or when at least one service
@@ -216,7 +231,18 @@ Errors raised outside `buildClient` print plain text on stderr and exit `1`, wit
 
 ## Refusals
 
-Every refusal carries one of these codes, the field path that caused it, and a fixed message.
+Every configuration refusal that `validateConfig` returns carries one of these codes, the field path
+that caused it, and a fixed `message`. A normal generate run prints those issues inside its
+`invalid_config` JSON error, so `message` is present there, as the example above shows. The compiled
+program's runtime refusal prints `config_refused` with the same `code` and `field` values on each
+issue but omits `message`:
+
+```json
+{"ok":false,"error":"config_refused","issues":[{"code":"missing_env_var","field":"auth"}]}
+```
+
+Input validation at call time is a separate error: the compiled program prints `invalid_input` with
+a `validationIssues` array whose entries carry `path` and `message`.
 
 | Code | Refused when |
 | --- | --- |

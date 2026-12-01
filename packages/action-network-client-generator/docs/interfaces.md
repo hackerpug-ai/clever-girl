@@ -34,7 +34,8 @@ One rule normalizes both parts, in this order: put `_` between a lowercase lette
 uppercase letter after it; change the text to lowercase; change each run of characters other than
 `a-z` and `0-9` to one `_`; remove leading and trailing `_`; cut to 64 characters; remove trailing
 `_` again; use `operation` when nothing is left. Service `my-service` and procedure `getUser` give
-`my_service_get_user`. A procedure with no metadata gets a title made from its name.
+`my_service_get_user`. The metadata `title`, `description` and `keywords` fall back to a humanized
+procedure name, the title and the procedure name.
 
 ### How a call is sent
 
@@ -82,8 +83,10 @@ paths it returns.
   `get_items`, and `/items/{id}` produces `get_items_id`. The operation name itself is not
   normalized: `GET /user-profile/{userId}` has the operation name `get_user-profile_userId` and the
   action segment `get_user_profile_user_id`.
-- The title is `summary`; the description is `description`; the keywords are `operationId` or the
-  operation name.
+- The title is `summary`, or the operation name when `summary` is missing or blank. The description
+  is `description`, or the title when `description` is missing or blank; a route that supplies only
+  a summary uses that summary as its description. The keywords are `operationId` or the operation
+  name.
 - Path, query and header parameters, plus a JSON request body, become one Zod object for the
   operation's input. Required parameters are required properties; optional parameters are optional.
   The body is an input property named `body`.
