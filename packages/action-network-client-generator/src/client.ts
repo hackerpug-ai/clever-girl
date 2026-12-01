@@ -329,26 +329,6 @@ function requestHeaders(
   return { ...Object.fromEntries(others), ...own };
 }
 
-const REPLY_ENCODINGS: ReadonlyMap<string, Bun.CompressionFormat> = new Map([
-  ["gzip", "gzip"],
-  ["deflate", "deflate"],
-  ["br", "brotli"],
-  ["zstd", "zstd"],
-]);
-
-/**
- * The reply's body, decoded if the service compressed it. Bun's own decoder prints to
- * stderr when it fails, where the compiled program must print only its JSON error. This
- * one only fails the read.
- */
-function decodedBody(response: Response): ReadableStream<Uint8Array> | null {
-  const encoding = response.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
-  const format = REPLY_ENCODINGS.get(encoding);
-  return response.body === null || format === undefined
-    ? response.body
-    : response.body.pipeThrough(new DecompressionStream(format));
-}
-
 async function executeRequest(
   request: PreparedRequest,
   service: ResolvedServiceConfig,
@@ -364,7 +344,6 @@ async function executeRequest(
     response = await fetch(request.url, {
       method: request.method,
       headers: requestHeaders(request, resolvedHeaders, options.userAgent ?? DEFAULT_USER_AGENT),
-      decompress: false, // `decodedBody` does it, and Bun then asks for no compression
       ...(request.body !== undefined ? { body: request.body } : {}),
       redirect: "error",
       signal: AbortSignal.timeout(service.timeoutMs),
@@ -373,12 +352,12 @@ async function executeRequest(
     return { ok: false, result: classifyFetchError(operation, error) };
   }
 
-  const body = decodedBody(response);
   const bodyRead =
-    body === null
+    response.body === null
       ? { ok: true as const, bytes: new Uint8Array(0) }
-      : await readBoundedStream(body, service.maxResponseBytes);
+      : await readBoundedStream(response.body, service.maxResponseBytes);
   if (!bodyRead.ok) {
+    void response.body?.cancel().catch(() => {});
     // A reply cut off mid-body is as lost as one cut off before its headers: the
     // service may already have applied a state-changing call.
     if (bodyRead.reason === "read_failed") {

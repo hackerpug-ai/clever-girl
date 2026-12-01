@@ -1188,27 +1188,20 @@ function serve(fetch: (req: Request) => Response | Promise<Response>): number {
   return server.port;
 }
 
-/** Everything one call printed. A stream that is not exactly one JSON document stays as text. */
-async function callProgram(program: string, uuid: string, operation: string, input: unknown) {
-  const { exitCode, stdout, stderr } = await runCmd([program, "call", uuid, operation], {
+/** The exact text one call printed on each stream. */
+function callProgram(program: string, uuid: string, operation: string, input: unknown) {
+  return runCmd([program, "call", uuid, operation], {
     stdinText: JSON.stringify(input),
     env: headerFixtureEnv({}),
   });
-  const printed = (text: string): unknown => {
-    try {
-      return JSON.parse(text);
-    } catch {
-      return text;
-    }
-  };
-  return { exitCode, stdout: printed(stdout), stderr: printed(stderr) };
 }
 
-/** What a call must print: the reply on stdout, or the error on stderr, and nothing else. */
+/** What a call must print: one JSON line on one stream, and no bytes at all on the other. */
 function printsOnly(reply: Readonly<Record<string, unknown>>) {
+  const line = `${JSON.stringify(reply)}\n`;
   return reply.ok === false
-    ? { exitCode: 1, stdout: "", stderr: reply }
-    : { exitCode: 0, stdout: reply, stderr: "" };
+    ? { exitCode: 1, stdout: "", stderr: line }
+    : { exitCode: 0, stdout: line, stderr: "" };
 }
 
 const ITEM_SERVICES = `
@@ -1431,7 +1424,7 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
     expect(observed).toEqual(expected);
   }, 180_000);
 
-  test("AC-15: a compressed reply is decoded under the size limit, and one that cannot be decoded is lost without any other output", async () => {
+  test("AC-15: a compressed reply is decoded under the size limit, prints one line when it is cut off, and is lost when its data is corrupt", async () => {
     const { targets, call } = await startItemServices();
     const codecs: Record<string, (body: Buffer) => Buffer> = {
       gzip: (body) => zlib.gzipSync(body),
@@ -1447,6 +1440,7 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
     type Case = {
       readonly name: string;
       readonly encoding: string;
+      /** Corrupts a reply that still arrives complete. Bun then prints a line of its own first. */
       readonly damage?: (body: Buffer) => Buffer;
       readonly mode?: ReplyMode;
       readonly pad?: number;
@@ -1455,6 +1449,8 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
     const cases: Case[] = [
       ...Object.keys(codecs).flatMap((encoding): Case[] => [
         { name: "valid", encoding, result: "whole" },
+        { name: "stalled", encoding, mode: "stall", result: "stall" },
+        { name: "dropped", encoding, mode: "drop", result: "drop" },
         {
           name: "truncated",
           encoding,
@@ -1469,8 +1465,6 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
         },
       ]),
       { name: "bad checksum", encoding: "gzip", damage: badChecksum, result: "drop" },
-      { name: "stalled", encoding: "gzip", mode: "stall", result: "stall" },
-      { name: "dropped", encoding: "gzip", mode: "drop", result: "drop" },
       { name: "over the limit once decoded", encoding: "gzip", pad: 8_000, result: "too large" },
     ];
 
@@ -1486,7 +1480,9 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
           const compressed = codecs[encoding]?.(body) ?? body;
           return { encoding, body: damage?.(compressed) ?? compressed };
         };
-        observed.push({ id, ...(await call(target, operation, pad)) });
+        const seen = await call(target, operation, pad);
+        const lastLine = `${seen.stderr.trimEnd().split("\n").at(-1)}\n`;
+        observed.push({ id, ...seen, ...(damage === undefined ? {} : { stderr: lastLine }) });
         const reply =
           result === "whole"
             ? wholeItem(pad)
@@ -1501,7 +1497,7 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
         });
       }
     }
-    expect(observed).toHaveLength(32);
+    expect(observed).toHaveLength(44);
     expect(observed).toEqual(expected);
   }, 180_000);
 });

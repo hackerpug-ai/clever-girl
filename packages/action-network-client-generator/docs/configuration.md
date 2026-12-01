@@ -301,10 +301,8 @@ a `validationIssues` array whose entries carry `path` and `message`.
 
 ## Response and timeout limits
 
-The client does not ask for a compressed reply. If a service sends `gzip`, `deflate`, `br` or `zstd`
-anyway, the client decodes it, and `maxResponseBytes` limits the decoded size.
-
-`maxResponseBytes` is enforced while the reply is read. A reply that exceeds the ceiling is
+`maxResponseBytes` is enforced while the reply is read, and limits a compressed reply's decoded
+size. A reply that exceeds the ceiling is
 cancelled and refused with `response_too_large`, whose `reason` is also `response_too_large` and
 whose `status` is the HTTP status; it is never truncated silently. `response_too_large` means only
 that the reply was over the ceiling. The service may have applied a state-changing call whose reply
