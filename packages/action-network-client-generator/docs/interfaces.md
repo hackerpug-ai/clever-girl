@@ -121,11 +121,9 @@ never supplies its value. This holds even if a route declares the header paramet
 a parameter is ignored when the contract is read, and the route still gets an action.
 
 The client adds `user-agent` to every request and `content-type: application/json` to every request
-with a JSON body, even when an optional reference for that header is unset. Header names are merged
-case-sensitively: a configured all-lowercase `user-agent` or `content-type` is replaced by the
-client's value, while a configured name with any uppercase letter, such as `User-Agent` or
-`Content-Type`, keeps both values in one header, the configured value first, then `, `, then the
-client's value. A request with no body keeps the configured `Content-Type`.
+with a JSON body, even when an optional reference for that header is unset. On those requests the
+client's value is the only one sent. It replaces a configured value or an action input value,
+however the header name is capitalized. A request with no body keeps the configured `Content-Type`.
 
 ## Limits of the compiled program
 

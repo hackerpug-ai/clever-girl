@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { createServer, type Server as HttpServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +11,7 @@ import {
   callServiceOperation,
   createClientRegistry,
   DEFAULT_USER_AGENT,
+  inspectTrpcRouter,
   type NormalizedServiceContract,
   validateConfig,
 } from "../src/index.ts";
@@ -31,9 +33,15 @@ type ManagedProc = {
 
 const tempDirs: string[] = [];
 const activeServers: Bun.Server<undefined>[] = [];
+const activeHttpServers: HttpServer[] = [];
 const activeProcs: ManagedProc[] = [];
 
 afterEach(async () => {
+  while (activeHttpServers.length > 0) {
+    const server = activeHttpServers.pop();
+    server?.closeAllConnections();
+    server?.close();
+  }
   while (activeProcs.length > 0) {
     const managed = activeProcs.pop();
     if (!managed) continue;
@@ -1133,5 +1141,477 @@ describe("AC-11 (OpenAPI header parameters): action input never supplies or over
     console.log(
       `AC-11 observation: OpenAPI header fixture on port ${fixture.port} recorded ${fixture.requests.length} request(s) through callServiceOperation; A authorization=${JSON.stringify(recordsA.map((record) => record.authorization))}; B authorization=${JSON.stringify(recordsB.map((record) => (record.authorization === `Bearer ${serviceToken}` ? "Bearer <service token>" : record.authorization)))}; C x-tenant=${JSON.stringify(recordC.xTenant)}; D x-tenant=${JSON.stringify(recordD.xTenant)}`,
     );
+  }, 120_000);
+});
+
+type OpenApiFixtureApp = Parameters<typeof inspectOpenApiApp>[0] & {
+  fetch: (request: Request) => Response | Promise<Response>;
+};
+type TrpcFixtureRouter = Parameters<typeof inspectTrpcRouter>[0];
+
+async function writeServiceModule(dir: string, filename: string, body: string): Promise<string> {
+  const modulePath = path.join(dir, filename);
+  const dependency = (name: string) =>
+    JSON.stringify(path.resolve(PACKAGE_ROOT, "node_modules", name));
+  await Bun.write(
+    modulePath,
+    [
+      `import { initTRPC } from ${dependency("@trpc/server")};`,
+      `import { createRoute, OpenAPIHono, z as oz } from ${dependency("@hono/zod-openapi")};`,
+      `import { z } from ${dependency("zod")};`,
+      "const t = initTRPC.create({ isDev: false });",
+      body,
+    ].join("\n"),
+  );
+  return modulePath;
+}
+
+async function trpcHandler(
+  router: TrpcFixtureRouter,
+): Promise<(req: Request) => Promise<Response>> {
+  const { fetchRequestHandler } = await import("@trpc/server/adapters/fetch");
+  return (req) =>
+    fetchRequestHandler({
+      endpoint: "/trpc",
+      req,
+      router: router as never,
+      createContext: (() => ({})) as never,
+      allowBatching: false,
+    });
+}
+
+function serve(fetch: (req: Request) => Response | Promise<Response>): number {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
+  activeServers.push(server);
+  if (server.port === undefined) throw new Error("Bun.serve did not bind a loopback port");
+  return server.port;
+}
+
+async function callProgram(program: string, uuid: string, operation: string, input: unknown) {
+  const result = await runCmd([program, "call", uuid, operation], {
+    stdinText: JSON.stringify(input),
+    env: headerFixtureEnv({}),
+  });
+  return {
+    exitCode: result.exitCode,
+    reply: JSON.parse(result.exitCode === 0 ? result.stdout : result.stderr) as unknown,
+  };
+}
+
+const ITEM_SERVICES = `
+export const applied = { trpc: 0, openapi: 0 };
+const item = (pad: number) => ({ ok: true as const, pad: "x".repeat(pad) });
+
+const input = z.object({ pad: z.number().int() });
+const output = z.object({ ok: z.literal(true), pad: z.string() });
+export const router = t.router({
+  readItem: t.procedure.input(input).output(output).query(({ input }) => item(input.pad)),
+  removeItem: t.procedure.input(input).output(output).mutation(({ input }) => {
+    applied.trpc += 1;
+    return item(input.pad);
+  }),
+});
+
+const route = (method: "get" | "delete", operationId: string) =>
+  createRoute({
+    method,
+    path: "/item",
+    operationId,
+    request: { query: oz.object({ pad: oz.string() }) },
+    responses: {
+      200: {
+        description: "Item",
+        content: {
+          "application/json": { schema: oz.object({ ok: oz.literal(true), pad: oz.string() }) },
+        },
+      },
+    },
+  });
+export const app = new OpenAPIHono();
+app.openapi(route("get", "readItem"), (c) =>
+  c.json(item(Number(c.req.valid("query").pad)), 200),
+);
+app.openapi(route("delete", "removeItem"), (c) => {
+  applied.openapi += 1;
+  return c.json(item(Number(c.req.valid("query").pad)), 200);
+});
+`;
+
+type ReplyMode = "whole" | "stall" | "drop";
+
+/**
+ * A real HTTP server in front of a real handler. The handler always runs to the end;
+ * `stall` and `drop` then send the headers and half of its reply's body.
+ */
+async function startCutOffServer(handle: (req: Request) => Response | Promise<Response>) {
+  const state = { port: 0, mode: "whole" as ReplyMode, requests: 0 };
+  const server = createServer(async (req, res) => {
+    state.requests += 1;
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of req) chunks.push(chunk as Uint8Array);
+    const reply = await handle(
+      new Request(`http://127.0.0.1${req.url}`, {
+        method: req.method ?? "GET",
+        headers: req.headers as Record<string, string>,
+        ...(chunks.length > 0 ? { body: Buffer.concat(chunks) } : {}),
+      }),
+    );
+    const body = Buffer.from(await reply.arrayBuffer());
+    res.writeHead(reply.status, {
+      "content-type": "application/json",
+      "content-length": String(body.length),
+    });
+    if (state.mode === "whole") {
+      res.end(body);
+      return;
+    }
+    res.write(body.subarray(0, Math.floor(body.length / 2)));
+    if (state.mode === "drop") setTimeout(() => res.socket?.destroy(), 50);
+  });
+  activeHttpServers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("node:http did not bind a loopback port");
+  }
+  state.port = address.port;
+  return state;
+}
+
+describe("AC-15: a reply that is cut off while its body is read", () => {
+  test("AC-15: a state-changing call is unknown_outcome, a query is service_unavailable, and only an over-limit reply is response_too_large", async () => {
+    const tmp = await makeTempDir("cg-cut-off-");
+    const modulePath = await writeServiceModule(tmp, "items.ts", ITEM_SERVICES);
+    const items = (await import(pathToFileURL(modulePath).href)) as {
+      applied: { trpc: number; openapi: number };
+      router: TrpcFixtureRouter;
+      app: OpenApiFixtureApp;
+    };
+    const trpc = await startCutOffServer(await trpcHandler(items.router));
+    const openapi = await startCutOffServer((req) => items.app.fetch(req));
+    const targets = [
+      { kind: "trpc" as const, server: trpc, uuid: makeUuidV4(), pad: (n: number) => n },
+      { kind: "openapi" as const, server: openapi, uuid: makeUuidV4(), pad: (n: number) => `${n}` },
+    ];
+
+    const built = await buildClient({
+      config: {
+        mode: "bundled",
+        allowLoopbackHttp: true,
+        timeoutMs: 1_000,
+        maxResponseBytes: 4_096,
+        services: targets.map(({ kind, server, uuid }) => ({
+          uuid,
+          name: `items-${kind}`,
+          interface: kind,
+          url: `http://127.0.0.1:${server.port}${kind === "trpc" ? "/trpc" : ""}`,
+          module: modulePath,
+          exportName: kind === "trpc" ? "router" : "app",
+        })),
+      },
+      outDir: path.join(tmp, "dist"),
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const program = built.binaries[0]?.path ?? "";
+
+    const cutOff = {
+      readItem: {
+        stall: { ok: false, error: "service_unavailable", reason: "timeout" },
+        drop: { ok: false, error: "service_unavailable", reason: "network_error" },
+      },
+      removeItem: {
+        stall: { ok: false, error: "unknown_outcome", reason: "timeout_after_send" },
+        drop: { ok: false, error: "unknown_outcome", reason: "connection_lost_after_send" },
+      },
+    };
+    const tooLarge = {
+      ok: false,
+      error: "response_too_large",
+      reason: "response_too_large",
+      status: 200,
+    };
+    const groups = [
+      { mode: "whole", pad: 2_000 },
+      { mode: "stall", pad: 2_000 },
+      { mode: "drop", pad: 2_000 },
+      { mode: "whole", pad: 8_000 },
+    ] as const;
+
+    const observed: unknown[] = [];
+    const expected: unknown[] = [];
+    for (const { kind, server, uuid, pad } of targets) {
+      for (const operation of ["readItem", "removeItem"] as const) {
+        for (const group of groups) {
+          const call = `${kind} ${operation} ${group.mode} ${group.pad}`;
+          server.mode = group.mode;
+          const before = { requests: server.requests, applied: items.applied[kind] };
+          const result = await callProgram(program, uuid, operation, { pad: pad(group.pad) });
+          observed.push({
+            call,
+            ...result,
+            requests: server.requests - before.requests,
+            applied: items.applied[kind] - before.applied,
+          });
+          const reply =
+            group.mode !== "whole"
+              ? cutOff[operation][group.mode]
+              : group.pad === 8_000
+                ? tooLarge
+                : { ok: true, pad: "x".repeat(group.pad) };
+          expected.push({
+            call,
+            exitCode: reply.ok ? 0 : 1,
+            reply,
+            requests: 1,
+            applied: operation === "removeItem" ? 1 : 0,
+          });
+        }
+      }
+    }
+    expect(observed).toHaveLength(16);
+    expect(observed).toEqual(expected);
+  }, 180_000);
+});
+
+describe("AC-17: what validateOutput does with a reply", () => {
+  test("AC-17: extra keys survive only when the schema allows them, and wire number formatting is not preserved", async () => {
+    const tmp = await makeTempDir("cg-validate-output-");
+    // The client is built from version 1. The running service is version 2, which adds a field.
+    const modulePath = await writeServiceModule(
+      tmp,
+      "v1.ts",
+      `
+export const router = t.router({
+  closed: t.procedure.output(z.object({ n: z.number() })).query(() => ({ n: 1 })),
+  open: t.procedure.output(z.looseObject({ n: z.number() })).query(() => ({ n: 1 })),
+  none: t.procedure.query(() => ({ n: 1 })),
+});
+export const app = new OpenAPIHono();
+app.openapi(
+  createRoute({
+    method: "get",
+    path: "/wire",
+    operationId: "readWire",
+    responses: {
+      200: {
+        description: "Wire",
+        content: { "application/json": { schema: oz.object({ n: oz.number() }) } },
+      },
+    },
+  }),
+  (c) => c.body('{"n":1.0,"extra":true}', 200, { "content-type": "application/json" }) as never,
+);
+`,
+    );
+    const newerPath = await writeServiceModule(
+      tmp,
+      "v2.ts",
+      `
+const reply = () => ({ n: 1, extra: true });
+export const router = t.router({
+  closed: t.procedure.query(reply),
+  open: t.procedure.query(reply),
+  none: t.procedure.query(reply),
+});
+`,
+    );
+    const v1 = (await import(pathToFileURL(modulePath).href)) as {
+      router: TrpcFixtureRouter;
+      app: OpenApiFixtureApp;
+    };
+    const v2 = (await import(pathToFileURL(newerPath).href)) as { router: TrpcFixtureRouter };
+    const trpcUuid = makeUuidV4();
+    const openapiUuid = makeUuidV4();
+    const openapiPort = serve((req) => v1.app.fetch(req));
+    const config = {
+      mode: "bundled" as const,
+      allowLoopbackHttp: true,
+      services: [
+        {
+          uuid: trpcUuid,
+          name: "versions",
+          url: `http://127.0.0.1:${serve(await trpcHandler(v2.router))}/trpc`,
+          module: modulePath,
+          exportName: "router",
+        },
+        {
+          uuid: openapiUuid,
+          name: "wire",
+          interface: "openapi" as const,
+          url: `http://127.0.0.1:${openapiPort}`,
+          module: modulePath,
+          exportName: "app",
+        },
+      ],
+    };
+    const built = await buildClient({ config, outDir: path.join(tmp, "dist") });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const program = built.binaries[0]?.path ?? "";
+
+    expect(await (await fetch(`http://127.0.0.1:${openapiPort}/wire`)).text()).toBe(
+      '{"n":1.0,"extra":true}',
+    );
+    expect(await callProgram(program, trpcUuid, "closed", {})).toEqual({
+      exitCode: 1,
+      reply: { ok: false, error: "invalid_response", reason: "output_validation" },
+    });
+    for (const [uuid, operation] of [
+      [trpcUuid, "open"],
+      [trpcUuid, "none"],
+      [openapiUuid, "readWire"],
+    ] as const) {
+      const result = await runCmd([program, "call", uuid, operation], { stdinText: "{}" });
+      expect({ operation, exitCode: result.exitCode, stdout: result.stdout.trim() }).toEqual({
+        operation,
+        exitCode: 0,
+        stdout: '{"n":1,"extra":true}',
+      });
+    }
+
+    const validated = validateConfig(config);
+    expect(validated.ok).toBe(true);
+    const service = validated.ok ? validated.config.services[0] : undefined;
+    if (service === undefined) return;
+    const registry = createClientRegistry({
+      services: [{ config: service, contract: inspectTrpcRouter(v1.router) }],
+    });
+    expect(await callServiceOperation(registry, trpcUuid, "closed", {})).toEqual({
+      ok: true,
+      data: { n: 1, extra: true },
+    });
+  }, 120_000);
+});
+
+describe("User-Agent and JSON Content-Type", () => {
+  test("the client's value is the only one sent, however the configured name is capitalized", async () => {
+    const tmp = await makeTempDir("cg-own-headers-");
+    const modulePath = await writeServiceModule(
+      tmp,
+      "echo.ts",
+      `
+const ok = () => ({ ok: true as const });
+export const router = t.router({
+  read: t.procedure.query(ok),
+  write: t.procedure.input(z.object({ text: z.string() })).mutation(ok),
+});
+const common = {
+  path: "/echo",
+  responses: {
+    200: {
+      description: "Echo",
+      content: { "application/json": { schema: oz.object({ ok: oz.literal(true) }) } },
+    },
+  },
+};
+const headers = oz.object({ "User-Agent": oz.string().optional() });
+export const app = new OpenAPIHono();
+app.openapi(
+  createRoute({ ...common, method: "get", operationId: "read", request: { headers } }),
+  (c) => c.json(ok(), 200),
+);
+app.openapi(
+  createRoute({
+    ...common,
+    method: "post",
+    operationId: "write",
+    request: {
+      headers,
+      body: {
+        required: true,
+        content: { "application/json": { schema: oz.object({ text: oz.string() }) } },
+      },
+    },
+  }),
+  (c) => c.json(ok(), 200),
+);
+`,
+    );
+    const echo = (await import(pathToFileURL(modulePath).href)) as {
+      router: TrpcFixtureRouter;
+      app: OpenApiFixtureApp;
+    };
+    const sent: Array<{ userAgent: string | null; contentType: string | null }> = [];
+    const recorded = (handle: (req: Request) => Response | Promise<Response>) =>
+      serve((req) => {
+        sent.push({
+          userAgent: req.headers.get("user-agent"),
+          contentType: req.headers.get("content-type"),
+        });
+        return handle(req);
+      });
+    const urls = {
+      trpc: `http://127.0.0.1:${recorded(await trpcHandler(echo.router))}/trpc`,
+      openapi: `http://127.0.0.1:${recorded((req) => echo.app.fetch(req))}`,
+    };
+
+    const spellings = [
+      ["User-Agent", "Content-Type"],
+      ["USER-AGENT", "Content-type"],
+      ["user-agent", "content-type"],
+      null,
+    ] as const;
+    const targets = (["trpc", "openapi"] as const).flatMap((kind) =>
+      spellings.map((names, index) => ({
+        kind,
+        names,
+        uuid: makeUuidV4(),
+        name: `${kind}-${index}`,
+      })),
+    );
+    const built = await buildClient({
+      config: {
+        mode: "bundled",
+        allowLoopbackHttp: true,
+        services: targets.map(({ kind, names, uuid, name }) => ({
+          uuid,
+          name,
+          interface: kind,
+          url: urls[kind],
+          module: modulePath,
+          exportName: kind === "trpc" ? "router" : "app",
+          ...(names === null
+            ? {}
+            : { headers: { [names[0]]: { value: "cfg-ua" }, [names[1]]: { value: "text/cfg" } } }),
+        })),
+      },
+      outDir: path.join(tmp, "dist"),
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const program = built.binaries[0]?.path ?? "";
+
+    const observed: unknown[] = [];
+    const expected: unknown[] = [];
+    for (const { kind, names, uuid, name } of targets) {
+      for (const operation of ["read", "write"] as const) {
+        const call = `${name} ${names?.join(" ") ?? "no configured headers"} ${operation}`;
+        const body = { text: "hello" };
+        const input =
+          kind === "trpc"
+            ? operation === "write"
+              ? body
+              : {}
+            : { "User-Agent": "from-input", ...(operation === "write" ? { body } : {}) };
+        const before = sent.length;
+        const result = await callProgram(program, uuid, operation, input);
+        observed.push({ call, ...result, sent: sent.slice(before) });
+        expected.push({
+          call,
+          exitCode: 0,
+          reply: { ok: true },
+          sent: [
+            {
+              userAgent: DEFAULT_USER_AGENT,
+              contentType:
+                operation === "write" ? "application/json" : names === null ? null : "text/cfg",
+            },
+          ],
+        });
+      }
+    }
+    expect(observed).toHaveLength(16);
+    expect(observed).toEqual(expected);
   }, 120_000);
 });

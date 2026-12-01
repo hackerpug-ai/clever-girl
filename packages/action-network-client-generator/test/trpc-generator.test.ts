@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -898,6 +899,133 @@ describe("AC-2 (tRPC default): bundled and unbundled generation, compilation, Lu
     const clientSource = await Bun.file(path.join(PACKAGE_ROOT, "src", "client.ts")).text();
     expect(clientSource.toLowerCase()).not.toContain("mcp");
   }, 120_000);
+});
+
+describe("AC-16: unbundled program names", () => {
+  test("AC-16: refuses two services with one program name before reading a module or writing a file", async () => {
+    const tmp = await makeTempDir("cg-program-names-");
+    const modulePath = await writeFixtureRouterModule(tmp, "router.ts");
+    const servers = [
+      await startTrpcFixtureServer(modulePath, "tag-one"),
+      await startTrpcFixtureServer(modulePath, "tag-two"),
+    ];
+    const uuids = [makeUuidV4(), makeUuidV4(), makeUuidV4()];
+    const names = ["svc-one", "svc-two", "svc-three"];
+    const makeConfig = (options: {
+      readonly mode?: "bundled" | "unbundled";
+      readonly top?: string;
+      readonly own: ReadonlyArray<string | null>;
+      readonly module?: string;
+    }) => ({
+      mode: options.mode ?? ("unbundled" as const),
+      allowLoopbackHttp: true,
+      ...(options.top !== undefined ? { binaryName: options.top } : {}),
+      services: options.own.map((binaryName, i) => ({
+        uuid: uuids[i] ?? "",
+        name: names[i] ?? "",
+        url: `http://127.0.0.1:${servers[i % 2]?.port}/trpc`,
+        module: options.module ?? modulePath,
+        exportName: "router",
+        ...(binaryName !== null ? { binaryName } : {}),
+      })),
+    });
+    const longName = "a".repeat(128);
+    const issue = (index: number) => ({
+      code: "duplicate_binary_name",
+      field: `services[${index}].binaryName`,
+      message: "Program name must be unique across unbundled services, ignoring letter case",
+    });
+
+    const refused = [
+      { own: [null, null], top: longName, issues: [issue(1)] },
+      { own: ["client", "client"], issues: [issue(1)] },
+      { own: ["Client", "client"], issues: [issue(1)] },
+      { own: ["client-", "client"], issues: [issue(1)] },
+      { own: [null, "hub-svc-one"], top: "hub", issues: [issue(1)] },
+      { own: [null, null, null], top: longName, issues: [issue(1), issue(2)] },
+    ];
+    const results: unknown[] = [];
+    for (const [i, entry] of refused.entries()) {
+      const outDir = path.join(tmp, `refused-${i + 1}`);
+      const built = await buildClient({ config: makeConfig(entry), outDir });
+      results.push({ config: i + 1, built, wroteOutput: existsSync(outDir) });
+    }
+    expect(results).toEqual(
+      refused.map(({ issues }, i) => ({
+        config: i + 1,
+        built: {
+          ok: false,
+          error: "invalid_config",
+          message: "Configuration was refused",
+          issues,
+        },
+        wroteOutput: false,
+      })),
+    );
+
+    // The command refuses the names even though the modules do not exist.
+    const configPath = path.join(tmp, "config.ts");
+    const missing = makeConfig({ own: [null, null], top: longName, module: "./missing.ts" });
+    await Bun.write(configPath, `export default ${JSON.stringify(missing)};\n`);
+    for (const flags of [[], ["--check"]]) {
+      const outDir = path.join(tmp, `cli${flags.join("")}`);
+      const result = await runCmd([
+        "bun",
+        "src/cli.ts",
+        "generate",
+        "--config",
+        configPath,
+        "--out-dir",
+        outDir,
+        ...flags,
+      ]);
+      expect({ exitCode: result.exitCode, stdout: result.stdout }).toEqual({
+        exitCode: 1,
+        stdout: "",
+      });
+      if (flags.length > 0) {
+        expect(result.stderr).toBe("Configuration was refused\n");
+      } else {
+        expect(JSON.parse(result.stderr)).toEqual({
+          ok: false,
+          error: "invalid_config",
+          issues: [issue(1)],
+        });
+      }
+      expect(existsSync(outDir)).toBe(false);
+    }
+
+    // Names that still differ after the cut build, and bundled mode ignores service names.
+    const stem = "a".repeat(121);
+    const controls = [
+      {
+        config: makeConfig({ own: [null, null], top: stem }),
+        files: [`${stem}-svc-on`, `${stem}-svc-tw`],
+      },
+      {
+        config: makeConfig({ mode: "bundled", own: ["client", "client"] }),
+        files: ["action-network-client"],
+      },
+    ];
+    for (const [i, control] of controls.entries()) {
+      const outDir = path.join(tmp, `control-${i}`);
+      const built = await buildClient({ config: control.config, outDir });
+      expect(built.ok).toBe(true);
+      if (!built.ok) return;
+      expect((await readdir(path.join(outDir, "bin"))).sort()).toEqual(control.files);
+      for (const [serviceIndex, tag] of ["tag-one", "tag-two"].entries()) {
+        const uuid = uuids[serviceIndex] ?? "";
+        const program = built.binaries.find((binary) => binary.serviceUuids.includes(uuid));
+        const call = await runCmd([program?.path ?? "", "call", uuid, "listItems"], {
+          stdinText: "{}",
+        });
+        expect({ exitCode: call.exitCode, service: JSON.parse(call.stdout).service }).toEqual({
+          exitCode: 0,
+          service: tag,
+        });
+      }
+    }
+  }, 180_000);
 });
 
 describe("README quickstart (AC-3)", () => {

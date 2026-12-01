@@ -118,6 +118,8 @@ const REFUSAL_MESSAGES = {
   duplicate_service_name: "Service name must be unique within the configuration",
   invalid_action_prefix: "Action prefix must contain only lowercase letters, digits, and _",
   invalid_binary_name: "Binary name must be a plain filename without path separators",
+  duplicate_binary_name:
+    "Program name must be unique across unbundled services, ignoring letter case",
   invalid_module_path: "Module path must be a non-empty string without control characters",
   invalid_export_name: "Export name must be a valid JavaScript identifier",
   missing_service_url: "Service requires a url or a top-level url",
@@ -300,7 +302,7 @@ function isRefusalCode(value: string): value is ConfigRefusalCode {
   return Object.hasOwn(REFUSAL_MESSAGES, value);
 }
 
-function refusal(code: ConfigRefusalCode, field: string): ConfigRefusal {
+export function refusal(code: ConfigRefusalCode, field: string): ConfigRefusal {
   return { code, field, message: REFUSAL_MESSAGES[code] };
 }
 

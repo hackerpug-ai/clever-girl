@@ -72,6 +72,12 @@ are removed from the top-level name and from the full name, then the full name i
 128 characters, so a long top-level name can lose part or all of the suffix. Bundled mode uses only
 the top-level `binaryName`.
 
+In unbundled mode, two services cannot have the same program name. The builder compares the final
+names, after the steps above, and ignores letter case on every platform, because some disks treat
+names that differ only by case as one file. It refuses the build with `duplicate_binary_name` before
+it reads a module or writes a file, and it never renames a program. To fix it, give one of the
+services its own different `binaryName`.
+
 `module` is optional in the schema, but the builder cannot read a contract without it. A missing
 module fails the build with `contract_read_failed`; it is not a configuration refusal. A relative
 `module` path is resolved from the directory that holds the configuration file.
@@ -92,7 +98,8 @@ refused with `ambiguous_value_or_ref`. Any key other than `value`, `ref` and the
 
 `optional` is a boolean that is allowed only on a header `ref`, and its default is `false`. A literal
 header `value` with an `optional` key is refused with `unknown_field`, whatever the key's value. On a
-header `ref`, a non-boolean `optional`, such as a string or `null`, is refused with `invalid_boolean`.
+header `ref`, an explicit `undefined` is the same as leaving `optional` out. Any other non-boolean,
+such as a string or `null`, is refused with `invalid_boolean`.
 
 The client reads references from the environment at call time, not at build time. An unset or empty
 variable refuses the call with `missing_env_var`, except for a header reference marked `optional`,
@@ -173,6 +180,9 @@ Headers are a record of header name to value source.
   characters and carriage returns or line feeds are refused.
 - A reference value is checked with the same rules when it is read at call time.
 - Per-service headers replace top-level headers with the same name, compared without case.
+- A configured `User-Agent` is never sent: the client always sends its own, which `userAgent` sets. A
+  configured `Content-Type` is replaced by `application/json` on a request with a JSON body, and is
+  sent on any other request. Both rules apply however the name is capitalized.
 - In the OpenAPI interface, the service's own configured header names are reserved. A route header
   parameter with one of those names cannot be supplied by action input. `Authorization` is always
   reserved.
@@ -235,8 +245,8 @@ Errors raised outside `buildClient` print plain text on stderr and exit `1`, wit
 
 ## Refusals
 
-Every configuration refusal that `validateConfig` returns carries one of these codes, the field path
-that caused it, and a fixed `message`. A normal generate run prints those issues inside its
+Every configuration refusal that `validateConfig` or `buildClient` returns carries one of these
+codes, the field path that caused it, and a fixed `message`. A normal generate run prints those issues inside its
 `invalid_config` JSON error, so `message` is present there, as the example above shows. The compiled
 program's runtime refusal prints `config_refused` with the same `code` and `field` values on each
 issue but omits `message`:
@@ -261,6 +271,7 @@ a `validationIssues` array whose entries carry `path` and `message`.
 | `duplicate_service_name` | Two services declare the same `name`. |
 | `invalid_action_prefix` | `actionPrefix` does not match `[a-z0-9][a-z0-9_]{0,63}`. |
 | `invalid_binary_name` | `binaryName` is not a plain filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. |
+| `duplicate_binary_name` | Two services have the same program name, ignoring letter case. Unbundled mode only. `buildClient` and the command return this refusal; `validateConfig` does not. |
 | `invalid_module_path` | `module` is empty, longer than 512 characters, or contains a control character. |
 | `invalid_export_name` | `exportName` does not match `[A-Za-z_$][A-Za-z0-9_$]{0,127}`. |
 | `missing_service_url` | A service has no `url` and there is no top-level `url`. |
@@ -291,13 +302,19 @@ a `validationIssues` array whose entries carry `path` and `message`.
 ## Response and timeout limits
 
 `maxResponseBytes` is enforced while the reply is read. A reply that exceeds the ceiling is
-cancelled and refused with `response_too_large`; it is never truncated silently. `timeoutMs` is
-applied to each request.
+cancelled and refused with `response_too_large`, whose `reason` is also `response_too_large` and
+whose `status` is the HTTP status; it is never truncated silently. `response_too_large` means only
+that the reply was over the ceiling. The service may have applied a state-changing call whose reply
+was too large.
 
-A timeout that fires before the response headers arrive fails the fetch. A timed-out query returns
-`service_unavailable` with `reason: "timeout"`. A timed-out mutation returns `unknown_outcome` with
-`reason: "timeout_after_send"`, because the service may have applied it; the client does not retry a
-mutating call whose reply was lost.
+`timeoutMs` is applied to each request, including reading the reply. A reply can be lost before its
+headers arrive or while its body is being read. Both give the same result, which has no `status`:
 
-A timeout that fires while the body is being read ends the stream. The client cancels the body and
-returns `response_too_large` with `reason: "stream_error"`, for queries and mutations alike.
+| Call | `timeoutMs` ran out | Any other failure, such as a dropped connection |
+| --- | --- | --- |
+| Query: a tRPC query or an OpenAPI `GET` | `service_unavailable`, reason `timeout` | `service_unavailable`, reason `network_error` |
+| State-changing call: a tRPC mutation or any other OpenAPI method | `unknown_outcome`, reason `timeout_after_send` | `unknown_outcome`, reason `connection_lost_after_send` |
+
+`unknown_outcome` means that the service may have applied the change. The client never sends a call
+again. A refused redirect is not a lost reply: it returns `request_failed` with the reason
+`redirect_refused`.

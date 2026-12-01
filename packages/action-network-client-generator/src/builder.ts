@@ -7,6 +7,7 @@ import {
   type ConfigRefusal,
   type ResolvedConfig,
   type ResolvedServiceConfig,
+  refusal,
   validateConfig,
 } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
@@ -221,6 +222,24 @@ function planPrograms(config: ResolvedConfig): readonly ProgramGroup[] {
   }));
 }
 
+/**
+ * Refuses each program whose final name an earlier one already has. Letter case is
+ * ignored because two names that differ only by case are one file on some disks. Only
+ * unbundled mode has more than one group, and there group `i` is service `i`.
+ */
+function duplicateProgramNames(groups: readonly ProgramGroup[]): readonly ConfigRefusal[] {
+  const seen = new Set<string>();
+  const issues: ConfigRefusal[] = [];
+  for (const [index, group] of groups.entries()) {
+    const name = group.name.toLowerCase();
+    if (seen.has(name)) {
+      issues.push(refusal("duplicate_binary_name", `services[${index}].binaryName`));
+    }
+    seen.add(name);
+  }
+  return issues;
+}
+
 function programCommandPath(outDir: string, name: string, commandPath: string | undefined): string {
   return commandPath !== undefined ? commandPath : path.join(outDir, "bin", name);
 }
@@ -241,6 +260,16 @@ export async function buildClient(input: BuildClientInput): Promise<BuildClientR
     };
   }
   const config = validated.config;
+  const groups = planPrograms(config);
+  const duplicateNames = duplicateProgramNames(groups);
+  if (duplicateNames.length > 0) {
+    return {
+      ok: false,
+      error: "invalid_config",
+      message: "Configuration was refused",
+      issues: duplicateNames,
+    };
+  }
   const baseDir = input.baseDir ?? process.cwd();
   const compile = input.compile !== false;
 
@@ -258,7 +287,6 @@ export async function buildClient(input: BuildClientInput): Promise<BuildClientR
   }
 
   try {
-    const groups = planPrograms(config);
     const entryDir = path.join(input.outDir, ".entries");
     const binDir = path.join(input.outDir, "bin");
     await mkdir(entryDir, { recursive: true });

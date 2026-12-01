@@ -77,7 +77,8 @@ export async function readBoundedStream(
   maxBytes: number,
 ): Promise<
   | { readonly ok: true; readonly bytes: Uint8Array }
-  | { readonly ok: false; readonly reason: string }
+  | { readonly ok: false; readonly reason: "response_too_large" }
+  | { readonly ok: false; readonly reason: "read_failed"; readonly error: unknown }
 > {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -102,9 +103,9 @@ export async function readBoundedStream(
       }
       chunks.push(value);
     }
-  } catch {
+  } catch (error) {
     await reader.cancel().catch(() => {});
-    return { ok: false, reason: "stream_error" };
+    return { ok: false, reason: "read_failed", error };
   }
 }
 
@@ -181,8 +182,13 @@ function validateOutput(
       result: { ok: false, error: "invalid_response", reason: "output_validation" },
     };
   }
-  // Validate, then return the service's own reply so extra keys and number formats
-  // survive exactly as the service sent them.
+  // The schema only checks the reply. This returns the parsed reply itself, not Zod's
+  // result, so changes Zod would make, such as removing keys, are not applied.
+  // Extra keys survive only when there is no output schema or the schema allows them.
+  // The compiled program embeds a tRPC `z.object` output with
+  // `additionalProperties: false`, so it refuses a reply that has an extra key.
+  // Number formatting on the wire is not preserved: the reply was parsed from JSON, and
+  // the compiled program prints it as JSON again, so `1.0` becomes `1`.
   return { ok: true, data };
 }
 
@@ -312,16 +318,14 @@ async function executeRequest(
   | { readonly ok: true; readonly status: number; readonly text: string }
   | { readonly ok: false; readonly result: ClientCallResult }
 > {
-  // The resolver's headers are sent as they are; the client adds only the
-  // protocol headers a request needs (User-Agent and, for a body, Content-Type).
-  const headers: Record<string, string> = {
-    ...resolvedHeaders,
-    ...request.extraHeaders,
-    "user-agent": options.userAgent ?? DEFAULT_USER_AGENT,
-  };
-
   let response: Response;
   try {
+    // `set` ignores letter case, so the client's User-Agent and JSON Content-Type
+    // replace a configured value however its name is spelled. A plain object would
+    // keep both spellings, and `fetch` would join their values into one header.
+    const headers = new Headers(resolvedHeaders);
+    for (const [name, value] of Object.entries(request.extraHeaders)) headers.set(name, value);
+    headers.set("user-agent", options.userAgent ?? DEFAULT_USER_AGENT);
     response = await fetch(request.url, {
       method: request.method,
       headers,
@@ -339,6 +343,11 @@ async function executeRequest(
       : await readBoundedStream(response.body, service.maxResponseBytes);
   if (!bodyRead.ok) {
     void response.body?.cancel().catch(() => {});
+    // A reply cut off mid-body is as lost as one cut off before its headers: the
+    // service may already have applied a state-changing call.
+    if (bodyRead.reason === "read_failed") {
+      return { ok: false, result: classifyFetchError(operation, bodyRead.error) };
+    }
     return {
       ok: false,
       result: {
