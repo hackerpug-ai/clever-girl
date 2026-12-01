@@ -140,15 +140,9 @@ however the header name is capitalized. A request with no body keeps the configu
   exist at the path recorded in the Lua file. The repository's tests call unbundled programs
   directly rather than through Rex; run one unbundled action through your own Rex deployment to
   confirm that binding.
-- Each call uses two processes. The program starts a copy of itself, the helper, which makes the
-  request. This keeps Bun's own messages out of the program's output, for example when a compressed
-  reply is corrupt.
-  - When the program ends, even if it is killed, the helper stops and its request closes.
-  - When the helper dies before it reports a result, a query returns `service_unavailable` with the
-    reason `network_error`. A state-changing call returns `unknown_outcome` with the reason
-    `connection_lost_after_send`, because the service may have applied it.
-  - When the helper cannot start, the program makes the call itself. Only then can a corrupt
-    compressed reply make Bun print a line, such as `Decompression error: ZlibError`, before the JSON
-    error.
+- When a compressed reply arrives complete but its data is corrupt, Bun first prints a line such as
+  `Decompression error: ZlibError` to stderr. The program's JSON error is the last line, and the
+  generated Rex action's error contains both lines. A reply that is cut off by a timeout or a dropped
+  connection prints only the JSON error.
 - Only `trpc` and `openapi` are accepted as an interface. There is no MCP transport and no
   third, plain-Zod interface.
