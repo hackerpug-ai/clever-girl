@@ -1,0 +1,212 @@
+# @hackerpug-ai/action-network-client-generator
+
+Generate a compiled Bun network client and a deterministic Lua 5.1 file of Rex actions from a
+tRPC v11 router. An app built with `@hono/zod-openapi` is supported as an alternative interface.
+
+The generator reads the contract at build time, so the operation list is fixed in the generated
+program. At call time the program resolves the destination URL and credentials, validates input and
+output with Zod when the operation's schemas can be rebuilt from the embedded JSON Schema, and prints
+the service's reply as JSON. See [the limits of the compiled
+program](docs/interfaces.md#limits-of-the-compiled-program) for the cases where a schema is left
+unconstrained and not validated.
+
+## Install
+
+The package is not published to npm. Use it from a checkout of
+[clever-girl](https://github.com/hackerpug-ai/clever-girl):
+
+```sh
+git clone https://github.com/hackerpug-ai/clever-girl.git
+cd clever-girl
+bun install --frozen-lockfile
+cd packages/action-network-client-generator
+```
+
+All commands after installation run from `packages/action-network-client-generator`.
+
+The package declares these peer dependencies:
+
+| Package | Version | Needed for |
+| --- | --- | --- |
+| `zod` | `^4.0.0` | every interface |
+| `@hono/zod-openapi` | `^1.6.0` | the OpenAPI interface only |
+| `hono` | `^4.10.0` | the OpenAPI interface only |
+
+`@trpc/server` `^11.0.0` is a regular dependency.
+
+## Quickstart
+
+This tutorial creates a tRPC router with one query, a configuration file, and a bundled client.
+It starts the router on `127.0.0.1:3210`, calls the generated program for the `greet` operation,
+and stops the router. The `call` command prints the service's reply.
+
+The first two commands clear and recreate the `.quickstart` directory that this tutorial uses.
+Every file the tutorial writes stays inside that directory. The example service listens on port
+3210; stop any process that already uses that port before you start.
+
+```sh
+rm -rf .quickstart
+mkdir -p .quickstart
+cat > .quickstart/router.ts <<'TS'
+import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
+import { initTRPC } from "@trpc/server";
+import { z } from "zod";
+
+const t = initTRPC.create({ isDev: false });
+
+export const router = t.router({
+  greet: t.procedure
+    .input(z.object({ name: z.string() }))
+    .output(z.object({ greeting: z.string() }))
+    .query(({ input }) => ({ greeting: `Hello, ${input.name}!` })),
+});
+
+if (import.meta.main) {
+  Bun.serve({
+    hostname: "127.0.0.1",
+    port: 3210,
+    fetch: (request) => fetchRequestHandler({ endpoint: "/trpc", req: request, router }),
+  });
+  console.log("Example tRPC service listening on http://127.0.0.1:3210/trpc");
+}
+TS
+cat > .quickstart/config.ts <<'TS'
+export default {
+  mode: "bundled",
+  url: "http://127.0.0.1:3210/trpc",
+  allowLoopbackHttp: true,
+  services: [
+    {
+      uuid: "0b7f3a52-8c1d-4f6e-9a2b-3c4d5e6f7a8b",
+      name: "example",
+      module: "./router.ts",
+    },
+  ],
+};
+TS
+bun src/cli.ts generate --config .quickstart/config.ts --out-dir .quickstart/dist
+bun .quickstart/router.ts > .quickstart/server.log 2>&1 &
+echo $! > .quickstart/server.pid
+for _ in $(seq 1 50); do
+  if grep -q "Example tRPC service listening" .quickstart/server.log; then break; fi
+  sleep 0.1
+done
+printf '{"name":"Ada"}\n' | ./.quickstart/dist/bin/action-network-client call 0b7f3a52-8c1d-4f6e-9a2b-3c4d5e6f7a8b greet
+kill "$(cat .quickstart/server.pid)"
+```
+
+The generate command prints the paths it wrote as JSON. The compiled program is
+`.quickstart/dist/bin/action-network-client`, and the Rex actions are
+`.quickstart/dist/lua/actions.lua`. The call prints:
+
+```json
+{"greeting":"Hello, Ada!"}
+```
+
+The router module starts its server only when Bun runs the module directly. The generator imports
+the same module to read the router, so the `import.meta.main` guard keeps the build side free of a
+listening server.
+
+## Programs: bundled or one per service
+
+`mode` decides how many programs the generator compiles.
+
+| Mode | Programs | Default program name |
+| --- | --- | --- |
+| `bundled` | one program for every declared service | `action-network-client` |
+| `unbundled` | one program for each service | `action-network-client-` plus the service `name`, or the first 8 characters of its UUID |
+
+Set `binaryName` to replace the base name. In unbundled mode a service's own `binaryName` replaces
+its generated name.
+
+Each program selects a service by UUID. Run it with the uuid and the operation name, and pass the
+operation's arguments as JSON on stdin. The quickstart stops its example service, so start the
+service again before you call the program a second time:
+
+```sh
+bun .quickstart/router.ts > .quickstart/server.log 2>&1 &
+echo $! > .quickstart/server.pid
+for _ in $(seq 1 50); do
+  if grep -q "Example tRPC service listening" .quickstart/server.log; then break; fi
+  sleep 0.1
+done
+printf '{"name":"Ada"}\n' | ./.quickstart/dist/bin/action-network-client call 0b7f3a52-8c1d-4f6e-9a2b-3c4d5e6f7a8b greet
+kill "$(cat .quickstart/server.pid)"
+```
+
+The program prints the service's reply as JSON on stdout and exits `0`. On failure it prints one
+JSON error object on stderr and exits `1`. The `call` word is optional.
+
+`actions.lua` declares one Rex action for every operation. Each action runs the program for its
+service with the same arguments, so the Lua file and the program must stay together.
+
+## Addresses
+
+Every service needs an absolute URL. The generator accepts `https://` URLs, and `http://` URLs on
+loopback hosts (`127.0.0.1`, `localhost`, `::1`) only when the configuration opts in with
+`allowLoopbackHttp: true`. A URL may contain a path prefix, but no credentials, query string or
+fragment, and its path must not contain dot segments.
+
+A URL can be written as a literal string, as `{ value: "https://..." }`, or as `{ ref: "VAR_NAME" }`.
+A reference is resolved from the environment immediately before each call, so one build can point
+at different deployments. See [docs/configuration.md](docs/configuration.md) for the full URL rules.
+
+## Credentials and headers
+
+Bearer credentials are configured with `auth`:
+
+```ts
+export default {
+  mode: "bundled",
+  url: "https://api.example.com/trpc",
+  auth: { ref: "EXAMPLE_SERVICE_TOKEN" },
+  services: [{ uuid: "0b7f3a52-8c1d-4f6e-9a2b-3c4d5e6f7a8b", module: "./router.ts" }],
+};
+```
+
+- `{ ref: "EXAMPLE_SERVICE_TOKEN" }` reads the value from the environment when a call starts and
+  sends `Authorization: Bearer <value>`. The build records only the variable name, so the credential
+  is never written into the generated entry file or the compiled program. A missing or empty
+  variable refuses the call with `missing_env_var`; no request is sent.
+- `{ value: "..." }` is a literal credential. Builds refuse it with `inline_auth_forbidden` unless
+  the configuration also sets `allowInlineAuthValues: true`. The guard exists because the generator
+  writes a literal into the generated entry file and the compiled program; a committed
+  configuration or a shared build artifact would then carry the credential. Keep literals out of
+  committed configurations; name the environment variable instead.
+- `auth: null` on a service opts that service out of the shared top-level `auth`.
+- `operationAuth` overrides `auth` for one operation, by the operation's own name. `null` removes
+  the header for that operation.
+
+`Authorization` is reserved. It cannot be written under `headers`, because the runtime resolver
+owns that header; a configuration that lists it is refused with `authorization_header_forbidden`.
+
+Other headers use the same `{ value }` or `{ ref }` forms. A header reference can set
+`optional: true` to send nothing when the variable is unset:
+
+```ts
+headers: {
+  "X-Tenant": { ref: "EXAMPLE_TENANT", optional: true },
+  "X-Client-Version": { value: "2026-11" },
+},
+```
+
+Per-service headers override top-level headers with the same name, compared without case. See
+[docs/configuration.md](docs/configuration.md) for the header rules and every refusal.
+
+## Interfaces
+
+tRPC through its fetch adapter is the default interface. Set `interface: "trpc"` or leave it out,
+and point `module` at the file that exports the router. The generator reads the router's procedures,
+their input and output schemas, and their metadata.
+
+`interface: "openapi"` is the alternative. It reads an `OpenAPIHono` app through the app's own
+OpenAPI document. See [docs/interfaces.md](docs/interfaces.md) for how each interface is read and
+called, and for the limits of the compiled program.
+
+## Reference
+
+- [docs/configuration.md](docs/configuration.md): every configuration field, its default, the CLI
+  flags, and every refusal code.
+- [docs/interfaces.md](docs/interfaces.md): tRPC and OpenAPI request shapes, naming, and limits.
+- [Repository README](../../README.md): the other packages and the repository layout.
+- [CONTRIBUTING.md](../../CONTRIBUTING.md): how to add a package and the checks to run.

@@ -316,6 +316,41 @@ function luaToolSkip(tool: string | null): boolean {
   return tool === null && process.env.CI === "true" && process.env.REQUIRE_REX !== "1";
 }
 
+/**
+ * Returns the text of the first fenced `sh` block that appears under the first
+ * Markdown heading containing `headingNeedle` (case-insensitive), exactly as the
+ * README writes it.
+ */
+function readFencedShBlock(markdown: string, headingNeedle: string): string {
+  const lines = markdown.split(/\r?\n/);
+  const needle = headingNeedle.toLowerCase();
+  const headingIndex = lines.findIndex(
+    (line) => /^#{1,6}\s/.test(line) && line.toLowerCase().includes(needle),
+  );
+  if (headingIndex === -1) {
+    throw new Error(`README has no heading containing "${headingNeedle}"`);
+  }
+  let openIndex = -1;
+  for (let index = headingIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (/^#{1,6}\s/.test(line)) break;
+    if (/^```sh\s*$/.test(line)) {
+      openIndex = index;
+      break;
+    }
+  }
+  if (openIndex === -1) {
+    throw new Error(`README has no fenced sh block under the "${headingNeedle}" heading`);
+  }
+  const block: string[] = [];
+  for (let index = openIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (/^```\s*$/.test(line)) return block.join("\n");
+    block.push(line);
+  }
+  throw new Error("README quickstart fenced block is not closed");
+}
+
 describe("AC-2 (tRPC default): bundled and unbundled generation, compilation, Lua 5.1, and client guarantees", () => {
   test("bundled mode builds 1 compiled binary serving 2 UUID services with shared and per-service urls/auth/headers, plus unknown-uuid error and deterministic Lua", async () => {
     const tmp = await makeTempDir("cg-trpc-bundled-");
@@ -862,5 +897,55 @@ describe("AC-2 (tRPC default): bundled and unbundled generation, compilation, Lu
     // 6. Zero MCP transport in src/client.ts.
     const clientSource = await Bun.file(path.join(PACKAGE_ROOT, "src", "client.ts")).text();
     expect(clientSource.toLowerCase()).not.toContain("mcp");
+  }, 120_000);
+});
+
+describe("README quickstart (AC-3)", () => {
+  test("README quickstart", async () => {
+    const readmePath = path.join(PACKAGE_ROOT, "README.md");
+    const quickstartDir = path.join(PACKAGE_ROOT, ".quickstart");
+    const pidFile = path.join(quickstartDir, "server.pid");
+    const markdown = await Bun.file(readmePath).text();
+    const script = readFencedShBlock(markdown, "quickstart");
+    expect(script.trim().length).toBeGreaterThan(0);
+
+    // One shell runs the block from the README as written, in order. `set -e` fails
+    // the test on a non-zero command, and `set -o pipefail` fails it when any side
+    // of a pipeline fails, including a producer that writes valid input and then
+    // exits non-zero.
+    const proc = Bun.spawn(["bash"], {
+      cwd: PACKAGE_ROOT,
+      env: { ...(process.env as Record<string, string>), PS1: "" },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    try {
+      proc.stdin.write("set -euo pipefail\n");
+      proc.stdin.write(`${script}\n`);
+      await proc.stdin.end();
+      const [exitCode, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      const stdoutLines = stdout.trim().split(/\r?\n/);
+      const lastLine = stdoutLines.at(-1) ?? "";
+      console.log(
+        `README quickstart observation: bash exit=${exitCode} stdout-lines=${stdoutLines.length} last-line=${JSON.stringify(lastLine)} stderr=${JSON.stringify(stderr.trim().slice(0, 200))}`,
+      );
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(lastLine)).toEqual({ greeting: "Hello, Ada!" });
+    } finally {
+      // Keep the worktree clean and stop the example service even when the block
+      // fails partway; neither step is part of the README instructions.
+      try {
+        const pid = Number.parseInt((await Bun.file(pidFile).text()).trim(), 10);
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGTERM");
+      } catch {
+        // The block never started the example service.
+      }
+      await rm(quickstartDir, { recursive: true, force: true });
+    }
   }, 120_000);
 });
