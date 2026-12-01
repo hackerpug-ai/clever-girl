@@ -63,15 +63,19 @@ Extra reply keys are kept only when the reply passes output validation: the oper
 schema, or its embedded schema allows additional properties. A tRPC `.output(z.object({ ... }))` is
 embedded with `additionalProperties: false`, so a reply with an extra key is refused with
 `invalid_response` and the reason `output_validation`. An `error` reply becomes `service_error` with
-a reason taken from `error.data.code` or `error.code`. A non-JSON body or a missing `result.data`
-becomes `invalid_response`.
+`reason` equal to `error.data.code` when it is a string, else `error.code` when it is a string, else
+`service_error`; a numeric `error.code` alone gives `service_error`. A non-JSON body or a missing
+`result.data` becomes `invalid_response`.
 
 ## OpenAPI through `@hono/zod-openapi` (alternative)
 
 The `openapi` interface is selected by `interface: "openapi"` on the service or at the top level.
-The service `module` names the file that exports the `OpenAPIHono` app; `exportName` is `"app"`
-when the app is a named export. The reader calls the app's own `getOpenAPIDocument` and reads the
-paths it returns.
+The service `module` names the file that exports the `OpenAPIHono` app. For a named export, set
+`exportName` to the name the module actually exports, such as `api` for `export const api = ...`.
+`app` is only a fallback: the builder tries the `exportName` export (`default` when the field is
+unset), then `router`, then `app`. A module whose only export is `api` fails with
+`contract_read_failed` when `exportName` is `app`. The reader calls the app's own
+`getOpenAPIDocument` and reads the paths it returns.
 
 ### How the app is read
 
@@ -90,8 +94,10 @@ paths it returns.
 - Path, query and header parameters, plus a JSON request body, become one Zod object for the
   operation's input. Required parameters are required properties; optional parameters are optional.
   The body is an input property named `body`.
-- The first successful response (a `2xx` status sorted as text) with `application/json` content
-  becomes the output schema.
+- The output schema comes from the first concrete `2xx` status, sorted as text, whose
+  `application/json` content supplies a schema. A `2xx` response whose JSON content has no schema is
+  skipped: with no schema on `200` and a string schema on `201`, the reader uses the `201` schema. A
+  concrete status is `2` and two more digits, so `2XX` is ignored.
 - Component references are rewritten from `#/components/schemas/` to `#/$defs/`, and nullable
   schemas are normalized before conversion.
 
@@ -110,10 +116,16 @@ An operation is mutating when its method is not `GET`. A non-2xx reply becomes `
 ### Reserved headers
 
 `Authorization` is reserved on every OpenAPI route. The service's own configured header names are
-also reserved, in every letter case. A reserved header is never an action argument and is never
-sent from action input: the request carries the runtime resolver's value, or no such header when
-the resolver has none. This holds even if a route declares the header parameter as required; such a
-parameter is ignored when the contract is read, and the route still gets an action.
+also reserved, in every letter case. A reserved header is never an action argument, and action input
+never supplies its value. This holds even if a route declares the header parameter as required; such
+a parameter is ignored when the contract is read, and the route still gets an action.
+
+The client adds `user-agent` to every request and `content-type: application/json` to every request
+with a JSON body, even when an optional reference for that header is unset. Header names are merged
+case-sensitively: a configured all-lowercase `user-agent` or `content-type` is replaced by the
+client's value, while a configured name with any uppercase letter, such as `User-Agent` or
+`Content-Type`, keeps both values in one header, the configured value first, then `, `, then the
+client's value. A request with no body keeps the configured `Content-Type`.
 
 ## Limits of the compiled program
 

@@ -22,10 +22,22 @@ built with `@hono/zod-openapi`.
    - `"type": "module"`
    - `"scripts": { "typecheck": "tsc --noEmit", "test": "bun test" }`
 
-2. Add the package path to the root `package.json`, then update the lockfile:
+2. Add the package path to the root `package.json` and to the workspace assertion, then update the
+   lockfile:
 
    ```json
    "workspaces": ["packages/action-network-client-generator", "packages/my-package"]
+   ```
+
+   The repository-layout test in
+   `packages/action-network-client-generator/test/config-security.test.ts` asserts that `workspaces`
+   contains only the generator. Add the new package path to that expectation in the same commit:
+
+   ```ts
+   expect(rootPkg.workspaces).toEqual([
+     "packages/action-network-client-generator",
+     "packages/my-package",
+   ]);
    ```
 
    ```sh
@@ -72,10 +84,6 @@ built with `@hono/zod-openapi`.
    suite compiles Bun programs and starts loopback tRPC and OpenAPI services. It checks generated
    Lua with `luac` and runs actions through `rex`, so install Lua 5.1 (`luac`) and Rex locally to
    run the full suite.
-
-   One repository test pins the current workspace list:
-   `packages/action-network-client-generator/test/config-security.test.ts` asserts that `workspaces`
-   contains only the generator. Add the new package path to that expectation in the same commit.
 
 6. Commit the package, its tests, `bun.lock` and the root `package.json` change together. Do not
    commit credentials, generated binaries or anything under `.kb-run-sprint/`.

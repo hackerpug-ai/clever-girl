@@ -87,8 +87,12 @@ module fails the build with `contract_read_failed`; it is not a configuration re
 | `{ ref: "NAME", optional: true }` | Header values only. Send nothing when `NAME` is unset or empty. |
 
 A reference name matches `[A-Za-z_][A-Za-z0-9_]{0,127}`. A source with both `value` and `ref` is
-refused with `ambiguous_value_or_ref`. Any key other than `value`, `ref` and the header-only
+refused with `ambiguous_value_or_ref`. Any key other than `value`, `ref` and the header-reference
 `optional` is refused with `unknown_field`.
+
+`optional` is a boolean that is allowed only on a header `ref`, and its default is `false`. A literal
+header `value` with an `optional` key is refused with `unknown_field`, whatever the key's value. On a
+header `ref`, a non-boolean `optional`, such as a string or `null`, is refused with `invalid_boolean`.
 
 The client reads references from the environment at call time, not at build time. An unset or empty
 variable refuses the call with `missing_env_var`, except for a header reference marked `optional`,
