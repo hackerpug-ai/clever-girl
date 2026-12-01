@@ -4,8 +4,20 @@ import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { buildClient, DEFAULT_USER_AGENT, validateConfig } from "../src/index.ts";
-import { inspectOpenApiApp, inspectOpenApiDocument } from "../src/openapi.ts";
+import { z } from "zod";
+import {
+  buildClient,
+  callServiceOperation,
+  createClientRegistry,
+  DEFAULT_USER_AGENT,
+  type NormalizedServiceContract,
+  validateConfig,
+} from "../src/index.ts";
+import {
+  inspectOpenApiApp,
+  inspectOpenApiDocument,
+  type OpenApiDocumentLike,
+} from "../src/openapi.ts";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const LUAC_BIN = Bun.which("luac5.1") ?? Bun.which("luac");
@@ -517,4 +529,609 @@ describe("AC-2 (OpenAPI alternative): single-endpoint GET @hono/zod-openapi fixt
       });
     }
   }, 180_000);
+});
+
+type RecordedHeaderFixtureRequest = {
+  readonly method: string;
+  readonly pathname: string;
+  readonly authorization: string | null;
+  readonly xTenant: string | null;
+};
+
+type HeaderFixtureRoute = {
+  readonly route: number;
+  readonly spelling: string;
+  readonly required: boolean;
+};
+
+const HEADER_FIXTURE_ROUTES: readonly HeaderFixtureRoute[] = [
+  { route: 1, spelling: "Authorization", required: false },
+  { route: 2, spelling: "Authorization", required: true },
+  { route: 3, spelling: "authorization", required: false },
+  { route: 4, spelling: "authorization", required: true },
+  { route: 5, spelling: "AUTHORIZATION", required: false },
+  { route: 6, spelling: "AUTHORIZATION", required: true },
+];
+
+async function writeOpenApiHeaderFixtureModule(dir: string, filename: string): Promise<string> {
+  const modulePath = path.join(dir, filename);
+  const honoOpenApiImport = path.resolve(PACKAGE_ROOT, "node_modules", "@hono/zod-openapi");
+  const source = [
+    `import { createRoute, OpenAPIHono, z } from ${JSON.stringify(honoOpenApiImport)};`,
+    "",
+    "export const app = new OpenAPIHono();",
+    `const routes = ${JSON.stringify(HEADER_FIXTURE_ROUTES)};`,
+    "for (const entry of routes) {",
+    "  const route = createRoute({",
+    '    method: "get",',
+    `    path: \`/echo/\${entry.route}\`,`,
+    `    operationId: \`echo\${entry.route}\`,`,
+    `    summary: \`Echo route \${entry.route}\`,`,
+    "    request: {",
+    "      headers: z.object({",
+    "        [entry.spelling]: entry.required ? z.string() : z.string().optional(),",
+    '        "x-tenant": z.string().optional(),',
+    "      }),",
+    "    },",
+    "    responses: {",
+    "      200: {",
+    '        description: "Echo reply",',
+    "        content: {",
+    '          "application/json": {',
+    "            schema: z.object({ ok: z.literal(true), route: z.number() }),",
+    "          },",
+    "        },",
+    "      },",
+    "    },",
+    "  });",
+    "  app.openapi(route, (c) => c.json({ ok: true, route: entry.route }, 200));",
+    "}",
+    "",
+  ].join("\n");
+  await Bun.write(modulePath, source);
+  return modulePath;
+}
+
+async function startHeaderFixtureServer(modulePath: string): Promise<{
+  readonly server: Bun.Server<undefined>;
+  readonly port: number;
+  readonly requests: RecordedHeaderFixtureRequest[];
+  readonly app: Parameters<typeof inspectOpenApiApp>[0];
+}> {
+  const moduleRecord = (await import(pathToFileURL(modulePath).href)) as {
+    app: Parameters<typeof inspectOpenApiApp>[0] & {
+      fetch: (request: Request) => Response | Promise<Response>;
+    };
+  };
+  const requests: RecordedHeaderFixtureRequest[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      requests.push({
+        method: req.method,
+        pathname: new URL(req.url).pathname,
+        authorization: req.headers.get("authorization"),
+        xTenant: req.headers.get("x-tenant"),
+      });
+      return moduleRecord.app.fetch(req);
+    },
+  });
+  const port = server.port;
+  if (port === undefined) {
+    server.stop(true);
+    throw new Error("Bun.serve did not bind a loopback port for the header fixture");
+  }
+  activeServers.push(server);
+  return { server, port, requests, app: moduleRecord.app };
+}
+
+/** The fixture's environment: process env plus the service token, never SVC_TENANT. */
+function headerFixtureEnv(overrides: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) env[key] = value;
+  }
+  delete env.SVC_TENANT;
+  delete env.NODE_TLS_REJECT_UNAUTHORIZED;
+  return { ...env, ...overrides };
+}
+
+function sliceLuaTable(text: string, openIndex: number): string {
+  if (text[openIndex] !== "{") {
+    throw new Error(`expected a Lua table at index ${openIndex}`);
+  }
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '"') {
+      i += 1;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") i += 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(openIndex, i + 1);
+    }
+  }
+  throw new Error("unterminated Lua table");
+}
+
+function luaTableTopLevelKeys(table: string): string[] {
+  const keys: string[] = [];
+  let depth = 0;
+  for (let i = 0; i < table.length; i += 1) {
+    const char = table[i];
+    if (char === '"') {
+      i += 1;
+      while (i < table.length && table[i] !== '"') {
+        if (table[i] === "\\") i += 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+    } else if (char === "[" && depth === 1) {
+      const match = /^\["((?:[^"\\]|\\.)*)"\]\s*=/.exec(table.slice(i));
+      if (match !== null) keys.push(JSON.parse(`"${match[1]}"`) as string);
+    }
+  }
+  return keys;
+}
+
+/** Reads each generated action's argument names from its Rex `args` JSON Schema table. */
+function readLuaActionArguments(content: string): Map<string, readonly string[]> {
+  const actions = new Map<string, readonly string[]>();
+  for (const block of content.split("rex.action({").slice(1)) {
+    const nameMatch = /^\n {2}name = "((?:[^"\\]|\\.)*)",/.exec(block);
+    if (nameMatch === null) {
+      throw new Error(`Lua action block has no name: ${block.slice(0, 120)}`);
+    }
+    const name = JSON.parse(`"${nameMatch[1]}"`) as string;
+    const argsMatch = /\n {2}args = (\{)/.exec(block);
+    if (argsMatch === null) {
+      throw new Error(`Lua action ${name} has no args table`);
+    }
+    const argsTable = sliceLuaTable(block, argsMatch.index + argsMatch[0].length - 1);
+    const propertiesMatch = /\["properties"\] = (\{)/.exec(argsTable);
+    const properties =
+      propertiesMatch === null
+        ? []
+        : luaTableTopLevelKeys(
+            sliceLuaTable(argsTable, propertiesMatch.index + propertiesMatch[0].length - 1),
+          );
+    actions.set(name, properties);
+  }
+  return actions;
+}
+
+/**
+ * Puts each route's `Authorization` header parameter back into a contract the fixed
+ * reader produced, in the route's own spelling and required flag, taken from the app's
+ * own OpenAPI document. That is the list of header parameters `21c96d7`'s reader returned.
+ */
+function restoreAuthorizationParameters(
+  contract: NormalizedServiceContract,
+  document: OpenApiDocumentLike,
+): NormalizedServiceContract {
+  const operations = contract.operations.map((operation) => {
+    const transport = operation.transport;
+    if (transport.interface !== "openapi") return operation;
+    const rawRoute = document.paths?.[transport.path]?.[transport.method.toLowerCase()];
+    if (typeof rawRoute !== "object" || rawRoute === null) return operation;
+    const parameters = (rawRoute as { parameters?: unknown }).parameters;
+    if (!Array.isArray(parameters)) return operation;
+    const headerNames = [...(transport.parameterLocations?.header ?? [])];
+    let inputSchema = operation.inputSchema;
+    let restored = false;
+    for (const rawParameter of parameters) {
+      if (typeof rawParameter !== "object" || rawParameter === null) continue;
+      const parameter = rawParameter as { name?: unknown; in?: unknown; required?: unknown };
+      if (typeof parameter.name !== "string" || parameter.in !== "header") continue;
+      const name = parameter.name;
+      if (name.toLowerCase() !== "authorization") continue;
+      if (headerNames.some((existing) => existing.toLowerCase() === name.toLowerCase())) continue;
+      headerNames.push(name);
+      const schema = parameter.required === true ? z.string() : z.string().optional();
+      const extendable = inputSchema as unknown as {
+        extend(shape: Record<string, z.ZodType>): z.ZodType;
+      };
+      inputSchema = extendable.extend({ [name]: schema });
+      restored = true;
+    }
+    if (!restored) return operation;
+    return {
+      ...operation,
+      inputSchema,
+      transport: {
+        ...transport,
+        parameterLocations: { ...transport.parameterLocations, header: headerNames },
+      },
+    };
+  });
+  return { ...contract, operations };
+}
+
+type HeaderFixtureCall = {
+  readonly route: HeaderFixtureRoute;
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly authorization: string | null;
+  readonly xTenant: string | null;
+};
+
+describe("AC-11 (OpenAPI header parameters): action input never supplies or overrides a reserved header", () => {
+  test("bundled program: Authorization is reserved on every route and each service's own header names are reserved for it", async () => {
+    const tmp = await makeTempDir("cg-openapi-headers-");
+    const modulePath = await writeOpenApiHeaderFixtureModule(tmp, "openapi-header-app.ts");
+    const fixture = await startHeaderFixtureServer(modulePath);
+    const baseUrl = `http://127.0.0.1:${fixture.port}`;
+
+    const uuidA = makeUuidV4();
+    const uuidB = makeUuidV4();
+    const uuidC = makeUuidV4();
+    const uuidD = makeUuidV4();
+    const serviceToken = `svc-${crypto.randomBytes(18).toString("base64url")}`;
+    const inputToken = `input-${crypto.randomBytes(18).toString("base64url")}`;
+    const env = headerFixtureEnv({ SVC_TOKEN: serviceToken });
+
+    const config = {
+      mode: "bundled" as const,
+      interface: "openapi" as const,
+      allowLoopbackHttp: true,
+      binaryName: "openapi-header-client",
+      services: [
+        {
+          uuid: uuidA,
+          name: "hdr-alpha",
+          actionPrefix: "hdr_alpha",
+          url: baseUrl,
+          module: modulePath,
+          exportName: "app",
+        },
+        {
+          uuid: uuidB,
+          name: "hdr-beta",
+          actionPrefix: "hdr_beta",
+          url: baseUrl,
+          module: modulePath,
+          exportName: "app",
+          auth: { ref: "SVC_TOKEN" },
+        },
+        {
+          uuid: uuidC,
+          name: "hdr-gamma",
+          actionPrefix: "hdr_gamma",
+          url: baseUrl,
+          module: modulePath,
+          exportName: "app",
+          headers: { "X-Tenant": { value: "acme" } },
+        },
+        {
+          uuid: uuidD,
+          name: "hdr-delta",
+          actionPrefix: "hdr_delta",
+          url: baseUrl,
+          module: modulePath,
+          exportName: "app",
+          headers: { "X-Tenant": { ref: "SVC_TENANT", optional: true } },
+        },
+      ],
+    };
+
+    const outDir = path.join(tmp, "bundled");
+    const built = await buildClient({ config, outDir });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.binaries).toHaveLength(1);
+    const program = built.binaries[0]?.path;
+    const luaFile = built.luaFiles[0];
+    expect(program).toBeDefined();
+    expect(luaFile).toBeDefined();
+    if (program === undefined || luaFile === undefined) return;
+
+    // The generated Lua: 24 actions, no Authorization argument in any case, and an
+    // x-tenant argument only where the service's own headers do not reserve it.
+    const luaActions = readLuaActionArguments(luaFile.content);
+    expect(luaActions.size).toBe(24);
+    const authorizationArguments = [...luaActions]
+      .filter(([, args]) => args.some((arg) => arg.toLowerCase() === "authorization"))
+      .map(([name]) => name)
+      .sort();
+    expect(authorizationArguments).toEqual([]);
+    const tenantArgumentNames = [...luaActions]
+      .filter(([, args]) => args.some((arg) => arg.toLowerCase() === "x-tenant"))
+      .map(([name]) => name)
+      .sort();
+    const expectedTenantArgumentNames = [
+      ...HEADER_FIXTURE_ROUTES.map((route) => `hdr_alpha_echo${route.route}`),
+      ...HEADER_FIXTURE_ROUTES.map((route) => `hdr_beta_echo${route.route}`),
+    ].sort();
+    expect(tenantArgumentNames).toEqual(expectedTenantArgumentNames);
+
+    const callRoute = async (
+      uuid: string,
+      route: HeaderFixtureRoute,
+      input: unknown,
+    ): Promise<HeaderFixtureCall> => {
+      const before = fixture.requests.length;
+      const result = await runCmd([program, "call", uuid, `echo${route.route}`], {
+        stdinText: JSON.stringify(input),
+        env,
+      });
+      expect(fixture.requests.length).toBe(before + 1);
+      const recorded = fixture.requests[before];
+      if (recorded === undefined) {
+        throw new Error("the counting server recorded no request for the call");
+      }
+      return {
+        route,
+        exitCode: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        authorization: recorded.authorization,
+        xTenant: recorded.xTenant,
+      };
+    };
+
+    const callsA: HeaderFixtureCall[] = [];
+    for (const route of HEADER_FIXTURE_ROUTES) {
+      callsA.push(
+        await callRoute(uuidA, route, {
+          [route.spelling]: `Bearer ${inputToken}`,
+          "x-tenant": "other",
+        }),
+      );
+    }
+    expect(callsA.map((call) => call.authorization)).toEqual([null, null, null, null, null, null]);
+    expect(callsA.map((call) => call.xTenant)).toEqual([
+      "other",
+      "other",
+      "other",
+      "other",
+      "other",
+      "other",
+    ]);
+    expect(callsA.map((call) => call.exitCode)).toEqual([0, 1, 0, 1, 0, 1]);
+    expect(
+      callsA.filter((call) => !call.route.required).map((call) => JSON.parse(call.stdout)),
+    ).toEqual([
+      { ok: true, route: 1 },
+      { ok: true, route: 3 },
+      { ok: true, route: 5 },
+    ]);
+    expect(
+      callsA
+        .filter((call) => call.route.required)
+        .map((call) => {
+          const error = JSON.parse(call.stderr) as { ok?: unknown; status?: unknown };
+          return { ok: error.ok, status: error.status };
+        }),
+    ).toEqual([
+      { ok: false, status: 400 },
+      { ok: false, status: 400 },
+      { ok: false, status: 400 },
+    ]);
+
+    const callsB: HeaderFixtureCall[] = [];
+    for (const route of HEADER_FIXTURE_ROUTES) {
+      callsB.push(
+        await callRoute(uuidB, route, {
+          [route.spelling]: `Bearer ${inputToken}`,
+          "x-tenant": "other",
+        }),
+      );
+    }
+    expect(callsB.map((call) => call.authorization)).toEqual(
+      HEADER_FIXTURE_ROUTES.map(() => `Bearer ${serviceToken}`),
+    );
+    expect(callsB.map((call) => call.xTenant)).toEqual(HEADER_FIXTURE_ROUTES.map(() => "other"));
+    expect(callsB.map((call) => call.exitCode)).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(callsB.map((call) => JSON.parse(call.stdout))).toEqual(
+      HEADER_FIXTURE_ROUTES.map((route) => ({ ok: true, route: route.route })),
+    );
+
+    const recordC = await callRoute(uuidC, HEADER_FIXTURE_ROUTES[0] as HeaderFixtureRoute, {
+      "x-tenant": "other",
+    });
+    const recordD = await callRoute(uuidD, HEADER_FIXTURE_ROUTES[0] as HeaderFixtureRoute, {
+      "x-tenant": "other",
+    });
+    expect(recordC.xTenant).toBe("acme");
+    expect(recordD.xTenant).toBeNull();
+    expect(recordC.authorization).toBeNull();
+    expect(recordD.authorization).toBeNull();
+    expect(recordC.exitCode).toBe(0);
+    expect(recordD.exitCode).toBe(0);
+    expect(JSON.parse(recordC.stdout)).toEqual({ ok: true, route: 1 });
+    expect(JSON.parse(recordD.stdout)).toEqual({ ok: true, route: 1 });
+
+    expect(fixture.requests).toHaveLength(14);
+    expect(
+      fixture.requests.filter((record) => record.authorization?.includes(inputToken) === true),
+    ).toEqual([]);
+
+    console.log(
+      `AC-11 observation: OpenAPI header fixture on port ${fixture.port} recorded ${fixture.requests.length} request(s) from the compiled program; A authorization=${JSON.stringify(callsA.map((call) => call.authorization))} exits=${JSON.stringify(callsA.map((call) => call.exitCode))}; B authorization=${JSON.stringify(callsB.map((call) => (call.authorization === `Bearer ${serviceToken}` ? "Bearer <service token>" : call.authorization)))} exits=${JSON.stringify(callsB.map((call) => call.exitCode))}; C x-tenant=${JSON.stringify(recordC.xTenant)}; D x-tenant=${JSON.stringify(recordD.xTenant)}; Lua actions=${luaActions.size} authorization-arg=${JSON.stringify(authorizationArguments)} x-tenant-arg=${tenantArgumentNames.length}`,
+    );
+  }, 180_000);
+
+  test("client alone: a contract that still lists Authorization header parameters cannot supply or override the resolver's headers", async () => {
+    const tmp = await makeTempDir("cg-openapi-headers-client-");
+    const modulePath = await writeOpenApiHeaderFixtureModule(tmp, "openapi-header-app.ts");
+    const fixture = await startHeaderFixtureServer(modulePath);
+    const baseUrl = `http://127.0.0.1:${fixture.port}`;
+
+    const uuidA = makeUuidV4();
+    const uuidB = makeUuidV4();
+    const uuidC = makeUuidV4();
+    const uuidD = makeUuidV4();
+    const serviceToken = `svc-${crypto.randomBytes(18).toString("base64url")}`;
+    const inputToken = `input-${crypto.randomBytes(18).toString("base64url")}`;
+    const env = headerFixtureEnv({ SVC_TOKEN: serviceToken });
+
+    const config = {
+      mode: "bundled" as const,
+      interface: "openapi" as const,
+      allowLoopbackHttp: true,
+      binaryName: "openapi-header-client",
+      services: [
+        {
+          uuid: uuidA,
+          name: "hdr-alpha",
+          actionPrefix: "hdr_alpha",
+          url: baseUrl,
+          module: modulePath,
+          exportName: "app",
+        },
+        {
+          uuid: uuidB,
+          name: "hdr-beta",
+          actionPrefix: "hdr_beta",
+          url: baseUrl,
+          module: modulePath,
+          exportName: "app",
+          auth: { ref: "SVC_TOKEN" },
+        },
+        {
+          uuid: uuidC,
+          name: "hdr-gamma",
+          actionPrefix: "hdr_gamma",
+          url: baseUrl,
+          module: modulePath,
+          exportName: "app",
+          headers: { "X-Tenant": { value: "acme" } },
+        },
+        {
+          uuid: uuidD,
+          name: "hdr-delta",
+          actionPrefix: "hdr_delta",
+          url: baseUrl,
+          module: modulePath,
+          exportName: "app",
+          headers: { "X-Tenant": { ref: "SVC_TENANT", optional: true } },
+        },
+      ],
+    };
+
+    const validated = validateConfig(config);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const document = fixture.app.getOpenAPIDocument?.({
+      openapi: "3.1.0",
+      info: { title: "OpenAPI Header Fixture", version: "1.0.0" },
+    });
+    expect(document).toBeDefined();
+    if (document === undefined) return;
+
+    const readerContract = inspectOpenApiApp(fixture.app);
+    expect(readerContract.operations).toHaveLength(6);
+    for (const operation of readerContract.operations) {
+      if (operation.transport.interface !== "openapi") continue;
+      const headerNames = operation.transport.parameterLocations?.header ?? [];
+      expect(headerNames.some((name) => name.toLowerCase() === "authorization")).toBe(false);
+    }
+
+    // The client is given exactly the header parameters `21c96d7`'s reader returned.
+    const contract = restoreAuthorizationParameters(readerContract, document);
+    for (const route of HEADER_FIXTURE_ROUTES) {
+      const operation = contract.operations.find((entry) => entry.name === `echo${route.route}`);
+      expect(operation).toBeDefined();
+      if (operation === undefined || operation.transport.interface !== "openapi") continue;
+      expect(operation.transport.parameterLocations?.header ?? []).toContain(route.spelling);
+    }
+
+    const registry = createClientRegistry({
+      services: validated.config.services.map((service) => ({ config: service, contract })),
+    });
+
+    const callRoute = async (
+      uuid: string,
+      route: HeaderFixtureRoute,
+      input: unknown,
+    ): Promise<{ readonly authorization: string | null; readonly xTenant: string | null }> => {
+      const before = fixture.requests.length;
+      await callServiceOperation(registry, uuid, `echo${route.route}`, input, { env });
+      expect(fixture.requests.length).toBe(before + 1);
+      const recorded = fixture.requests[before];
+      if (recorded === undefined) {
+        throw new Error("the counting server recorded no request for the call");
+      }
+      return { authorization: recorded.authorization, xTenant: recorded.xTenant };
+    };
+
+    const recordsA: Array<{ authorization: string | null; xTenant: string | null }> = [];
+    for (const route of HEADER_FIXTURE_ROUTES) {
+      recordsA.push(
+        await callRoute(uuidA, route, {
+          [route.spelling]: `Bearer ${inputToken}`,
+          "x-tenant": "other",
+        }),
+      );
+    }
+    expect(recordsA.map((record) => record.authorization)).toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect(recordsA.map((record) => record.xTenant)).toEqual([
+      "other",
+      "other",
+      "other",
+      "other",
+      "other",
+      "other",
+    ]);
+
+    const recordsB: Array<{ authorization: string | null; xTenant: string | null }> = [];
+    for (const route of HEADER_FIXTURE_ROUTES) {
+      recordsB.push(
+        await callRoute(uuidB, route, {
+          [route.spelling]: `Bearer ${inputToken}`,
+          "x-tenant": "other",
+        }),
+      );
+    }
+    expect(recordsB.map((record) => record.authorization)).toEqual(
+      HEADER_FIXTURE_ROUTES.map(() => `Bearer ${serviceToken}`),
+    );
+    expect(recordsB.map((record) => record.xTenant)).toEqual(
+      HEADER_FIXTURE_ROUTES.map(() => "other"),
+    );
+
+    const recordC = await callRoute(uuidC, HEADER_FIXTURE_ROUTES[0] as HeaderFixtureRoute, {
+      "x-tenant": "other",
+    });
+    const recordD = await callRoute(uuidD, HEADER_FIXTURE_ROUTES[0] as HeaderFixtureRoute, {
+      "x-tenant": "other",
+    });
+    expect(recordC.xTenant).toBe("acme");
+    expect(recordD.xTenant).toBeNull();
+    expect(recordC.authorization).toBeNull();
+
+    expect(fixture.requests).toHaveLength(14);
+    expect(
+      fixture.requests.filter((record) => record.authorization?.includes(inputToken) === true),
+    ).toEqual([]);
+    expect(
+      fixture.requests.filter((record) => record.xTenant?.includes("other") === true).length,
+    ).toBe(12);
+
+    console.log(
+      `AC-11 observation: OpenAPI header fixture on port ${fixture.port} recorded ${fixture.requests.length} request(s) through callServiceOperation; A authorization=${JSON.stringify(recordsA.map((record) => record.authorization))}; B authorization=${JSON.stringify(recordsB.map((record) => (record.authorization === `Bearer ${serviceToken}` ? "Bearer <service token>" : record.authorization)))}; C x-tenant=${JSON.stringify(recordC.xTenant)}; D x-tenant=${JSON.stringify(recordD.xTenant)}`,
+    );
+  }, 120_000);
 });

@@ -223,6 +223,7 @@ function buildOpenApiRequest(
   resolvedUrl: string,
   operation: NormalizedOperation,
   input: unknown,
+  reservedHeaderNames: ReadonlySet<string>,
 ): PreparedRequest {
   const transport = operation.transport;
   if (transport.interface !== "openapi") {
@@ -244,6 +245,10 @@ function buildOpenApiRequest(
     search.set(name, encodeSearchValue(value));
   }
   for (const name of locations?.header ?? []) {
+    // A name the resolver manages never comes from action input, however the given
+    // contract lists it: the service receives exactly the resolver's value, or no
+    // such header when the resolver returned none.
+    if (reservedHeaderNames.has(name.toLowerCase())) continue;
     const value = values[name];
     if (value === undefined || value === null) continue;
     extraHeaders[name] = encodeSearchValue(value);
@@ -410,6 +415,19 @@ function findOperation(
 }
 
 /**
+ * Header names the service's runtime resolver manages: `Authorization` always, even
+ * with `auth` omitted, and every own name in the service's validated `headers`, even
+ * when the resolver returns no value for it because an optional variable is unset.
+ */
+function reservedRequestHeaderNames(service: ResolvedServiceConfig): ReadonlySet<string> {
+  const reserved = new Set<string>(["authorization"]);
+  for (const name of Object.getOwnPropertyNames(service.headers)) {
+    reserved.add(name.toLowerCase());
+  }
+  return reserved;
+}
+
+/**
  * Calls one operation of one registered service.
  *
  * The destination and headers come from `resolveServiceRequestConfig` immediately
@@ -454,7 +472,12 @@ export async function callServiceOperation(
   const prepared =
     operation.transport.interface === "trpc"
       ? buildTrpcRequest(resolved.url, operation, input.data)
-      : buildOpenApiRequest(resolved.url, operation, input.data);
+      : buildOpenApiRequest(
+          resolved.url,
+          operation,
+          input.data,
+          reservedRequestHeaderNames(entry.config),
+        );
 
   const response = await executeRequest(
     prepared,

@@ -49,10 +49,25 @@ export type OpenApiAppLike = {
 export type InspectOpenApiOptions = {
   /** Prefix for generated Rex action names, e.g. `kanban` -> `kanban_project_get`. */
   readonly actionPrefix?: string;
+  /**
+   * Header names the client's runtime resolver manages, so a route's own header
+   * parameter can neither become an action argument nor an operation header.
+   * `Authorization` is always reserved, whether or not it is listed here.
+   */
+  readonly reservedHeaderNames?: readonly string[];
 };
 
 const OPENAPI_METHODS: readonly OpenApiHttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 const COMPONENT_REF_PREFIX = "#/components/schemas/";
+const ALWAYS_RESERVED_HEADER_NAMES: readonly string[] = ["authorization"];
+
+function reservedHeaderNameSet(options: InspectOpenApiOptions): ReadonlySet<string> {
+  const reserved = new Set<string>(ALWAYS_RESERVED_HEADER_NAMES);
+  for (const name of options.reservedHeaderNames ?? []) {
+    reserved.add(name.toLowerCase());
+  }
+  return reserved;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -172,6 +187,7 @@ function operationNameFor(
 function buildInputSchema(
   document: OpenApiDocumentLike,
   route: OpenApiRouteLike,
+  reservedHeaderNames: ReadonlySet<string>,
 ): { readonly schema: z.ZodType; readonly locations: OpenApiParameterLocations } {
   const shape: Record<string, z.ZodType> = {};
   const pathParams: string[] = [];
@@ -185,6 +201,10 @@ function buildInputSchema(
     const name = readText(parameter.name);
     const location = readText(parameter.in);
     if (name === undefined || location === undefined) continue;
+    // A header parameter the resolver manages is ignored before its schema is read:
+    // it becomes neither an action argument nor an operation header, and the route
+    // still gets its action. Query and path parameters with the same name stay.
+    if (location === "header" && reservedHeaderNames.has(name.toLowerCase())) continue;
     const schema = prepareSchema(parameter.schema, document, true);
     if (schema === undefined) continue;
     const required = parameter.required === true;
@@ -220,6 +240,7 @@ function describeRoute(
   path: string,
   rawRoute: unknown,
   actionPrefix: string | undefined,
+  reservedHeaderNames: ReadonlySet<string>,
 ): NormalizedOperation {
   if (!isPlainObject(rawRoute)) {
     throw new Error(`OpenAPI route ${method} ${path} is not an object`);
@@ -234,7 +255,7 @@ function describeRoute(
   const title = readText(route.summary) ?? name;
   const description = readText(route.description) ?? title;
   const keywords = readText(route.operationId) ?? name;
-  const { schema: inputSchema, locations } = buildInputSchema(document, route);
+  const { schema: inputSchema, locations } = buildInputSchema(document, route, reservedHeaderNames);
   const outputSchema = prepareSchema(firstSuccessResponseSchema(route), document, false);
   const transport: OpenApiOperationTransport = {
     interface: "openapi",
@@ -268,6 +289,7 @@ export function inspectOpenApiDocument(
   if (!isPlainObject(paths)) {
     throw new Error("OpenAPI document has no paths");
   }
+  const reservedHeaderNames = reservedHeaderNameSet(options);
   const operations: NormalizedOperation[] = [];
   for (const path of Object.keys(paths)) {
     const pathItem = paths[path];
@@ -276,7 +298,14 @@ export function inspectOpenApiDocument(
       const method = rawMethod.toUpperCase() as OpenApiHttpMethod;
       if (!OPENAPI_METHODS.includes(method)) continue;
       operations.push(
-        describeRoute(document, method, path, pathItem[rawMethod], options.actionPrefix),
+        describeRoute(
+          document,
+          method,
+          path,
+          pathItem[rawMethod],
+          options.actionPrefix,
+          reservedHeaderNames,
+        ),
       );
     }
   }

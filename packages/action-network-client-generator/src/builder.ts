@@ -113,7 +113,11 @@ async function readContractForService(
   const exported = await loadServiceExport(service, baseDir);
   if (service.interface === "openapi") {
     const { inspectOpenApiApp } = await import("./openapi.ts");
-    return inspectOpenApiApp(exported as never);
+    // The service's own header names are reserved for it alone: a route's header
+    // parameter with one of those names is never an action argument.
+    return inspectOpenApiApp(exported as never, {
+      reservedHeaderNames: Object.getOwnPropertyNames(service.headers),
+    });
   }
   return inspectTrpcRouter(exported as never);
 }
