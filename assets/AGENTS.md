@@ -21,9 +21,9 @@ symbols like globes, clouds or antennas.
 
 | Status | What it covers |
 | --- | --- |
-| **Owner decisions.** Ask the owner before you change one. | Rex's playful color scheme. A bionic enhancement that shows these are add-ons for Rex. A mark with no words. The look of `mark.svg`, which follows art the owner approved on 2026-12-01. |
+| **Owner decisions.** Ask the owner before you change one. | Rex's playful color scheme. A bionic enhancement that shows these are add-ons for Rex. A mark with no words. The look of `mark.svg`, which follows art the owner approved on 2026-12-01. The minimal README header and the social preview, both approved on 2026-12-01. |
 | **Working defaults.** Change one when you have a good reason, and update this file. | The one-color versions, size limits, background advice and export sizes. |
-| **Not decided.** Do not invent one as if it were official. Propose it to the owner. | Wordmark, typeface, name lockup, favicon, icons for single packages, social preview image, interface colors. |
+| **Not decided.** Do not invent one as if it were official. Propose it to the owner. | Wordmark, typeface, name lockup, favicon, icons for single packages, interface colors. |
 
 ## Personality
 
@@ -129,6 +129,8 @@ The SVGs are the source. The PNGs are exports, so never edit a PNG.
 | `mark-white.svg` | One-color use on a dark background |
 | `png/mark-<size>.png` | Color exports at 16, 32, 64, 128, 256, 512 and 1024 px |
 | `png/mark-black-512.png`, `png/mark-white-512.png` | One-color exports at 512 px |
+| `social-preview.svg` | The source for the image that people see when they share a link to the repository |
+| `png/social-preview.png` | The 1280 × 640 export to upload to GitHub |
 
 ### Using the mark
 
@@ -144,6 +146,19 @@ The SVGs are the source. The PNGs are exports, so never edit a PNG.
 - Load the files with `<img>`. If you paste more than one SVG into the same HTML page, rename the
   IDs in each one first. The files share IDs such as `title`, `cut` and `ports`, and a repeated ID
   can make a shape use the wrong mask.
+
+### On GitHub
+
+- **README:** The root README shows `mark.svg` at 128 px, centered above the name. One file works in
+  both GitHub themes. Keep the rest of the header to plain text, with no badges or banner. Do not add
+  the mark to package READMEs, because it stands for the whole collection.
+- **Social preview:** This is the mark, with no words, centered on solid `#10120F`.
+  `social-preview.svg` loads `mark.svg`, so do not paste a copy of the mark into it. It is a layout
+  for the exporter. Do not use it on a web page, because an `<img>` does not load the linked file.
+- **Uploading it:** GitHub does not read the social preview from the repository. After you change
+  the PNG, upload it under **Settings > General > Social preview**. It must be smaller than 1 MB.
+- **Avatar:** GitHub has no icon setting for a single repository. Do not use the mark as the
+  `hackerpug-ai` avatar, because the organization has other projects.
 
 ## Changing the mark
 
@@ -174,6 +189,7 @@ No script generates the SVGs. Edit them directly.
    for color in black white; do
      bunx @resvg/resvg-js-cli@2.6.2-beta.1 --fit-width 512 "mark-$color.svg" "png/mark-$color-512.png"
    done
+   bunx @resvg/resvg-js-cli@2.6.2-beta.1 --fit-width 1280 social-preview.svg png/social-preview.png
    ```
 
    If no SVG changed, `git status --short png` prints nothing afterward.
@@ -182,7 +198,9 @@ No script generates the SVGs. Edit them directly.
      mark on light and the white mark on dark.
    - Zoom in on the housing, seam, ring and mouth.
    - Look at the 32 px PNG at its real size.
-   - Check that the corners are transparent and nothing shows outside the outline.
+   - Check that the corners of each mark are transparent and nothing shows outside the outline.
+   - Check that `png/social-preview.png` shows the mark on a solid background. If the exporter cannot
+     find `mark.svg`, the image may come out blank.
 5. **Update this file** if a color, part, file or rule changed. Commit the SVGs, PNGs and this file
    together.
 
