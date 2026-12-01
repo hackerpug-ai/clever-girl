@@ -186,7 +186,8 @@ function validateOutput(
   // result, so changes Zod would make, such as removing keys, are not applied.
   // Extra keys survive only when there is no output schema or the schema allows them.
   // The compiled program embeds a tRPC `z.object` output with
-  // `additionalProperties: false`, so it refuses a reply that has an extra key.
+  // `additionalProperties: false`, so it refuses a reply that has an extra key with
+  // `invalid_response` and the reason `output_validation`.
   // Number formatting on the wire is not preserved: the reply was parsed from JSON, and
   // the compiled program prints it as JSON again, so `1.0` becomes `1`.
   return { ok: true, data };
@@ -220,7 +221,7 @@ function buildTrpcRequest(
   return {
     url: `${resolvedUrl}${path}`,
     method: "POST",
-    extraHeaders: { "content-type": "application/json" },
+    extraHeaders: {},
     body: JSON.stringify(input ?? {}),
   };
 }
@@ -263,7 +264,6 @@ function buildOpenApiRequest(
   let body: string | undefined;
   if (locations?.body === true) {
     body = JSON.stringify(values.body ?? {});
-    extraHeaders["content-type"] = "application/json";
   }
 
   const query = search.size > 0 ? `?${search.toString()}` : "";
@@ -308,6 +308,47 @@ function classifyFetchError(operation: NormalizedOperation, error: unknown): Cli
   };
 }
 
+/**
+ * The headers to send. The client's own User-Agent, and its Content-Type for a JSON
+ * body, replace every other value however its name is spelled. A replaced value is
+ * dropped before `fetch` checks it, so it cannot stop the request. `fetch` merges all
+ * other headers as usual.
+ */
+function requestHeaders(
+  request: PreparedRequest,
+  resolvedHeaders: Readonly<Record<string, string>>,
+  userAgent: string,
+): Record<string, string> {
+  const own: Record<string, string> = {
+    "user-agent": userAgent,
+    ...(request.body !== undefined ? { "content-type": "application/json" } : {}),
+  };
+  const others = Object.entries({ ...resolvedHeaders, ...request.extraHeaders }).filter(
+    ([name]) => !Object.hasOwn(own, name.toLowerCase()),
+  );
+  return { ...Object.fromEntries(others), ...own };
+}
+
+const REPLY_ENCODINGS: ReadonlyMap<string, Bun.CompressionFormat> = new Map([
+  ["gzip", "gzip"],
+  ["deflate", "deflate"],
+  ["br", "brotli"],
+  ["zstd", "zstd"],
+]);
+
+/**
+ * The reply's body, decoded if the service compressed it. Bun's own decoder prints to
+ * stderr when it fails, where the compiled program must print only its JSON error. This
+ * one only fails the read.
+ */
+function decodedBody(response: Response): ReadableStream<Uint8Array> | null {
+  const encoding = response.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
+  const format = REPLY_ENCODINGS.get(encoding);
+  return response.body === null || format === undefined
+    ? response.body
+    : response.body.pipeThrough(new DecompressionStream(format));
+}
+
 async function executeRequest(
   request: PreparedRequest,
   service: ResolvedServiceConfig,
@@ -320,15 +361,10 @@ async function executeRequest(
 > {
   let response: Response;
   try {
-    // `set` ignores letter case, so the client's User-Agent and JSON Content-Type
-    // replace a configured value however its name is spelled. A plain object would
-    // keep both spellings, and `fetch` would join their values into one header.
-    const headers = new Headers(resolvedHeaders);
-    for (const [name, value] of Object.entries(request.extraHeaders)) headers.set(name, value);
-    headers.set("user-agent", options.userAgent ?? DEFAULT_USER_AGENT);
     response = await fetch(request.url, {
       method: request.method,
-      headers,
+      headers: requestHeaders(request, resolvedHeaders, options.userAgent ?? DEFAULT_USER_AGENT),
+      decompress: false, // `decodedBody` does it, and Bun then asks for no compression
       ...(request.body !== undefined ? { body: request.body } : {}),
       redirect: "error",
       signal: AbortSignal.timeout(service.timeoutMs),
@@ -337,12 +373,12 @@ async function executeRequest(
     return { ok: false, result: classifyFetchError(operation, error) };
   }
 
+  const body = decodedBody(response);
   const bodyRead =
-    response.body === null
+    body === null
       ? { ok: true as const, bytes: new Uint8Array(0) }
-      : await readBoundedStream(response.body, service.maxResponseBytes);
+      : await readBoundedStream(body, service.maxResponseBytes);
   if (!bodyRead.ok) {
-    void response.body?.cancel().catch(() => {});
     // A reply cut off mid-body is as lost as one cut off before its headers: the
     // service may already have applied a state-changing call.
     if (bodyRead.reason === "read_failed") {

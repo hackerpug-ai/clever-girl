@@ -301,6 +301,9 @@ a `validationIssues` array whose entries carry `path` and `message`.
 
 ## Response and timeout limits
 
+The client does not ask for a compressed reply. If a service sends `gzip`, `deflate`, `br` or `zstd`
+anyway, the client decodes it, and `maxResponseBytes` limits the decoded size.
+
 `maxResponseBytes` is enforced while the reply is read. A reply that exceeds the ceiling is
 cancelled and refused with `response_too_large`, whose `reason` is also `response_too_large` and
 whose `status` is the HTTP status; it is never truncated silently. `response_too_large` means only
@@ -310,7 +313,7 @@ was too large.
 `timeoutMs` is applied to each request, including reading the reply. A reply can be lost before its
 headers arrive or while its body is being read. Both give the same result, which has no `status`:
 
-| Call | `timeoutMs` ran out | Any other failure, such as a dropped connection |
+| Call | `timeoutMs` ran out | Any other failure, such as a dropped connection or a compressed reply that cannot be decoded |
 | --- | --- | --- |
 | Query: a tRPC query or an OpenAPI `GET` | `service_unavailable`, reason `timeout` | `service_unavailable`, reason `network_error` |
 | State-changing call: a tRPC mutation or any other OpenAPI method | `unknown_outcome`, reason `timeout_after_send` | `unknown_outcome`, reason `connection_lost_after_send` |

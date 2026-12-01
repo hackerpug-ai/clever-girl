@@ -5,6 +5,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import zlib from "node:zlib";
 import { z } from "zod";
 import {
   buildClient,
@@ -1187,15 +1188,27 @@ function serve(fetch: (req: Request) => Response | Promise<Response>): number {
   return server.port;
 }
 
+/** Everything one call printed. A stream that is not exactly one JSON document stays as text. */
 async function callProgram(program: string, uuid: string, operation: string, input: unknown) {
-  const result = await runCmd([program, "call", uuid, operation], {
+  const { exitCode, stdout, stderr } = await runCmd([program, "call", uuid, operation], {
     stdinText: JSON.stringify(input),
     env: headerFixtureEnv({}),
   });
-  return {
-    exitCode: result.exitCode,
-    reply: JSON.parse(result.exitCode === 0 ? result.stdout : result.stderr) as unknown,
+  const printed = (text: string): unknown => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
   };
+  return { exitCode, stdout: printed(stdout), stderr: printed(stderr) };
+}
+
+/** What a call must print: the reply on stdout, or the error on stderr, and nothing else. */
+function printsOnly(reply: Readonly<Record<string, unknown>>) {
+  return reply.ok === false
+    ? { exitCode: 1, stdout: "", stderr: reply }
+    : { exitCode: 0, stdout: reply, stderr: "" };
 }
 
 const ITEM_SERVICES = `
@@ -1238,13 +1251,19 @@ app.openapi(route("delete", "removeItem"), (c) => {
 `;
 
 type ReplyMode = "whole" | "stall" | "drop";
+type ReplyEncoder = (body: Buffer) => { readonly encoding: string; readonly body: Buffer };
 
 /**
  * A real HTTP server in front of a real handler. The handler always runs to the end;
  * `stall` and `drop` then send the headers and half of its reply's body.
  */
 async function startCutOffServer(handle: (req: Request) => Response | Promise<Response>) {
-  const state = { port: 0, mode: "whole" as ReplyMode, requests: 0 };
+  const state = {
+    port: 0,
+    mode: "whole" as ReplyMode,
+    encode: undefined as ReplyEncoder | undefined,
+    requests: 0,
+  };
   const server = createServer(async (req, res) => {
     state.requests += 1;
     const chunks: Uint8Array[] = [];
@@ -1256,10 +1275,13 @@ async function startCutOffServer(handle: (req: Request) => Response | Promise<Re
         ...(chunks.length > 0 ? { body: Buffer.concat(chunks) } : {}),
       }),
     );
-    const body = Buffer.from(await reply.arrayBuffer());
+    const plain = Buffer.from(await reply.arrayBuffer());
+    const encoded = state.encode?.(plain);
+    const body = encoded?.body ?? plain;
     res.writeHead(reply.status, {
       "content-type": "application/json",
       "content-length": String(body.length),
+      ...(encoded === undefined ? {} : { "content-encoding": encoded.encoding }),
     });
     if (state.mode === "whole") {
       res.end(body);
@@ -1278,91 +1300,127 @@ async function startCutOffServer(handle: (req: Request) => Response | Promise<Re
   return state;
 }
 
+/** Both item services behind cut-off servers, and one compiled program that calls them. */
+async function startItemServices() {
+  const tmp = await makeTempDir("cg-cut-off-");
+  const modulePath = await writeServiceModule(tmp, "items.ts", ITEM_SERVICES);
+  const items = (await import(pathToFileURL(modulePath).href)) as {
+    applied: { trpc: number; openapi: number };
+    router: TrpcFixtureRouter;
+    app: OpenApiFixtureApp;
+  };
+  const trpc = await startCutOffServer(await trpcHandler(items.router));
+  const openapi = await startCutOffServer((req) => items.app.fetch(req));
+  const targets = [
+    { kind: "trpc" as const, server: trpc, uuid: makeUuidV4(), pad: (n: number) => n },
+    { kind: "openapi" as const, server: openapi, uuid: makeUuidV4(), pad: (n: number) => `${n}` },
+  ];
+  const built = await buildClient({
+    config: {
+      mode: "bundled",
+      allowLoopbackHttp: true,
+      timeoutMs: 1_000,
+      maxResponseBytes: 4_096,
+      services: targets.map(({ kind, server, uuid }) => ({
+        uuid,
+        name: `items-${kind}`,
+        interface: kind,
+        url: `http://127.0.0.1:${server.port}${kind === "trpc" ? "/trpc" : ""}`,
+        module: modulePath,
+        exportName: kind === "trpc" ? "router" : "app",
+      })),
+    },
+    outDir: path.join(tmp, "dist"),
+  });
+  if (!built.ok) throw new Error(`the item services did not build: ${built.message}`);
+  const program = built.binaries[0]?.path ?? "";
+
+  /** Makes one call and records all it printed, its requests and the changes it applied. */
+  const call = async (
+    { kind, server, uuid, pad }: (typeof targets)[number],
+    operation: "readItem" | "removeItem",
+    size: number,
+  ) => {
+    const before = { requests: server.requests, applied: items.applied[kind] };
+    const printed = await callProgram(program, uuid, operation, { pad: pad(size) });
+    return {
+      ...printed,
+      requests: server.requests - before.requests,
+      applied: items.applied[kind] - before.applied,
+    };
+  };
+  return { targets, call };
+}
+
+const LOST_REPLY = {
+  readItem: {
+    stall: { ok: false, error: "service_unavailable", reason: "timeout" },
+    drop: { ok: false, error: "service_unavailable", reason: "network_error" },
+  },
+  removeItem: {
+    stall: { ok: false, error: "unknown_outcome", reason: "timeout_after_send" },
+    drop: { ok: false, error: "unknown_outcome", reason: "connection_lost_after_send" },
+  },
+} as const;
+const REPLY_TOO_LARGE = {
+  ok: false,
+  error: "response_too_large",
+  reason: "response_too_large",
+  status: 200,
+} as const;
+const wholeItem = (pad: number) => ({ ok: true, pad: "x".repeat(pad) });
+
 describe("AC-15: a reply that is cut off while its body is read", () => {
   test("AC-15: a state-changing call is unknown_outcome, a query is service_unavailable, and only an over-limit reply is response_too_large", async () => {
-    const tmp = await makeTempDir("cg-cut-off-");
-    const modulePath = await writeServiceModule(tmp, "items.ts", ITEM_SERVICES);
-    const items = (await import(pathToFileURL(modulePath).href)) as {
-      applied: { trpc: number; openapi: number };
-      router: TrpcFixtureRouter;
-      app: OpenApiFixtureApp;
-    };
-    const trpc = await startCutOffServer(await trpcHandler(items.router));
-    const openapi = await startCutOffServer((req) => items.app.fetch(req));
-    const targets = [
-      { kind: "trpc" as const, server: trpc, uuid: makeUuidV4(), pad: (n: number) => n },
-      { kind: "openapi" as const, server: openapi, uuid: makeUuidV4(), pad: (n: number) => `${n}` },
-    ];
+    const { targets, call } = await startItemServices();
 
-    const built = await buildClient({
-      config: {
-        mode: "bundled",
-        allowLoopbackHttp: true,
-        timeoutMs: 1_000,
-        maxResponseBytes: 4_096,
-        services: targets.map(({ kind, server, uuid }) => ({
-          uuid,
-          name: `items-${kind}`,
-          interface: kind,
-          url: `http://127.0.0.1:${server.port}${kind === "trpc" ? "/trpc" : ""}`,
-          module: modulePath,
-          exportName: kind === "trpc" ? "router" : "app",
-        })),
-      },
-      outDir: path.join(tmp, "dist"),
-    });
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
-    const program = built.binaries[0]?.path ?? "";
+    // A plain fetch receives the headers of both cut-off replies, then fails on the body.
+    for (const { kind, server } of targets) {
+      const item =
+        kind === "trpc"
+          ? `trpc/readItem?input=${encodeURIComponent('{"pad":2000}')}`
+          : "item?pad=2000";
+      for (const mode of ["stall", "drop"] as const) {
+        server.mode = mode;
+        const response = await fetch(`http://127.0.0.1:${server.port}/${item}`, {
+          signal: AbortSignal.timeout(1_000),
+        });
+        const body = await response.text().then(
+          () => "whole",
+          () => "cut off",
+        );
+        expect({ kind, mode, status: response.status, body }).toEqual({
+          kind,
+          mode,
+          status: 200,
+          body: "cut off",
+        });
+      }
+    }
 
-    const cutOff = {
-      readItem: {
-        stall: { ok: false, error: "service_unavailable", reason: "timeout" },
-        drop: { ok: false, error: "service_unavailable", reason: "network_error" },
-      },
-      removeItem: {
-        stall: { ok: false, error: "unknown_outcome", reason: "timeout_after_send" },
-        drop: { ok: false, error: "unknown_outcome", reason: "connection_lost_after_send" },
-      },
-    };
-    const tooLarge = {
-      ok: false,
-      error: "response_too_large",
-      reason: "response_too_large",
-      status: 200,
-    };
     const groups = [
       { mode: "whole", pad: 2_000 },
       { mode: "stall", pad: 2_000 },
       { mode: "drop", pad: 2_000 },
       { mode: "whole", pad: 8_000 },
     ] as const;
-
     const observed: unknown[] = [];
     const expected: unknown[] = [];
-    for (const { kind, server, uuid, pad } of targets) {
+    for (const target of targets) {
       for (const operation of ["readItem", "removeItem"] as const) {
-        for (const group of groups) {
-          const call = `${kind} ${operation} ${group.mode} ${group.pad}`;
-          server.mode = group.mode;
-          const before = { requests: server.requests, applied: items.applied[kind] };
-          const result = await callProgram(program, uuid, operation, { pad: pad(group.pad) });
-          observed.push({
-            call,
-            ...result,
-            requests: server.requests - before.requests,
-            applied: items.applied[kind] - before.applied,
-          });
+        for (const { mode, pad } of groups) {
+          const id = `${target.kind} ${operation} ${mode} ${pad}`;
+          target.server.mode = mode;
+          observed.push({ id, ...(await call(target, operation, pad)) });
           const reply =
-            group.mode !== "whole"
-              ? cutOff[operation][group.mode]
-              : group.pad === 8_000
-                ? tooLarge
-                : { ok: true, pad: "x".repeat(group.pad) };
+            mode !== "whole"
+              ? LOST_REPLY[operation][mode]
+              : pad === 8_000
+                ? REPLY_TOO_LARGE
+                : wholeItem(pad);
           expected.push({
-            call,
-            exitCode: reply.ok ? 0 : 1,
-            reply,
+            id,
+            ...printsOnly(reply),
             requests: 1,
             applied: operation === "removeItem" ? 1 : 0,
           });
@@ -1370,6 +1428,80 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
       }
     }
     expect(observed).toHaveLength(16);
+    expect(observed).toEqual(expected);
+  }, 180_000);
+
+  test("AC-15: a compressed reply is decoded under the size limit, and one that cannot be decoded is lost without any other output", async () => {
+    const { targets, call } = await startItemServices();
+    const codecs: Record<string, (body: Buffer) => Buffer> = {
+      gzip: (body) => zlib.gzipSync(body),
+      deflate: (body) => zlib.deflateSync(body),
+      br: (body) => zlib.brotliCompressSync(body),
+      zstd: (body) => zlib.zstdCompressSync(body),
+    };
+    const badChecksum = (body: Buffer) => {
+      const copy = Buffer.from(body);
+      copy.writeUInt32LE((copy.readUInt32LE(copy.length - 8) ^ 1) >>> 0, copy.length - 8);
+      return copy;
+    };
+    type Case = {
+      readonly name: string;
+      readonly encoding: string;
+      readonly damage?: (body: Buffer) => Buffer;
+      readonly mode?: ReplyMode;
+      readonly pad?: number;
+      readonly result: "whole" | "stall" | "drop" | "too large";
+    };
+    const cases: Case[] = [
+      ...Object.keys(codecs).flatMap((encoding): Case[] => [
+        { name: "valid", encoding, result: "whole" },
+        {
+          name: "truncated",
+          encoding,
+          damage: (body) => body.subarray(0, Math.floor(body.length / 2)),
+          result: "drop",
+        },
+        {
+          name: "not compressed",
+          encoding,
+          damage: () => Buffer.from("this is not compressed data"),
+          result: "drop",
+        },
+      ]),
+      { name: "bad checksum", encoding: "gzip", damage: badChecksum, result: "drop" },
+      { name: "stalled", encoding: "gzip", mode: "stall", result: "stall" },
+      { name: "dropped", encoding: "gzip", mode: "drop", result: "drop" },
+      { name: "over the limit once decoded", encoding: "gzip", pad: 8_000, result: "too large" },
+    ];
+
+    const target = targets[1];
+    if (target === undefined) throw new Error("no OpenAPI target");
+    const observed: unknown[] = [];
+    const expected: unknown[] = [];
+    for (const { name, encoding, damage, mode = "whole", pad = 2_000, result } of cases) {
+      for (const operation of ["readItem", "removeItem"] as const) {
+        const id = `${encoding} ${name} ${operation}`;
+        target.server.mode = mode;
+        target.server.encode = (body) => {
+          const compressed = codecs[encoding]?.(body) ?? body;
+          return { encoding, body: damage?.(compressed) ?? compressed };
+        };
+        observed.push({ id, ...(await call(target, operation, pad)) });
+        const reply =
+          result === "whole"
+            ? wholeItem(pad)
+            : result === "too large"
+              ? REPLY_TOO_LARGE
+              : LOST_REPLY[operation][result];
+        expected.push({
+          id,
+          ...printsOnly(reply),
+          requests: 1,
+          applied: operation === "removeItem" ? 1 : 0,
+        });
+      }
+    }
+    expect(observed).toHaveLength(32);
     expect(observed).toEqual(expected);
   }, 180_000);
 });
@@ -1453,10 +1585,9 @@ export const router = t.router({
     expect(await (await fetch(`http://127.0.0.1:${openapiPort}/wire`)).text()).toBe(
       '{"n":1.0,"extra":true}',
     );
-    expect(await callProgram(program, trpcUuid, "closed", {})).toEqual({
-      exitCode: 1,
-      reply: { ok: false, error: "invalid_response", reason: "output_validation" },
-    });
+    expect(await callProgram(program, trpcUuid, "closed", {})).toEqual(
+      printsOnly({ ok: false, error: "invalid_response", reason: "output_validation" }),
+    );
     for (const [uuid, operation] of [
       [trpcUuid, "open"],
       [trpcUuid, "none"],
@@ -1485,7 +1616,7 @@ export const router = t.router({
 });
 
 describe("User-Agent and JSON Content-Type", () => {
-  test("the client's value is the only one sent, however the configured name is capitalized", async () => {
+  test("the client's value is the only one sent, whatever it replaces, and other headers are still merged", async () => {
     const tmp = await makeTempDir("cg-own-headers-");
     const modulePath = await writeServiceModule(
       tmp,
@@ -1505,7 +1636,13 @@ const common = {
     },
   },
 };
-const headers = oz.object({ "User-Agent": oz.string().optional() });
+const text = oz.string().optional();
+const headers = oz.object({
+  "User-Agent": text,
+  "CONTENT-TYPE": text,
+  "X-Label": text,
+  "x-label": text,
+});
 export const app = new OpenAPIHono();
 app.openapi(
   createRoute({ ...common, method: "get", operationId: "read", request: { headers } }),
@@ -1532,12 +1669,13 @@ app.openapi(
       router: TrpcFixtureRouter;
       app: OpenApiFixtureApp;
     };
-    const sent: Array<{ userAgent: string | null; contentType: string | null }> = [];
+    const sent: Array<Record<"userAgent" | "contentType" | "label", string | null>> = [];
     const recorded = (handle: (req: Request) => Response | Promise<Response>) =>
       serve((req) => {
         sent.push({
           userAgent: req.headers.get("user-agent"),
           contentType: req.headers.get("content-type"),
+          label: req.headers.get("x-label"),
         });
         return handle(req);
       });
@@ -1593,19 +1731,31 @@ app.openapi(
             ? operation === "write"
               ? body
               : {}
-            : { "User-Agent": "from-input", ...(operation === "write" ? { body } : {}) };
+            : {
+                // A header cannot hold this value, so it must be dropped before it is checked.
+                "User-Agent": "Жук",
+                "CONTENT-TYPE": operation === "write" ? "Жук" : "text/from-input",
+                "X-Label": "One",
+                "x-label": "Two",
+                ...(operation === "write" ? { body } : {}),
+              };
+        const ownContentType = kind === "openapi" ? "text/from-input" : null;
         const before = sent.length;
         const result = await callProgram(program, uuid, operation, input);
         observed.push({ call, ...result, sent: sent.slice(before) });
         expected.push({
           call,
-          exitCode: 0,
-          reply: { ok: true },
+          ...printsOnly({ ok: true }),
           sent: [
             {
               userAgent: DEFAULT_USER_AGENT,
               contentType:
-                operation === "write" ? "application/json" : names === null ? null : "text/cfg",
+                operation === "write"
+                  ? "application/json"
+                  : names === null
+                    ? ownContentType
+                    : "text/cfg",
+              label: kind === "openapi" ? "One, Two" : null,
             },
           ],
         });
