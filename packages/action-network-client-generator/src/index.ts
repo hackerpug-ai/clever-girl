@@ -1,4 +1,25 @@
 export {
+  type BuildClientInput,
+  type BuildClientResult,
+  type BuiltBinary,
+  type BuiltLuaFile,
+  buildClient,
+  resolveCompileArgs,
+} from "./builder.ts";
+export {
+  type ClientCallOptions,
+  type ClientCallResult,
+  type ClientOperationHook,
+  type ClientOperationHookContext,
+  type ClientRegistry,
+  type ClientRegistryInput,
+  type ClientServiceEntry,
+  type ClientValidationIssue,
+  callServiceOperation,
+  createClientRegistry,
+  readBoundedStream,
+} from "./client.ts";
+export {
   assertConfigSafeForBuild,
   type CleverGirlConfigInput,
   type ConfigMode,
@@ -29,7 +50,6 @@ export {
   validateConfig,
   validateDestinationUrl,
 } from "./config.ts";
-
 export type {
   NormalizedOperation,
   NormalizedOperationTransport,
@@ -41,3 +61,27 @@ export type {
   TrpcOperationTransport,
   TrpcProcedureKind,
 } from "./contract.ts";
+export { fromLua, type JsonSchemaLike } from "./from-lua.ts";
+
+export {
+  actionArgsJsonSchema,
+  type GenerateLuaOptions,
+  generateLua,
+  generateServiceLua,
+  type LuaActionTarget,
+  luaString,
+} from "./lua-generator.ts";
+export {
+  createRuntimeRegistry,
+  type RuntimeFailureJson,
+  type RuntimeOperationSpec,
+  type RuntimeProgramSpec,
+  type RuntimeServiceSpec,
+  runRuntimeProgram,
+} from "./runtime-cli.ts";
+export {
+  actionNameSegment,
+  type InspectTrpcRouterOptions,
+  inspectTrpcRouter,
+  type TrpcRouterLike,
+} from "./trpc.ts";
