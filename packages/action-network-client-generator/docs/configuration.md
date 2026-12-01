@@ -60,9 +60,9 @@ A refused configuration returns an `issues` array. Each issue has a `code`, a `f
 | `maxResponseBytes` | integer, 1 to 67108864 | top-level value | Reply size ceiling for this service. |
 | `timeoutMs` | integer, 1 to 300000 | top-level value | Request timeout for this service. |
 | `actionPrefix` | `[a-z0-9][a-z0-9_]{0,63}` | `name`, else the first 8 characters of `uuid` | Prefix of every Rex action name for this service. |
-| `binaryName` | filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` | `action-network-client-` plus `name` or the first 8 characters of `uuid` | Program name in unbundled mode. |
+| `binaryName` | filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` | `<top-level binaryName>-<name>`, or `<top-level binaryName>-<first 8 uuid characters>` when `name` is unset | Program name in unbundled mode. The top-level `binaryName` defaults to `action-network-client`. |
 | `module` | non-empty string, at most 512 characters, no control characters | none | Module that exports the router or app. Required at build time. |
-| `exportName` | JavaScript identifier | `"default"` | Named export to read. If it is absent, the builder tries `router`, then `app`. |
+| `exportName` | string matching `[A-Za-z_$][A-Za-z0-9_$]{0,127}` | `"default"` | Named export to read. If the module has no such export, the builder tries `router`, then `app`. |
 
 `module` is optional in the schema, but the builder cannot read a contract without it. A missing
 module fails the build with `contract_read_failed`; it is not a configuration refusal. A relative
@@ -99,9 +99,14 @@ A destination URL must pass every rule:
 - It uses `https`, or it uses `http` on `127.0.0.1`, `localhost`, `::1` or `[::1]` with
   `allowLoopbackHttp: true`.
 
-The stored form is the URL's origin plus its path with trailing slashes removed. A top-level URL is
-checked against both the top-level permission and each inheriting service's effective permission,
-so every service that uses a loopback URL must permit it.
+The stored form is the URL's origin plus its path with trailing slashes removed. A top-level
+loopback URL is admitted when the top-level `allowLoopbackHttp` is `true`, or when at least one
+inheriting service sets `allowLoopbackHttp: true`. Each service that inherits the top-level URL is
+then checked with its own effective permission, so a service without permission refuses the shared
+loopback URL at `services[i].url`. A service that declares its own URL is checked with only that
+service's effective permission.
+
+A URL whose scheme is neither `http` nor `https` is refused with `https_required`.
 
 ## Credentials
 
@@ -109,11 +114,15 @@ so every service that uses a loopback URL must permit it.
 other credential header.
 
 - A literal `{ value }` is refused for a build with `inline_auth_forbidden` unless
-  `allowInlineAuthValues` is `true`. Prefer `{ ref: "SERVICE_TOKEN" }`.
+  `allowInlineAuthValues` is `true`. The guard exists because the generator writes a literal into
+  the generated entry file and the compiled program: a committed configuration or a shared build
+  artifact would carry the credential. A `{ ref }` records only the variable name and resolves it
+  when a call starts. Prefer `{ ref: "SERVICE_TOKEN" }`.
 - A token must be 1 to 4096 bytes, printable ASCII, with no whitespace and no control character.
   A carriage return or line feed is refused with `auth_crlf_forbidden`.
 - `operationAuth` maps an operation's own name to an override. The operation name is the tRPC
-  procedure name, or the OpenAPI `operationId`. `null` removes the header for that operation; an
+  procedure name, or the OpenAPI operation name (`operationId`, or the generated
+  `<lowercase method>_<path segments>` name). `null` removes the header for that operation; an
   override applies only to that name.
 - `Authorization` is reserved. Writing it under `headers`, in any spelling, is refused with
   `authorization_header_forbidden`. Configure the header through `auth` or `operationAuth` instead.
@@ -145,8 +154,8 @@ bun src/cli.ts generate --config .quickstart/config.ts --out-dir .quickstart/dis
 | `--config` | required | Path to the configuration module. |
 | `--out-dir` | `dist` | Directory for the programs, the Lua file and the generated entry files. |
 | `--target` | Bun's host target | Passed to `bun build --compile` as its cross-compilation target, for example `bun-linux-x64`. |
-| `--check` | off | Build the Lua content without compiling or writing, and compare it with an existing file. |
-| `--lua` | `<out-dir>/lua/actions.lua` | Write the Lua file here, or compare here with `--check`. |
+| `--check` | off | Compiles nothing and writes no Lua file. It writes the generated entry files under `<out-dir>/.entries/`, creates `<out-dir>/bin`, and compares the generated Lua with the existing file at `--lua` or `<out-dir>/lua/actions.lua`. |
+| `--lua` | `<out-dir>/lua/actions.lua` | A normal run still writes `<out-dir>/lua/actions.lua` and also writes a copy at this path; the printed `lua[].path` reports this path. With `--check`, the file to compare. |
 | `--command` | `<out-dir>/bin/<program>` | Program path recorded in the Lua actions. |
 
 A normal run prints one JSON object on stdout:
@@ -156,10 +165,25 @@ A normal run prints one JSON object on stdout:
 ```
 
 It writes `<out-dir>/bin/<program>`, `<out-dir>/lua/actions.lua` and the generated entry files under
-`<out-dir>/.entries/`. `--check` prints `{"ok":true,"checked":"<path>"}` and exits `0` when the file
-matches; when it differs, it prints `generated Lua drift detected: <path>` on stderr and exits `1`.
-A configuration refusal prints `{"ok":false,"error":"invalid_config","issues":[...]}` on stderr and
-exits `1`.
+`<out-dir>/.entries/`. With `--check`, it still creates `<out-dir>/bin` and writes the entry files
+under `<out-dir>/.entries/`, but it compiles no program and writes no Lua file.
+
+`--check` prints `{"ok":true,"checked":"<path>"}` and exits `0` when the file matches; when it
+differs, it prints `generated Lua drift detected: <path>` on stderr and exits `1`.
+
+When a normal run fails, it prints one JSON object on stderr and exits `1`. `invalid_config` carries
+an `issues` array; every other error carries only its code:
+
+```json
+{"ok":false,"error":"invalid_config","issues":[{"code":"invalid_mode","field":"mode","message":"..."}]}
+```
+
+```json
+{"ok":false,"error":"contract_read_failed"}
+```
+
+`--check` prints a build failure as plain text on stderr and exits `1`; a refused configuration
+prints `Configuration was refused`, without the `issues` array.
 
 ## Refusals
 
@@ -179,10 +203,10 @@ Every refusal carries one of these codes, the field path that caused it, and a f
 | `invalid_action_prefix` | `actionPrefix` does not match `[a-z0-9][a-z0-9_]{0,63}`. |
 | `invalid_binary_name` | `binaryName` is not a plain filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. |
 | `invalid_module_path` | `module` is empty, longer than 512 characters, or contains a control character. |
-| `invalid_export_name` | `exportName` is not a JavaScript identifier. |
+| `invalid_export_name` | `exportName` does not match `[A-Za-z_$][A-Za-z0-9_$]{0,127}`. |
 | `missing_service_url` | A service has no `url` and there is no top-level `url`. |
 | `invalid_url` | A URL is not an absolute URL, exceeds 2048 bytes, contains whitespace or a control character, or a URL read from the environment at call time is not a string. |
-| `https_required` | A URL uses `http` on a non-loopback host, or uses loopback `http` without an effective `allowLoopbackHttp: true`. |
+| `https_required` | A URL uses a scheme other than `http` or `https`, uses `http` on a non-loopback host, or uses loopback `http` without an effective `allowLoopbackHttp: true`. |
 | `url_credentials_forbidden` | A URL contains a username or password. |
 | `url_query_or_hash_forbidden` | A URL contains a query string or fragment. |
 | `url_path_traversal_forbidden` | A URL path contains a dot segment, an empty segment, a backslash, an encoded null, slash or backslash, or a control character after decoding. |

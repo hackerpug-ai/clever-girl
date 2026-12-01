@@ -22,11 +22,19 @@ built with `@hono/zod-openapi`.
    - `"type": "module"`
    - `"scripts": { "typecheck": "tsc --noEmit", "test": "bun test" }`
 
-2. Add the package path to the root `package.json`:
+2. Add the package path to the root `package.json`, then update the lockfile:
 
    ```json
    "workspaces": ["packages/action-network-client-generator", "packages/my-package"]
    ```
+
+   ```sh
+   bun install
+   ```
+
+   A plain `bun install` records the new workspace in `bun.lock`. Commit `bun.lock` with the
+   package. A frozen install fails when the lockfile does not match the workspace list, so the
+   frozen install is a check for a committed lockfile, not a step that creates one.
 
 3. Put implementation in `src/` and tests in `test/*.test.ts`. Export the public surface from
    `src/index.ts`, and keep modules free of relative imports that leave the package.
@@ -43,7 +51,8 @@ built with `@hono/zod-openapi`.
    - A failed call is an error, never a made-up success. Tests make their tokens at run time and
      talk to real loopback services.
 
-5. Run the checks from the repository root.
+5. Run the checks from the repository root. The frozen install proves the committed lockfile is
+   current; it never rewrites `bun.lock`.
 
    ```sh
    bun install --frozen-lockfile
@@ -54,13 +63,19 @@ built with `@hono/zod-openapi`.
 
    | Command | What it runs |
    | --- | --- |
+   | `bun install --frozen-lockfile` | Installs from `bun.lock` without changing it; fails when the lockfile is stale |
    | `bun run typecheck` | `tsc --noEmit` in every workspace package |
    | `bun run lint` | `biome check .` with the root `biome.json` |
    | `bun run test` | `bun test` in every workspace package |
 
-   The test suite compiles Bun programs and starts loopback tRPC and OpenAPI services. It checks
-   generated Lua with `luac` and runs actions through `rex`, so install Lua 5.1 (`luac`) and Rex
-   locally to run the full suite.
+   If the frozen install fails, run `bun install` again and commit the updated `bun.lock`. The test
+   suite compiles Bun programs and starts loopback tRPC and OpenAPI services. It checks generated
+   Lua with `luac` and runs actions through `rex`, so install Lua 5.1 (`luac`) and Rex locally to
+   run the full suite.
 
-6. Commit the package, its tests and the root `package.json` change together. Do not commit
-   credentials, generated binaries or anything under `.kb-run-sprint/`.
+   One repository test pins the current workspace list:
+   `packages/action-network-client-generator/test/config-security.test.ts` asserts that `workspaces`
+   contains only the generator. Add the new package path to that expectation in the same commit.
+
+6. Commit the package, its tests, `bun.lock` and the root `package.json` change together. Do not
+   commit credentials, generated binaries or anything under `.kb-run-sprint/`.

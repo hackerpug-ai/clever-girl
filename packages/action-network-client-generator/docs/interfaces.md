@@ -10,9 +10,9 @@ same for both.
 
 ## tRPC through the fetch adapter (default)
 
-Set `interface: "trpc"` or leave `interface` out. Point the service `module` at the file that
-exports the router. The router must be a tRPC v11 router served with
-`@trpc/server/adapters/fetch`; `fetchRequestHandler` is the adapter the tests use.
+The default is `interface: "trpc"`, selected by omitting the field or writing it explicitly. The
+service `module` names the file that exports the router. The router must be a tRPC v11 router served
+with `@trpc/server/adapters/fetch`; `fetchRequestHandler` is the adapter the tests use.
 
 ### How the router is read
 
@@ -24,10 +24,15 @@ each procedure it reads:
 - the output schema, when the procedure declares one;
 - the metadata `title`, `description`, `keywords` and `actionName`.
 
-The operation name is the procedure name, including a dot for a nested procedure. The Rex action
-name is the metadata `actionName` when present, or the operation name converted to lowercase
-segments joined by `_`, prefixed with the service's `actionPrefix`, its `name`, or the first 8
-characters of its `uuid`. A procedure with no metadata gets a title made from its name.
+The operation name is the procedure name, including a dot for a nested procedure. A Rex action
+name has two parts joined by `_`: the service prefix and the operation segment. The service prefix
+is the service's `actionPrefix`, its `name`, or the first 8 characters of its `uuid`. The operation
+segment is the metadata `actionName` when present, otherwise the procedure name. The generator
+normalizes either source the same way: a camelCase boundary becomes `_`, the text becomes lowercase,
+every other run of non-alphanumeric characters becomes one `_`, leading and trailing `_` are
+removed, and the result is truncated to 64 characters, or `operation` when nothing remains. The
+prefix is added in every case, including when metadata supplies `actionName`. A procedure with no
+metadata gets a title made from its name.
 
 ### How a call is sent
 
@@ -46,23 +51,27 @@ The client sets `User-Agent` from `userAgent`, adds the resolver's headers (incl
 
 ### How a reply is read
 
-A tRPC reply must be a JSON object with `result.data` or `error`. The client returns `result.data`
-after validating it against the declared output schema, and it returns the service's object exactly
-as received, so extra keys and number formats survive. An `error` reply becomes `service_error`
-with a reason taken from `error.data.code` or `error.code`. A non-JSON body or a missing
-`result.data` becomes `invalid_response`.
+A tRPC reply must be a JSON object with `result.data` or `error`. The client parses the body,
+validates `result.data` against the declared output schema, and returns the parsed object, so extra
+keys the schema does not describe survive. The reply is parsed and re-serialized as JSON, so number
+formatting on the wire is not preserved: a service that sends `1.0` produces `1`. An `error` reply
+becomes `service_error` with a reason taken from `error.data.code` or `error.code`. A non-JSON body
+or a missing `result.data` becomes `invalid_response`.
 
 ## OpenAPI through `@hono/zod-openapi` (alternative)
 
-Set `interface: "openapi"` on the service or at the top level. Point `module` at the file that
-exports the `OpenAPIHono` app, and set `exportName` to `"app"` when the app is a named export. The
-reader calls the app's own `getOpenAPIDocument` and reads the paths it returns.
+The `openapi` interface is selected by `interface: "openapi"` on the service or at the top level.
+The service `module` names the file that exports the `OpenAPIHono` app; `exportName` is `"app"`
+when the app is a named export. The reader calls the app's own `getOpenAPIDocument` and reads the
+paths it returns.
 
 ### How the app is read
 
 - Paths and the methods `GET`, `POST`, `PUT`, `PATCH` and `DELETE` become operations. Other methods
   are ignored.
-- The operation name is `operationId`, or `<method>_<path segments>` when `operationId` is absent.
+- The operation name is `operationId`, or the generated name when `operationId` is absent: the
+  lowercase HTTP method, `_`, and the path with braces removed and slashes replaced by `_`. The
+  path `/items/{id}` produces `get_items_id`; the path `/` produces `get_root`.
 - The title is `summary`; the description is `description`; the keywords are `operationId` or the
   operation name.
 - Path, query and header parameters, plus a JSON request body, become one Zod object for the
@@ -102,9 +111,10 @@ parameter is ignored when the contract is read, and the route still gets an acti
   does not stop for a schema it cannot convert.
 - An input schema that cannot be serialized to JSON Schema at all fails generation with
   `generation_failed`.
-- In unbundled mode the builder still writes one `actions.lua` for every service. Each service's
-  actions call that service's own program, so the program must exist at the path recorded in the
-  Lua file. The repository's tests call unbundled programs directly rather than through Rex; run
-  one unbundled action through your own Rex deployment to confirm that binding.
+- In unbundled mode the builder still writes one combined `actions.lua` that declares the actions
+  for every service. Each service's actions call that service's own program, so the program must
+  exist at the path recorded in the Lua file. The repository's tests call unbundled programs
+  directly rather than through Rex; run one unbundled action through your own Rex deployment to
+  confirm that binding.
 - Only `trpc` and `openapi` are accepted as an interface. There is no MCP transport and no
   third, plain-Zod interface.

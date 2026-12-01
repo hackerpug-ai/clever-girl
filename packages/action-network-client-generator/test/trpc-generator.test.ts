@@ -909,8 +909,10 @@ describe("README quickstart (AC-3)", () => {
     const script = readFencedShBlock(markdown, "quickstart");
     expect(script.trim().length).toBeGreaterThan(0);
 
-    // One shell runs the block from the README as written, in order, and `set -e`
-    // makes the first non-zero command fail the test.
+    // One shell runs the block from the README as written, in order. `set -e` fails
+    // the test on a non-zero command, and `set -o pipefail` fails it when any side
+    // of a pipeline fails, including a producer that writes valid input and then
+    // exits non-zero.
     const proc = Bun.spawn(["bash"], {
       cwd: PACKAGE_ROOT,
       env: { ...(process.env as Record<string, string>), PS1: "" },
@@ -919,7 +921,7 @@ describe("README quickstart (AC-3)", () => {
       stderr: "pipe",
     });
     try {
-      proc.stdin.write("set -e\n");
+      proc.stdin.write("set -euo pipefail\n");
       proc.stdin.write(`${script}\n`);
       await proc.stdin.end();
       const [exitCode, stdout, stderr] = await Promise.all([

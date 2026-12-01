@@ -4,8 +4,11 @@ Generate a compiled Bun network client and a deterministic Lua 5.1 file of Rex a
 tRPC v11 router. An app built with `@hono/zod-openapi` is supported as an alternative interface.
 
 The generator reads the contract at build time, so the operation list is fixed in the generated
-program. At call time the program resolves the destination URL and credentials, validates input
-and output with Zod, and prints the service's reply as JSON.
+program. At call time the program resolves the destination URL and credentials, validates input and
+output with Zod when the operation's schemas can be rebuilt from the embedded JSON Schema, and prints
+the service's reply as JSON. See [the limits of the compiled
+program](docs/interfaces.md#limits-of-the-compiled-program) for the cases where a schema is left
+unconstrained and not validated.
 
 ## Install
 
@@ -35,10 +38,11 @@ The package declares these peer dependencies:
 
 This tutorial creates a tRPC router with one query, a configuration file, and a bundled client.
 It starts the router on `127.0.0.1:3210`, calls the generated program for the `greet` operation,
-and stops the router. The last command prints the service's reply.
+and stops the router. The `call` command prints the service's reply.
 
 The first two commands clear and recreate the `.quickstart` directory that this tutorial uses.
-Every file the tutorial writes stays inside that directory.
+Every file the tutorial writes stays inside that directory. The example service listens on port
+3210; stop any process that already uses that port before you start.
 
 ```sh
 rm -rf .quickstart
@@ -83,7 +87,10 @@ TS
 bun src/cli.ts generate --config .quickstart/config.ts --out-dir .quickstart/dist
 bun .quickstart/router.ts > .quickstart/server.log 2>&1 &
 echo $! > .quickstart/server.pid
-sleep 1
+for _ in $(seq 1 50); do
+  if grep -q "Example tRPC service listening" .quickstart/server.log; then break; fi
+  sleep 0.1
+done
 printf '{"name":"Ada"}\n' | ./.quickstart/dist/bin/action-network-client call 0b7f3a52-8c1d-4f6e-9a2b-3c4d5e6f7a8b greet
 kill "$(cat .quickstart/server.pid)"
 ```
@@ -113,10 +120,18 @@ Set `binaryName` to replace the base name. In unbundled mode a service's own `bi
 its generated name.
 
 Each program selects a service by UUID. Run it with the uuid and the operation name, and pass the
-operation's arguments as JSON on stdin:
+operation's arguments as JSON on stdin. The quickstart stops its example service, so start the
+service again before you call the program a second time:
 
 ```sh
+bun .quickstart/router.ts > .quickstart/server.log 2>&1 &
+echo $! > .quickstart/server.pid
+for _ in $(seq 1 50); do
+  if grep -q "Example tRPC service listening" .quickstart/server.log; then break; fi
+  sleep 0.1
+done
 printf '{"name":"Ada"}\n' | ./.quickstart/dist/bin/action-network-client call 0b7f3a52-8c1d-4f6e-9a2b-3c4d5e6f7a8b greet
+kill "$(cat .quickstart/server.pid)"
 ```
 
 The program prints the service's reply as JSON on stdout and exits `0`. On failure it prints one
@@ -150,11 +165,14 @@ export default {
 ```
 
 - `{ ref: "EXAMPLE_SERVICE_TOKEN" }` reads the value from the environment when a call starts and
-  sends `Authorization: Bearer <value>`. A missing or empty variable refuses the call with
-  `missing_env_var`; no request is sent.
+  sends `Authorization: Bearer <value>`. The build records only the variable name, so the credential
+  is never written into the generated entry file or the compiled program. A missing or empty
+  variable refuses the call with `missing_env_var`; no request is sent.
 - `{ value: "..." }` is a literal credential. Builds refuse it with `inline_auth_forbidden` unless
-  the configuration also sets `allowInlineAuthValues: true`. Keep literals out of committed
-  configurations; name the environment variable instead.
+  the configuration also sets `allowInlineAuthValues: true`. The guard exists because the generator
+  writes a literal into the generated entry file and the compiled program; a committed
+  configuration or a shared build artifact would then carry the credential. Keep literals out of
+  committed configurations; name the environment variable instead.
 - `auth: null` on a service opts that service out of the shared top-level `auth`.
 - `operationAuth` overrides `auth` for one operation, by the operation's own name. `null` removes
   the header for that operation.
