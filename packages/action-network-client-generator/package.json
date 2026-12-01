@@ -22,7 +22,8 @@
     "action-network-client-generator": "./src/cli.ts"
   },
   "files": [
-    "src"
+    "src",
+    "docs"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

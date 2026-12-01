@@ -4,7 +4,9 @@
 # a branch push, packs the package with `bun pm pack`, and attaches the tarball
 # to a GitHub Release of that tag. The release asset is what home-one installs by
 # address and pins by checksum, so it is immutable once published: this workflow
-# never replaces an asset that already exists under a tag.
+# never replaces an asset that already exists under a tag, and finishes a draft
+# only when the draft's asset holds the bytes this run packed. One check after
+# every branch proves the release is public with exactly that one asset.
 #
 # Publishing to npm runs only when the repository holds an NPM_TOKEN secret. The
 # GitHub Release is the published form either way.
@@ -61,19 +63,34 @@ jobs:
           echo "VERSION=${version}" >> "$GITHUB_ENV"
           echo "ASSET_NAME=${GITHUB_REF_NAME}.tgz" >> "$GITHUB_ENV"
 
-      - name: Pack the package with a stable asset name
+      - name: Stage the MIT notice and pack the package
         working-directory: packages/action-network-client-generator
         run: |
           set -euo pipefail
+          # The package directory has no LICENSE of its own. npm and bun include a
+          # LICENSE at the package root in the tarball, so stage the repository's copy
+          # before packing; the same copy is present when bun publish runs below.
+          cp "${GITHUB_WORKSPACE}/LICENSE" LICENSE
           mkdir -p "${GITHUB_WORKSPACE}/dist"
-          bun pm pack --filename "${GITHUB_WORKSPACE}/dist/${ASSET_NAME}" --quiet
-          test -f "${GITHUB_WORKSPACE}/dist/${ASSET_NAME}"
+          asset="${GITHUB_WORKSPACE}/dist/${ASSET_NAME}"
+          bun pm pack --filename "${asset}" --quiet
+          test -f "${asset}"
           found="$(find "${GITHUB_WORKSPACE}/dist" -maxdepth 1 -type f -name '*.tgz' | wc -l | tr -d ' ')"
           if [ "${found}" != "1" ]; then
             echo "::error::expected exactly one .tgz in dist, found ${found}"
             exit 1
           fi
-          tar tzf "${GITHUB_WORKSPACE}/dist/${ASSET_NAME}"
+          members="$(tar tzf "${asset}")"
+          for member in package/LICENSE package/docs/configuration.md package/docs/interfaces.md; do
+            case "${members}" in
+              *"${member}"*) ;;
+              *)
+                echo "::error::the packed package has no ${member}"
+                exit 1
+                ;;
+            esac
+          done
+          printf '%s\n' "${members}"
           ls -l "${GITHUB_WORKSPACE}/dist"
 
       - name: Write the release notes
@@ -117,28 +134,103 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           asset_path="${GITHUB_WORKSPACE}/dist/${ASSET_NAME}"
-          published="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+          local_size="$(wc -c < "${asset_path}" | tr -d ' ')"
+          local_digest="sha512-$(openssl dgst -sha512 -binary "${asset_path}" | openssl base64 -A)"
+          before="${RUNNER_TEMP}/release-before.json"
 
-          if printf '%s\n' "${published}" | grep -Fxq "${ASSET_NAME}"; then
-            echo "Asset ${ASSET_NAME} is already attached to release ${TAG}; leaving it untouched."
-          elif gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            other_tgz="$(printf '%s\n' "${published}" | grep -c '\.tgz$' || true)"
-            if [ "${other_tgz:-0}" -gt 0 ]; then
-              echo "::error::release ${TAG} already carries a .tgz asset with another name; refusing to add a second one."
-              exit 1
-            fi
-            echo "Release ${TAG} exists without a .tgz asset; attaching ${ASSET_NAME}."
-            gh release upload "${TAG}" "${asset_path}" --repo "${GITHUB_REPOSITORY}"
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets > "${before}" 2>/dev/null; then
+            is_draft="$(jq -r '.isDraft' "${before}")"
+            asset_count="$(jq -r '.assets | length' "${before}")"
+            asset_name="$(jq -r '.assets[0].name // ""' "${before}")"
           else
-            gh release create "${TAG}" "${asset_path}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --verify-tag \
-              --title "${TAG}" \
-              --notes-file "${NOTES_FILE}"
+            is_draft="missing"
+            asset_count=0
+            asset_name=""
           fi
 
+          case "${is_draft}" in
+            missing)
+              echo "No release for ${TAG} yet; creating it with ${ASSET_NAME}."
+              gh release create "${TAG}" "${asset_path}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --verify-tag \
+                --title "${TAG}" \
+                --notes-file "${NOTES_FILE}"
+              ;;
+            true)
+              # gh creates a draft, uploads the asset, then publishes. A run interrupted
+              # between those requests leaves a draft, which is not public. Publish it only
+              # after its asset is proven to hold this run's packed bytes; never publish a
+              # draft whose contents this run cannot vouch for.
+              resume="false"
+              if [ "${asset_count}" = "1" ] && [ "${asset_name}" = "${ASSET_NAME}" ]; then
+                draft_dir="$(mktemp -d)"
+                if gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${ASSET_NAME}" --dir "${draft_dir}" 2>/dev/null; then
+                  draft_size="$(wc -c < "${draft_dir}/${ASSET_NAME}" | tr -d ' ')"
+                  draft_digest="sha512-$(openssl dgst -sha512 -binary "${draft_dir}/${ASSET_NAME}" | openssl base64 -A)"
+                  if [ "${draft_size}" = "${local_size}" ] && [ "${draft_digest}" = "${local_digest}" ]; then
+                    resume="true"
+                  fi
+                fi
+              fi
+              if [ "${resume}" != "true" ]; then
+                echo "::error::release ${TAG} is a draft this run cannot vouch for. Recovery: gh release delete ${TAG} --repo ${GITHUB_REPOSITORY} --yes, then rerun this workflow."
+                exit 1
+              fi
+              echo "Release ${TAG} is a draft holding this run's packed bytes; publishing it."
+              gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+              ;;
+            false)
+              if [ "${asset_count}" = "1" ] && [ "${asset_name}" = "${ASSET_NAME}" ]; then
+                echo "Release ${TAG} already carries ${ASSET_NAME}; it is left untouched."
+              elif [ "${asset_count}" = "0" ]; then
+                echo "Release ${TAG} has no assets; attaching ${ASSET_NAME}."
+                gh release upload "${TAG}" "${asset_path}" --repo "${GITHUB_REPOSITORY}"
+              else
+                echo "::error::release ${TAG} carries ${asset_count} asset(s) and not exactly ${ASSET_NAME}; refusing to change a published release. Recovery: gh release view ${TAG} --repo ${GITHUB_REPOSITORY}"
+                jq -r '.assets[] | "  \(.name) state=\(.state) size=\(.size)"' "${before}"
+                exit 1
+              fi
+              ;;
+          esac
+
+      - name: Verify the release is public with exactly the packed asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          asset_path="${GITHUB_WORKSPACE}/dist/${ASSET_NAME}"
+          local_size="$(wc -c < "${asset_path}" | tr -d ' ')"
+          local_digest="sha512-$(openssl dgst -sha512 -binary "${asset_path}" | openssl base64 -A)"
+          after="${RUNNER_TEMP}/release-after.json"
+          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets > "${after}"
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          [ "$(jq -r '.isDraft' "${after}")" = "false" ] || fail "release ${TAG} is not public: it is still a draft."
+          count="$(jq -r '.assets | length' "${after}")"
+          if [ "${count}" != "1" ]; then
+            jq -r '.assets[] | "  \(.name) state=\(.state) size=\(.size)"' "${after}"
+            fail "release ${TAG} holds ${count} assets, not exactly one."
+          fi
+          name="$(jq -r '.assets[0].name' "${after}")"
+          state="$(jq -r '.assets[0].state' "${after}")"
+          size="$(jq -r '.assets[0].size' "${after}")"
+          [ "${name}" = "${ASSET_NAME}" ] || fail "release ${TAG} carries ${name}, not ${ASSET_NAME}."
+          [ "${state}" = "uploaded" ] || fail "asset ${name} is in state ${state}, not uploaded."
+          [ "${size}" = "${local_size}" ] || fail "asset ${name} is ${size} bytes, not the packed ${local_size}."
+          verify_dir="$(mktemp -d)"
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${ASSET_NAME}" --dir "${verify_dir}"
+          remote_size="$(wc -c < "${verify_dir}/${ASSET_NAME}" | tr -d ' ')"
+          remote_digest="sha512-$(openssl dgst -sha512 -binary "${verify_dir}/${ASSET_NAME}" | openssl base64 -A)"
+          [ "${remote_size}" = "${local_size}" ] || fail "the downloaded asset is ${remote_size} bytes, not the packed ${local_size}."
+          [ "${remote_digest}" = "${local_digest}" ] || fail "the downloaded asset does not hold the packed bytes."
           gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets \
-            --jq '.assets[] | "asset \(.name) \(.size) bytes"'
+            --jq '.assets[] | "asset \(.name) \(.size) bytes state=\(.state)"'
+          echo "Release ${TAG} is public with exactly one asset: ${ASSET_NAME}, ${size} bytes, ${local_digest}."
 
       - name: Publish to npm (only when the repository holds an npm token)
         if: steps.npm-token.outputs.present == 'true'
