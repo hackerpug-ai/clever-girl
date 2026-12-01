@@ -272,6 +272,11 @@ function copyOwnObject(raw: Record<string, unknown>): Record<string, unknown> {
   return copy;
 }
 
+function sanitizeResolvedServiceInput(input: unknown): unknown {
+  if (!isPlainObject(input)) return input;
+  return copyOwnObject(input);
+}
+
 function sanitizeConfigInput(input: unknown): unknown {
   if (!isPlainObject(input)) return input;
   const rootCopy = copyOwnObject(input);
@@ -688,15 +693,36 @@ const TimeoutMsSchema = z
   .min(1, { error: "invalid_timeout_ms" })
   .max(MAX_TIMEOUT_MS, { error: "invalid_timeout_ms" });
 
+const ServiceUuidSchema = z
+  .string({ error: "invalid_service_uuid" })
+  .regex(UUID_V4_LOWER_PATTERN, { error: "invalid_service_uuid" });
+
+const ServiceNameSchema = z
+  .string({ error: "invalid_service_name" })
+  .regex(SERVICE_NAME_PATTERN, { error: "invalid_service_name" });
+
+const ActionPrefixSchema = z
+  .string({ error: "invalid_action_prefix" })
+  .regex(ACTION_PREFIX_PATTERN, { error: "invalid_action_prefix" });
+
+const BinaryNameSchema = z
+  .string({ error: "invalid_binary_name" })
+  .regex(BINARY_NAME_PATTERN, { error: "invalid_binary_name" });
+
+const ModulePathSchema = z
+  .string({ error: "invalid_module_path" })
+  .min(1, { error: "invalid_module_path" })
+  .max(512, { error: "invalid_module_path" })
+  .refine((v) => !hasAsciiControl(v), { error: "invalid_module_path" });
+
+const ExportNameSchema = z
+  .string({ error: "invalid_export_name" })
+  .regex(/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/, { error: "invalid_export_name" });
+
 const ServiceInputSchema = z
   .object({
-    uuid: z
-      .string({ error: "invalid_service_uuid" })
-      .regex(UUID_V4_LOWER_PATTERN, { error: "invalid_service_uuid" }),
-    name: z
-      .string({ error: "invalid_service_name" })
-      .regex(SERVICE_NAME_PATTERN, { error: "invalid_service_name" })
-      .optional(),
+    uuid: ServiceUuidSchema,
+    name: ServiceNameSchema.optional(),
     interface: ServiceInterfaceSchema.optional(),
     url: z.unknown().optional(),
     allowLoopbackHttp: StrictBooleanSchema.optional(),
@@ -705,24 +731,10 @@ const ServiceInputSchema = z
     headers: z.unknown().optional(),
     maxResponseBytes: MaxResponseBytesSchema.optional(),
     timeoutMs: TimeoutMsSchema.optional(),
-    actionPrefix: z
-      .string({ error: "invalid_action_prefix" })
-      .regex(ACTION_PREFIX_PATTERN, { error: "invalid_action_prefix" })
-      .optional(),
-    binaryName: z
-      .string({ error: "invalid_binary_name" })
-      .regex(BINARY_NAME_PATTERN, { error: "invalid_binary_name" })
-      .optional(),
-    module: z
-      .string({ error: "invalid_module_path" })
-      .min(1, { error: "invalid_module_path" })
-      .max(512, { error: "invalid_module_path" })
-      .refine((v) => !hasAsciiControl(v), { error: "invalid_module_path" })
-      .optional(),
-    exportName: z
-      .string({ error: "invalid_export_name" })
-      .regex(/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/, { error: "invalid_export_name" })
-      .optional(),
+    actionPrefix: ActionPrefixSchema.optional(),
+    binaryName: BinaryNameSchema.optional(),
+    module: ModulePathSchema.optional(),
+    exportName: ExportNameSchema.optional(),
   })
   .strict();
 
@@ -745,15 +757,242 @@ const ConfigInputSchema = z
         error: "invalid_user_agent",
       })
       .optional(),
-    binaryName: z
-      .string({ error: "invalid_binary_name" })
-      .regex(BINARY_NAME_PATTERN, { error: "invalid_binary_name" })
-      .optional(),
+    binaryName: BinaryNameSchema.optional(),
     services: z
       .array(ServiceInputSchema, { error: "empty_services" })
       .min(1, { error: "empty_services" }),
   })
   .strict();
+
+function inspectResolvedSource(
+  raw: unknown,
+  ctx: z.RefinementCtx,
+  path: readonly (string | number)[],
+  options: {
+    readonly allowOptional: boolean;
+    readonly invalidLiteralValueCode: ConfigRefusalCode;
+  },
+): RawValueOrRef | null {
+  if (!isPlainObject(raw)) {
+    addCodeIssue(ctx, path, "invalid_value_or_ref");
+    return null;
+  }
+
+  const kind = Object.hasOwn(raw, "kind") ? raw.kind : undefined;
+  if (kind !== "value" && kind !== "ref") {
+    addCodeIssue(ctx, path, "invalid_value_or_ref");
+    return null;
+  }
+
+  const hasValue = Object.hasOwn(raw, "value");
+  const hasRef = Object.hasOwn(raw, "ref");
+  if (hasValue && hasRef) {
+    addCodeIssue(ctx, path, "ambiguous_value_or_ref");
+    return null;
+  }
+
+  let hasInvalidKey = false;
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (key === "kind") continue;
+    if (kind === "value" && key === "value") continue;
+    if (kind === "ref" && (key === "ref" || (options.allowOptional && key === "optional"))) {
+      continue;
+    }
+    addCodeIssue(ctx, [...path, sanitizeFieldSegment(key)], "unknown_field");
+    hasInvalidKey = true;
+  }
+  if (hasInvalidKey) return null;
+
+  if (kind === "ref") {
+    const refVal = hasRef ? raw.ref : undefined;
+    if (typeof refVal !== "string" || !ENV_VAR_NAME_PATTERN.test(refVal)) {
+      addCodeIssue(ctx, path, "invalid_env_var_name");
+      return null;
+    }
+    if (options.allowOptional) {
+      const optVal = Object.hasOwn(raw, "optional") ? raw.optional : undefined;
+      if (typeof optVal !== "boolean") {
+        addCodeIssue(ctx, [...path, "optional"], "invalid_boolean");
+        return null;
+      }
+      return { kind: "ref", ref: refVal, optional: optVal };
+    }
+    return { kind: "ref", ref: refVal, optional: false };
+  }
+
+  const val = hasValue ? raw.value : undefined;
+  if (typeof val !== "string") {
+    addCodeIssue(ctx, path, options.invalidLiteralValueCode);
+    return null;
+  }
+  return { kind: "value", value: val };
+}
+
+function inspectResolvedUrlSource(
+  raw: unknown,
+  ctx: z.RefinementCtx,
+  allowLoopbackHttp: boolean,
+): ResolvedValueSource | undefined {
+  if (raw === undefined) {
+    addCodeIssue(ctx, ["url"], "missing_service_url");
+    return undefined;
+  }
+  const parsed = inspectResolvedSource(raw, ctx, ["url"], {
+    allowOptional: false,
+    invalidLiteralValueCode: "invalid_url",
+  });
+  if (parsed === null) return undefined;
+  if (parsed.kind === "ref") {
+    return { kind: "ref", ref: parsed.ref };
+  }
+  const check = parseDestinationUrl(parsed.value);
+  if (!check.ok) {
+    addCodeIssue(ctx, ["url"], check.code);
+    return undefined;
+  }
+  const transportErr = transportRefusal(check.transport, allowLoopbackHttp);
+  if (transportErr !== null) {
+    addCodeIssue(ctx, ["url"], transportErr);
+    return undefined;
+  }
+  return { kind: "value", value: check.url };
+}
+
+function inspectResolvedAuthSource(
+  raw: unknown,
+  ctx: z.RefinementCtx,
+  path: readonly (string | number)[],
+): ResolvedValueSource | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = inspectResolvedSource(raw, ctx, path, {
+    allowOptional: false,
+    invalidLiteralValueCode: "invalid_value_or_ref",
+  });
+  if (parsed === null) return undefined;
+  if (parsed.kind === "ref") {
+    return { kind: "ref", ref: parsed.ref };
+  }
+  const err = validateAuthTokenString(parsed.value);
+  if (err !== null) {
+    addCodeIssue(ctx, path, err);
+    return undefined;
+  }
+  return { kind: "value", value: parsed.value };
+}
+
+function inspectResolvedOperationAuth(
+  raw: unknown,
+  ctx: z.RefinementCtx,
+): Readonly<Record<string, ResolvedValueSource | null>> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    addCodeIssue(ctx, ["operationAuth"], "invalid_config");
+    return undefined;
+  }
+  const normalized: Record<string, ResolvedValueSource | null> = {};
+  for (const opKey of Object.getOwnPropertyNames(raw)) {
+    if (!OPERATION_KEY_PATTERN.test(opKey) || FORBIDDEN_RECORD_KEYS.has(opKey)) {
+      addCodeIssue(ctx, ["operationAuth"], "invalid_operation_name");
+      continue;
+    }
+    const entry = raw[opKey];
+    if (entry === null) {
+      normalized[opKey] = null;
+      continue;
+    }
+    if (entry === undefined) {
+      addCodeIssue(ctx, ["operationAuth", opKey], "invalid_value_or_ref");
+      continue;
+    }
+    const resolved = inspectResolvedAuthSource(entry, ctx, ["operationAuth", opKey]);
+    if (resolved !== undefined) {
+      normalized[opKey] = resolved;
+    }
+  }
+  return normalized;
+}
+
+function inspectResolvedHeaders(
+  raw: unknown,
+  ctx: z.RefinementCtx,
+): Readonly<Record<string, ResolvedHeaderSource>> {
+  const normalized: Record<string, ResolvedHeaderSource> = {};
+  if (!isPlainObject(raw)) {
+    addCodeIssue(ctx, ["headers"], "invalid_config");
+    return normalized;
+  }
+  const seenLower = new Set<string>();
+  for (const name of Object.getOwnPropertyNames(raw)) {
+    const nameRefusal = refuseHeaderName(name, seenLower);
+    if (nameRefusal !== null) {
+      const { code, segment } = nameRefusal;
+      addCodeIssue(ctx, segment === undefined ? ["headers"] : ["headers", segment], code);
+      continue;
+    }
+    const parsed = inspectResolvedSource(raw[name], ctx, ["headers", name], {
+      allowOptional: true,
+      invalidLiteralValueCode: "invalid_value_or_ref",
+    });
+    if (parsed === null) continue;
+    if (parsed.kind === "ref") {
+      normalized[name] = { kind: "ref", ref: parsed.ref, optional: parsed.optional };
+      continue;
+    }
+    const valueError = validateHeaderValueString(parsed.value);
+    if (valueError !== null) {
+      addCodeIssue(ctx, ["headers", name], valueError);
+      continue;
+    }
+    normalized[name] = { kind: "value", value: parsed.value };
+  }
+  return normalized;
+}
+
+const ResolvedServiceBaseSchema = z
+  .object({
+    uuid: ServiceUuidSchema,
+    name: ServiceNameSchema.optional(),
+    interface: ServiceInterfaceSchema,
+    url: z.unknown(),
+    allowLoopbackHttp: StrictBooleanSchema.optional(),
+    auth: z.unknown().optional(),
+    operationAuth: z.unknown().optional(),
+    headers: z.unknown(),
+    maxResponseBytes: MaxResponseBytesSchema,
+    timeoutMs: TimeoutMsSchema,
+    actionPrefix: ActionPrefixSchema.optional(),
+    binaryName: BinaryNameSchema.optional(),
+    module: ModulePathSchema.optional(),
+    exportName: ExportNameSchema.optional(),
+  })
+  .strict();
+
+const ResolvedServiceSchema = ResolvedServiceBaseSchema.transform(
+  (data, ctx): ResolvedServiceConfig => {
+    const allowLoopbackHttp = data.allowLoopbackHttp === true;
+    const url = inspectResolvedUrlSource(data.url, ctx, allowLoopbackHttp);
+    const headers = inspectResolvedHeaders(data.headers, ctx);
+    const auth = inspectResolvedAuthSource(data.auth, ctx, ["auth"]);
+    const operationAuth = inspectResolvedOperationAuth(data.operationAuth, ctx);
+
+    return {
+      uuid: data.uuid,
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      interface: data.interface,
+      url: url ?? { kind: "value", value: "" },
+      allowLoopbackHttp,
+      ...(auth !== undefined ? { auth } : {}),
+      ...(operationAuth !== undefined ? { operationAuth } : {}),
+      headers,
+      maxResponseBytes: data.maxResponseBytes,
+      timeoutMs: data.timeoutMs,
+      ...(data.actionPrefix !== undefined ? { actionPrefix: data.actionPrefix } : {}),
+      ...(data.binaryName !== undefined ? { binaryName: data.binaryName } : {}),
+      ...(data.module !== undefined ? { module: data.module } : {}),
+      ...(data.exportName !== undefined ? { exportName: data.exportName } : {}),
+    };
+  },
+);
 
 function mergeResolvedHeaders(
   general: Readonly<Record<string, ResolvedHeaderSource>>,
@@ -988,18 +1227,25 @@ function readOwnEnvEntry(env: Readonly<Record<string, unknown>>, name: string): 
 }
 
 /**
- * Resolves a validated service configuration against runtime environment variables,
- * re-enforcing URL pinning, header CRLF/Authorization prohibitions, and TLS checks.
+ * Re-checks a validated service against the private strict validated-service
+ * schema before any environment lookup, URL building or header handling, then
+ * resolves runtime environment references and enforces TLS checks.
  */
 export function resolveServiceRequestConfig(
   service: ResolvedServiceConfig,
   options: ResolveServiceRequestOptions = {},
 ): ResolvedServiceRequestResult {
+  const parsedService = ResolvedServiceSchema.safeParse(sanitizeResolvedServiceInput(service));
+  if (!parsedService.success) {
+    return { ok: false, issues: toConfigRefusals(parsedService.error) };
+  }
+  const validatedService = parsedService.data;
+
   const rawEnv = readOwnProperty(options, "env");
   const env: Readonly<Record<string, unknown>> = isPlainObject(rawEnv) ? rawEnv : process.env;
   const rawOperation = readOwnProperty(options, "operation");
   const operation = typeof rawOperation === "string" ? rawOperation : undefined;
-  const allowLoopbackHttp = readOwnTrueFlag(service, "allowLoopbackHttp");
+  const allowLoopbackHttp = validatedService.allowLoopbackHttp;
   const issues: ConfigRefusal[] = [];
 
   const tlsSetting = readOwnEnvEntry(env, "NODE_TLS_REJECT_UNAUTHORIZED");
@@ -1007,80 +1253,52 @@ export function resolveServiceRequestConfig(
     issues.push(refusal("tls_verification_disabled", "env.NODE_TLS_REJECT_UNAUTHORIZED"));
   }
 
-  // Runtime literals and resolved env references go through the same parse,
-  // canonical size cap and transport rule as config values.
-  let rawUrl: string | undefined;
-  if (service.url.kind === "value") {
-    rawUrl = service.url.value;
+  let resolvedUrl = "";
+  if (validatedService.url.kind === "value") {
+    resolvedUrl = validatedService.url.value;
   } else {
-    const envUrl = readOwnEnvEntry(env, service.url.ref);
+    const envUrl = readOwnEnvEntry(env, validatedService.url.ref);
     if (envUrl.state === "missing") {
       issues.push(refusal("missing_env_var", "url"));
     } else if (envUrl.state === "non_string") {
       issues.push(refusal("invalid_url", "url"));
     } else {
-      rawUrl = envUrl.value;
-    }
-  }
-  let resolvedUrl = "";
-  if (rawUrl !== undefined) {
-    const check = validateDestinationUrl(rawUrl, { allowLoopbackHttp });
-    if (check.ok) {
-      resolvedUrl = check.url;
-    } else {
-      issues.push(refusal(check.code, "url"));
+      const check = validateDestinationUrl(envUrl.value, { allowLoopbackHttp });
+      if (check.ok) {
+        resolvedUrl = check.url;
+      } else {
+        issues.push(refusal(check.code, "url"));
+      }
     }
   }
 
   const headers: Record<string, string> = {};
-  if (isPlainObject(service.headers)) {
-    const seenLower = new Set<string>();
-    for (const name of Object.getOwnPropertyNames(service.headers)) {
-      const nameRefusal = refuseHeaderName(name, seenLower);
-      if (nameRefusal !== null) {
-        const { code, segment } = nameRefusal;
-        issues.push(refusal(code, segment === undefined ? "headers" : `headers.${segment}`));
-        continue;
-      }
-      const source = service.headers[name];
-      if (source === undefined) continue;
-
-      if (source.kind === "value") {
-        const err = validateHeaderValueString(source.value);
+  for (const [name, source] of Object.entries(validatedService.headers)) {
+    if (source.kind === "value") {
+      headers[name] = source.value;
+    } else {
+      const envHeader = readOwnEnvEntry(env, source.ref);
+      if (envHeader.state === "missing") {
+        if (!source.optional) {
+          issues.push(refusal("missing_env_var", `headers.${name}`));
+        }
+      } else if (envHeader.state === "non_string") {
+        issues.push(refusal("invalid_header_value", `headers.${name}`));
+      } else {
+        const err = validateHeaderValueString(envHeader.value);
         if (err !== null) {
           issues.push(refusal(err, `headers.${name}`));
         } else {
-          headers[name] = source.value;
-        }
-      } else {
-        const envHeader = readOwnEnvEntry(env, source.ref);
-        if (envHeader.state === "missing") {
-          if (!source.optional) {
-            issues.push(refusal("missing_env_var", `headers.${name}`));
-          }
-        } else if (envHeader.state === "non_string") {
-          issues.push(refusal("invalid_header_value", `headers.${name}`));
-        } else {
-          const err = validateHeaderValueString(envHeader.value);
-          if (err !== null) {
-            issues.push(refusal(err, `headers.${name}`));
-          } else {
-            headers[name] = envHeader.value;
-          }
+          headers[name] = envHeader.value;
         }
       }
     }
   }
 
-  const authSource = resolveServiceAuthSource(service, operation);
+  const authSource = resolveServiceAuthSource(validatedService, operation);
   if (authSource !== undefined) {
     if (authSource.kind === "value") {
-      const err = validateAuthTokenString(authSource.value);
-      if (err !== null) {
-        issues.push(refusal(err, "auth"));
-      } else {
-        headers.Authorization = `Bearer ${authSource.value}`;
-      }
+      headers.Authorization = `Bearer ${authSource.value}`;
     } else {
       const envAuth = readOwnEnvEntry(env, authSource.ref);
       if (envAuth.state === "missing") {

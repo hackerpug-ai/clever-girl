@@ -2066,11 +2066,351 @@ describe("canonical URL size parity and name-first runtime header checks", () =>
       issues: [{ code: "duplicate_header_name", field: "headers.x-tenant" }],
     });
 
-    // A valid name with an undefined value is still omitted, as before.
+    // A valid name with an undefined source is refused by the strict validated-service boundary.
     const optionalGap: Record<string, ResolvedHeaderSource> = {};
     Object.defineProperty(optionalGap, "X-Trace", { value: undefined, enumerable: true });
-    const omitted = resolveServiceRequestConfig({ ...base, headers: optionalGap }, { env: {} });
-    expect(omitted.ok).toBe(true);
-    if (omitted.ok) expect(Object.hasOwn(omitted.headers, "X-Trace")).toBe(false);
+    expect(
+      summarizeRequest(resolveServiceRequestConfig({ ...base, headers: optionalGap }, { env: {} })),
+    ).toEqual({
+      ok: false,
+      issues: [{ code: "invalid_value_or_ref", field: "headers.X-Trace" }],
+    });
+  });
+});
+
+describe("runtime resolver validated-service trust boundary", () => {
+  test("resolves a validated service and refuses post-validation copies before any environment lookup", () => {
+    const uuid = makeUuidV4();
+    const validated = pkgEntry.validateConfig({
+      mode: "bundled",
+      url: "https://example.com/trpc",
+      services: [{ uuid }],
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    const service = validated.config.services[0];
+    expect(service).toBeDefined();
+    if (!service) return;
+
+    // Unaltered service resolves cleanly with empty env and hits the live TLS check with NODE_TLS_REJECT_UNAUTHORIZED=0.
+    const resolvedClean = pkgEntry.resolveServiceRequestConfig(service, { env: {} });
+    expect(resolvedClean.ok).toBe(true);
+    if (resolvedClean.ok) {
+      expect(resolvedClean.url).toBe("https://example.com/trpc");
+      const headerKeys = Object.keys(resolvedClean.headers).map((k) => k.toLowerCase());
+      expect(headerKeys).not.toContain("authorization");
+    }
+
+    const resolvedTlsDisabled = pkgEntry.resolveServiceRequestConfig(service, {
+      env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+    });
+    expect(resolvedTlsDisabled.ok).toBe(false);
+    if (!resolvedTlsDisabled.ok) {
+      expect(resolvedTlsDisabled.issues).toEqual([
+        expect.objectContaining({
+          code: "tls_verification_disabled",
+          field: "env.NODE_TLS_REJECT_UNAUTHORIZED",
+        }),
+      ]);
+    }
+
+    // Four copies altered after validation:
+    // (i) literal url source with value key omitted
+    const omittedUrlSource = { kind: "value" };
+    expect(Object.hasOwn(omittedUrlSource, "value")).toBe(false);
+    const copyOmittedUrlValue = {
+      ...service,
+      url: omittedUrlSource,
+    } as unknown as ResolvedServiceConfig;
+
+    // (ii) literal url source with own value: undefined
+    const undefinedUrlSource = { kind: "value", value: undefined };
+    expect(Object.hasOwn(undefinedUrlSource, "value")).toBe(true);
+    const copyUndefinedUrlValue = {
+      ...service,
+      url: undefinedUrlSource,
+    } as unknown as ResolvedServiceConfig;
+
+    // (iii) added own key `injected: true`
+    const copyInjectedKey = {
+      ...service,
+      injected: true,
+    } as unknown as ResolvedServiceConfig;
+    expect(Object.hasOwn(copyInjectedKey, "injected")).toBe(true);
+
+    // (iv) headers holding own entry `X-Trace` with an undefined source
+    const headersWithUndefined: Record<string, unknown> = { "X-Trace": undefined };
+    expect(Object.hasOwn(headersWithUndefined, "X-Trace")).toBe(true);
+    const copyUndefinedHeader = {
+      ...service,
+      headers: headersWithUndefined,
+    } as unknown as ResolvedServiceConfig;
+
+    const alteredCases = [
+      {
+        label: "(i) omitted literal url value",
+        input: copyOmittedUrlValue,
+        expected: { code: "invalid_url", field: "url" },
+      },
+      {
+        label: "(ii) undefined literal url value",
+        input: copyUndefinedUrlValue,
+        expected: { code: "invalid_url", field: "url" },
+      },
+      {
+        label: "(iii) added own key injected",
+        input: copyInjectedKey,
+        expected: { code: "unknown_field", field: "injected" },
+      },
+      {
+        label: "(iv) header X-Trace with undefined source",
+        input: copyUndefinedHeader,
+        expected: { code: "invalid_value_or_ref", field: "headers.X-Trace" },
+      },
+    ] as const;
+
+    const environments: readonly {
+      readonly name: string;
+      readonly env: Readonly<Record<string, string | undefined>>;
+    }[] = [
+      { name: "empty", env: {} },
+      { name: "tls_disabled", env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" } },
+    ];
+
+    for (const { name, env } of environments) {
+      for (const { label, input, expected } of alteredCases) {
+        const result = pkgEntry.resolveServiceRequestConfig(input, { env });
+        expect({ env: name, label, ok: result.ok }).toEqual({ env: name, label, ok: false });
+        if (!result.ok) {
+          const compact = result.issues.map(({ code, field }) => ({ code, field }));
+          expect({ env: name, label, issues: compact }).toEqual({
+            env: name,
+            label,
+            issues: [expected],
+          });
+          expect(
+            result.issues.some(
+              (issue) =>
+                issue.code === "tls_verification_disabled" || issue.code === "missing_env_var",
+            ),
+          ).toBe(false);
+        }
+      }
+    }
+  });
+
+  test("keeps the validated-service schema private, accepts full validated services, and enforces own-property strict rules before env reads", () => {
+    expect(Object.hasOwn(pkgEntry, "ResolvedServiceSchema")).toBe(false);
+    expect(Object.hasOwn(configModule, "ResolvedServiceSchema")).toBe(false);
+
+    const uuid = makeUuidV4();
+    const token = makeRuntimeToken("fullsvc");
+    const fullValidated = pkgEntry.validateConfig({
+      mode: "unbundled",
+      interface: "openapi",
+      allowLoopbackHttp: true,
+      url: "http://127.0.0.1:8787/api",
+      auth: { ref: "FULL_SVC_TOKEN" },
+      headers: {
+        "X-Static": { value: "static-ok" },
+        "X-Opt": { ref: "FULL_SVC_OPT", optional: true },
+        "X-Req": { ref: "FULL_SVC_REQ" },
+      },
+      maxResponseBytes: 128 * 1024,
+      timeoutMs: 15_000,
+      services: [
+        {
+          uuid,
+          name: "billing-api",
+          actionPrefix: "billing",
+          binaryName: "billing-client",
+          module: "./src/billing.ts",
+          exportName: "billingApp",
+          operationAuth: {
+            health: null,
+            charge: { ref: "CHARGE_TOKEN" },
+          },
+        },
+      ],
+    });
+    expect(fullValidated.ok).toBe(true);
+    if (!fullValidated.ok) return;
+    const fullService = fullValidated.config.services[0];
+    expect(fullService).toBeDefined();
+    if (!fullService) return;
+
+    const fullResolved = pkgEntry.resolveServiceRequestConfig(fullService, {
+      env: { FULL_SVC_TOKEN: token, FULL_SVC_REQ: "req-val" },
+    });
+    expect(fullResolved.ok).toBe(true);
+    if (fullResolved.ok) {
+      expect(fullResolved.url).toBe("http://127.0.0.1:8787/api");
+      expect(fullResolved.headers.Authorization).toBe(`Bearer ${token}`);
+      expect(fullResolved.headers["X-Static"]).toBe("static-ok");
+      expect(fullResolved.headers["X-Req"]).toBe("req-val");
+      expect(fullResolved.headers["X-Opt"]).toBeUndefined();
+    }
+
+    // Inherited unknown keys on the service count as absent and do not block resolution.
+    const withInheritedExtra = Object.assign(Object.create({ injected: true }), fullService);
+    const inheritedExtraResult = pkgEntry.resolveServiceRequestConfig(withInheritedExtra, {
+      env: { FULL_SVC_TOKEN: token, FULL_SVC_REQ: "req-val" },
+    });
+    expect(inheritedExtraResult.ok).toBe(true);
+
+    // Non-enumerable own unknown key on the service IS refused before any env lookup.
+    const withNonEnumExtra = { ...fullService };
+    Object.defineProperty(withNonEnumExtra, "injected", { value: true, enumerable: false });
+    const nonEnumExtraResult = pkgEntry.resolveServiceRequestConfig(withNonEnumExtra, {
+      env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+    });
+    expect(nonEnumExtraResult.ok).toBe(false);
+    if (!nonEnumExtraResult.ok) {
+      expect(nonEnumExtraResult.issues.map(({ code, field }) => ({ code, field }))).toEqual([
+        { code: "unknown_field", field: "injected" },
+      ]);
+    }
+
+    // Prototype-only url.value counts as absent and is refused with invalid_url before env reads.
+    const protoUrlSource = Object.assign(Object.create({ value: "https://example.com/trpc" }), {
+      kind: "value",
+    });
+    const protoUrlResult = pkgEntry.resolveServiceRequestConfig(
+      { ...fullService, url: protoUrlSource } as unknown as ResolvedServiceConfig,
+      { env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" } },
+    );
+    expect(protoUrlResult.ok).toBe(false);
+    if (!protoUrlResult.ok) {
+      expect(protoUrlResult.issues.map(({ code, field }) => ({ code, field }))).toEqual([
+        { code: "invalid_url", field: "url" },
+      ]);
+    }
+
+    // Other invalid validated-service fields are all refused by the strict schema before env reads.
+    const tlsOffEnv = { NODE_TLS_REJECT_UNAUTHORIZED: "0" };
+    const secretVal = makeRuntimeToken("strictsec");
+    const protoHeaderOptional = Object.assign(Object.create({ optional: true }), {
+      kind: "ref",
+      ref: "HDR_ENV",
+    });
+
+    const malformedCases = [
+      {
+        label: "null service",
+        input: null as unknown as ResolvedServiceConfig,
+        expected: { code: "invalid_config", field: "$" },
+      },
+      {
+        label: "invalid uuid",
+        input: { ...fullService, uuid: "not-a-uuid" },
+        expected: { code: "invalid_service_uuid", field: "uuid" },
+      },
+      {
+        label: "invalid interface",
+        input: { ...fullService, interface: "grpc" } as unknown as ResolvedServiceConfig,
+        expected: { code: "invalid_interface", field: "interface" },
+      },
+      {
+        label: "missing url",
+        input: { ...fullService, url: undefined } as unknown as ResolvedServiceConfig,
+        expected: { code: "missing_service_url", field: "url" },
+      },
+      {
+        label: "unknown key inside url source",
+        input: {
+          ...fullService,
+          url: { kind: "value", value: "https://example.com/trpc", extra: 1 },
+        } as unknown as ResolvedServiceConfig,
+        expected: { code: "unknown_field", field: "url.extra" },
+      },
+      {
+        label: "invalid url env ref name",
+        input: {
+          ...fullService,
+          url: { kind: "ref", ref: "123-BAD" },
+        } as unknown as ResolvedServiceConfig,
+        expected: { code: "invalid_env_var_name", field: "url" },
+      },
+      {
+        label: "own non-boolean allowLoopbackHttp",
+        input: { ...fullService, allowLoopbackHttp: "true" } as unknown as ResolvedServiceConfig,
+        expected: { code: "invalid_boolean", field: "allowLoopbackHttp" },
+      },
+      {
+        label: "non-object headers",
+        input: { ...fullService, headers: null } as unknown as ResolvedServiceConfig,
+        expected: { code: "invalid_config", field: "headers" },
+      },
+      {
+        label: "header ref with inherited-only optional",
+        input: {
+          ...fullService,
+          headers: { "X-Opt": protoHeaderOptional },
+        } as unknown as ResolvedServiceConfig,
+        expected: { code: "invalid_boolean", field: "headers.X-Opt.optional" },
+      },
+      {
+        label: "header literal with CRLF",
+        input: {
+          ...fullService,
+          headers: { "X-Bad": { kind: "value", value: `ok\r\nX-Leak: ${secretVal}` } },
+        },
+        expected: { code: "header_crlf_forbidden", field: "headers.X-Bad" },
+      },
+      {
+        label: "auth literal with CRLF",
+        input: {
+          ...fullService,
+          auth: { kind: "value", value: `${secretVal}\r\nX-Leak: 1` },
+        },
+        expected: { code: "auth_crlf_forbidden", field: "auth" },
+      },
+      {
+        label: "auth literal with omitted value",
+        input: {
+          ...fullService,
+          auth: { kind: "value" },
+        } as unknown as ResolvedServiceConfig,
+        expected: { code: "invalid_value_or_ref", field: "auth" },
+      },
+      {
+        label: "operationAuth with undefined entry",
+        input: {
+          ...fullService,
+          operationAuth: { bind: undefined },
+        } as unknown as ResolvedServiceConfig,
+        expected: { code: "invalid_value_or_ref", field: "operationAuth.bind" },
+      },
+      {
+        label: "operationAuth with invalid op name",
+        input: {
+          ...fullService,
+          operationAuth: { "bad op": null },
+        },
+        expected: { code: "invalid_operation_name", field: "operationAuth" },
+      },
+      {
+        label: "invalid maxResponseBytes",
+        input: { ...fullService, maxResponseBytes: 0 },
+        expected: { code: "invalid_max_response_bytes", field: "maxResponseBytes" },
+      },
+      {
+        label: "invalid timeoutMs",
+        input: { ...fullService, timeoutMs: -1 },
+        expected: { code: "invalid_timeout_ms", field: "timeoutMs" },
+      },
+    ] as const;
+
+    for (const { label, input, expected } of malformedCases) {
+      const res = pkgEntry.resolveServiceRequestConfig(input, { env: tlsOffEnv });
+      expect({ label, ok: res.ok }).toEqual({ label, ok: false });
+      if (!res.ok) {
+        expect(JSON.stringify(res)).not.toContain(secretVal);
+        expect({
+          label,
+          issues: res.issues.map(({ code, field }) => ({ code, field })),
+        }).toEqual({ label, issues: [expected] });
+      }
+    }
   });
 });
