@@ -85,8 +85,13 @@ function sha256Hex(content: string): string {
 }
 
 function sanitizeBinaryName(name: string): string {
-  const cleaned = name.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^-+|-+$/g, "");
-  return cleaned.length > 0 ? cleaned.slice(0, 128) : DEFAULT_BINARY_NAME;
+  const cleaned = name.replace(/[^A-Za-z0-9._-]/g, "-");
+  // Trim by index: a regex such as /-+$/ takes quadratic time on a long run of dashes.
+  let start = 0;
+  let end = cleaned.length;
+  while (cleaned[start] === "-") start += 1;
+  while (end > start && cleaned[end - 1] === "-") end -= 1;
+  return end > start ? cleaned.slice(start, Math.min(end, start + 128)) : DEFAULT_BINARY_NAME;
 }
 
 async function loadServiceExport(
