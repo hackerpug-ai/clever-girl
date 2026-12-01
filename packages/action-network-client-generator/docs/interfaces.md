@@ -24,15 +24,17 @@ each procedure it reads:
 - the output schema, when the procedure declares one;
 - the metadata `title`, `description`, `keywords` and `actionName`.
 
-The operation name is the procedure name, including a dot for a nested procedure. A Rex action
-name has two parts joined by `_`: the service prefix and the operation segment. The service prefix
-is the service's `actionPrefix`, its `name`, or the first 8 characters of its `uuid`. The operation
-segment is the metadata `actionName` when present, otherwise the procedure name. The generator
-normalizes either source the same way: a camelCase boundary becomes `_`, the text becomes lowercase,
-every other run of non-alphanumeric characters becomes one `_`, leading and trailing `_` are
-removed, and the result is truncated to 64 characters, or `operation` when nothing remains. The
-prefix is added in every case, including when metadata supplies `actionName`. A procedure with no
-metadata gets a title made from its name.
+The operation name is the procedure name, including a dot for a nested procedure. Every Rex action
+name is `<service prefix>_<operation segment>`, even when tRPC metadata supplies `actionName`. The
+prefix is the service's `actionPrefix`, its `name`, or the first 8 characters of its `uuid`. The
+segment is the tRPC metadata `actionName` when present, otherwise the operation name; OpenAPI always
+uses the operation name.
+
+One rule normalizes both parts, in this order: put `_` between a lowercase letter or digit and the
+uppercase letter after it; change the text to lowercase; change each run of characters other than
+`a-z` and `0-9` to one `_`; remove leading and trailing `_`; cut to 64 characters; remove trailing
+`_` again; use `operation` when nothing is left. Service `my-service` and procedure `getUser` give
+`my_service_get_user`. A procedure with no metadata gets a title made from its name.
 
 ### How a call is sent
 
@@ -52,11 +54,16 @@ The client sets `User-Agent` from `userAgent`, adds the resolver's headers (incl
 ### How a reply is read
 
 A tRPC reply must be a JSON object with `result.data` or `error`. The client parses the body,
-validates `result.data` against the declared output schema, and returns the parsed object, so extra
-keys the schema does not describe survive. The reply is parsed and re-serialized as JSON, so number
-formatting on the wire is not preserved: a service that sends `1.0` produces `1`. An `error` reply
-becomes `service_error` with a reason taken from `error.data.code` or `error.code`. A non-JSON body
-or a missing `result.data` becomes `invalid_response`.
+validates `result.data` against the declared output schema, and returns the parsed value. The
+compiled program parses the reply and prints it as JSON again, so number formatting on the wire is
+not preserved: `1.0` becomes `1`.
+
+Extra reply keys are kept only when the reply passes output validation: the operation has no output
+schema, or its embedded schema allows additional properties. A tRPC `.output(z.object({ ... }))` is
+embedded with `additionalProperties: false`, so a reply with an extra key is refused with
+`invalid_response` and the reason `output_validation`. An `error` reply becomes `service_error` with
+a reason taken from `error.data.code` or `error.code`. A non-JSON body or a missing `result.data`
+becomes `invalid_response`.
 
 ## OpenAPI through `@hono/zod-openapi` (alternative)
 
@@ -69,9 +76,12 @@ paths it returns.
 
 - Paths and the methods `GET`, `POST`, `PUT`, `PATCH` and `DELETE` become operations. Other methods
   are ignored.
-- The operation name is `operationId`, or the generated name when `operationId` is absent: the
-  lowercase HTTP method, `_`, and the path with braces removed and slashes replaced by `_`. The
-  path `/items/{id}` produces `get_items_id`; the path `/` produces `get_root`.
+- The operation name is `operationId`, or the generated name when `operationId` is absent or blank:
+  the lowercase HTTP method, `_`, and the path's non-empty segments with braces removed, joined by
+  `_`; a path with no segments uses `root`. For `GET`, `/` produces `get_root`, `/items/` produces
+  `get_items`, and `/items/{id}` produces `get_items_id`. The operation name itself is not
+  normalized: `GET /user-profile/{userId}` has the operation name `get_user-profile_userId` and the
+  action segment `get_user_profile_user_id`.
 - The title is `summary`; the description is `description`; the keywords are `operationId` or the
   operation name.
 - Path, query and header parameters, plus a JSON request body, become one Zod object for the
@@ -106,11 +116,12 @@ parameter is ignored when the contract is read, and the route still gets an acti
 
 - The program stores each operation's input and output schemas as JSON Schema. At startup it
   converts them back to Zod. When that conversion fails, the affected side is left unconstrained
-  and is not validated; the call still runs. In particular, an output schema that cannot be
-  converted at build time is dropped, so replies for that operation are not validated. Generation
-  does not stop for a schema it cannot convert.
-- An input schema that cannot be serialized to JSON Schema at all fails generation with
-  `generation_failed`.
+  and is not validated; the call still runs.
+- In the OpenAPI interface, a parameter or request body schema that Zod cannot convert, such as one
+  with `if` and `then`, stops the build with `contract_read_failed`. A response schema that Zod
+  cannot convert is dropped, so replies for that operation are not validated.
+- A tRPC input schema that cannot be serialized to JSON Schema at all fails generation with
+  `generation_failed`; a tRPC output schema that cannot be serialized is dropped.
 - In unbundled mode the builder still writes one combined `actions.lua` that declares the actions
   for every service. Each service's actions call that service's own program, so the program must
   exist at the path recorded in the Lua file. The repository's tests call unbundled programs

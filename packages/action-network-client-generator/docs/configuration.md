@@ -32,7 +32,7 @@ A refused configuration returns an `issues` array. Each issue has a `code`, a `f
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `mode` | `"bundled"` or `"unbundled"` | required | `bundled` writes one program for every service; `unbundled` writes one program per service. |
+| `mode` | `"bundled"` or `"unbundled"` | required | `bundled` writes one program that serves every service; `unbundled` writes one program per service. |
 | `interface` | `"trpc"` or `"openapi"` | `"trpc"` | The interface used by services that do not set their own. `"openapi"` is the alternative. |
 | `url` | string, `{ value }`, or `{ ref }` | none | The destination used by services that do not set their own `url`. |
 | `allowLoopbackHttp` | boolean | `false` | Permits `http://` URLs on loopback hosts. |
@@ -59,10 +59,17 @@ A refused configuration returns an `issues` array. Each issue has a `code`, a `f
 | `headers` | object | `{}` | Service headers; a name here replaces a top-level header with the same name. |
 | `maxResponseBytes` | integer, 1 to 67108864 | top-level value | Reply size ceiling for this service. |
 | `timeoutMs` | integer, 1 to 300000 | top-level value | Request timeout for this service. |
-| `actionPrefix` | `[a-z0-9][a-z0-9_]{0,63}` | `name`, else the first 8 characters of `uuid` | Prefix of every Rex action name for this service. |
-| `binaryName` | filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` | `<top-level binaryName>-<name>`, or `<top-level binaryName>-<first 8 uuid characters>` when `name` is unset | Program name in unbundled mode. The top-level `binaryName` defaults to `action-network-client`. |
+| `actionPrefix` | `[a-z0-9][a-z0-9_]{0,63}` | `name`, else the first 8 characters of `uuid` | Prefix of every Rex action name for this service. The prefix is normalized with the operation segment by one rule; see [docs/interfaces.md](interfaces.md). |
+| `binaryName` | filename matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` | `<top-level binaryName>-<name>`, or `<top-level binaryName>-<first 8 uuid characters>` when `name` is unset | Program name in unbundled mode. A service's own value replaces the whole generated name. |
 | `module` | non-empty string, at most 512 characters, no control characters | none | Module that exports the router or app. Required at build time. |
-| `exportName` | string matching `[A-Za-z_$][A-Za-z0-9_$]{0,127}` | `"default"` | Named export to read. If the module has no such export, the builder tries `router`, then `app`. |
+| `exportName` | string of 1 to 128 ASCII characters matching `[A-Za-z_$][A-Za-z0-9_$]{0,127}` | `"default"` | Named export to read. The builder reads this export (`default` when the field is unset), then tries `router`, then `app`. When the module has none of them, the build fails with `contract_read_failed`. |
+
+Program names are composed and then sanitized. In unbundled mode the builder uses the service's own
+`binaryName`, else `<top-level binaryName>-<name>`, else `<top-level binaryName>-<first 8 characters
+of uuid>`. The top-level `binaryName` defaults to `action-network-client`. Trailing `-` characters
+are removed from the top-level name and from the full name, then the full name is cut to its first
+128 characters, so a long top-level name can lose part or all of the suffix. Bundled mode uses only
+the top-level `binaryName`.
 
 `module` is optional in the schema, but the builder cannot read a contract without it. A missing
 module fails the build with `contract_read_failed`; it is not a configuration refusal. A relative
@@ -83,30 +90,39 @@ refused with `ambiguous_value_or_ref`. Any key other than `value`, `ref` and the
 `optional` is refused with `unknown_field`.
 
 The client reads references from the environment at call time, not at build time. An unset or empty
-variable refuses the call with `missing_env_var`; the client sends no request. A URL reference is
-validated again when it is read, so the runtime URL must obey the same rules as a literal URL.
+variable refuses the call with `missing_env_var`, except for a header reference marked `optional`,
+which sends no header. The client sends no request when it refuses. A URL reference is validated
+again when it is read, so the runtime URL must obey the same rules as a literal URL.
 
 ## URL rules
 
 A destination URL must pass every rule:
 
-- It is an absolute URL with an `http` or `https` scheme.
+- It is an absolute URL.
 - It is at most 2048 bytes.
 - It contains no whitespace, control character, username, or password.
 - It contains no query string and no fragment.
 - Its path contains no `.` or `..` segment, no empty segment (`//`), no backslash, and no encoded
-  null, slash or backslash (`%00`, `%2f`, `%5c`). Decoded path text is checked for the same.
+  null, slash or backslash (`%00`, `%2f`, `%5c`). Decoded path text is checked for the same, and a
+  malformed percent escape such as `%zz` is refused.
 - It uses `https`, or it uses `http` on `127.0.0.1`, `localhost`, `::1` or `[::1]` with
   `allowLoopbackHttp: true`.
 
-The stored form is the URL's origin plus its path with trailing slashes removed. A top-level
-loopback URL is admitted when the top-level `allowLoopbackHttp` is `true`, or when at least one
-inheriting service sets `allowLoopbackHttp: true`. Each service that inherits the top-level URL is
-then checked with its own effective permission, so a service without permission refuses the shared
-loopback URL at `services[i].url`. A service that declares its own URL is checked with only that
-service's effective permission.
+The checks run in this order: a non-empty string of at most 2048 bytes without whitespace or control
+characters; a value that parses as an absolute URL; no username or password; no query string or
+fragment; a scheme of `https`, or `http` on a loopback host with `allowLoopbackHttp: true`; then the
+path rules. A URL that parses but uses another scheme, such as `ftp://example.com/trpc`, is refused
+with `https_required`, not `invalid_url`. Because the credential and query checks run first,
+`ftp://user@example.com/trpc` is refused with `url_credentials_forbidden` and
+`ftp://example.com/trpc?x=1` with `url_query_or_hash_forbidden`.
 
-A URL whose scheme is neither `http` nor `https` is refused with `https_required`.
+The stored form is the URL's origin plus its path with trailing slashes removed. A top-level loopback
+`http` URL is admitted when the top-level `allowLoopbackHttp` is `true`, or when at least one service
+that declares no `url` sets its own `allowLoopbackHttp: true`. Otherwise it is refused with
+`https_required` at `url`. Once it is admitted, each service that inherits it is checked with its own
+`allowLoopbackHttp`, or with the top-level value when it sets none, and is refused with
+`https_required` at `services[i].url` when that value is not `true`. A service that declares its own
+`url` never admits the shared one.
 
 ## Credentials
 
@@ -121,9 +137,10 @@ other credential header.
 - A token must be 1 to 4096 bytes, printable ASCII, with no whitespace and no control character.
   A carriage return or line feed is refused with `auth_crlf_forbidden`.
 - `operationAuth` maps an operation's own name to an override. The operation name is the tRPC
-  procedure name, or the OpenAPI operation name (`operationId`, or the generated
-  `<lowercase method>_<path segments>` name). `null` removes the header for that operation; an
-  override applies only to that name.
+  procedure name, or the OpenAPI operation name: `operationId`, or the generated name when it is
+  absent or blank, which is the lowercase method, `_`, and the path's non-empty segments with braces
+  removed joined by `_`, or `<method>_root` for a path with no segments. `null` removes the header
+  for that operation; an override applies only to that name.
 - `Authorization` is reserved. Writing it under `headers`, in any spelling, is refused with
   `authorization_header_forbidden`. Configure the header through `auth` or `operationAuth` instead.
 
@@ -143,11 +160,16 @@ Headers are a record of header name to value source.
 
 ## Command line
 
-Run the generator from a package that has the dependency installed:
+The example below uses the `greet` router and `.quickstart/config.ts` that the package README's
+[Quickstart](../README.md#quickstart) creates. Complete that Quickstart first, then run this command
+from `packages/action-network-client-generator` in the checkout:
 
 ```sh
 bun src/cli.ts generate --config .quickstart/config.ts --out-dir .quickstart/dist
 ```
+
+From that directory the example exits `0` after the Quickstart and rewrites the same
+`.quickstart/dist` paths the Quickstart used.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -171,8 +193,9 @@ under `<out-dir>/.entries/`, but it compiles no program and writes no Lua file.
 `--check` prints `{"ok":true,"checked":"<path>"}` and exits `0` when the file matches; when it
 differs, it prints `generated Lua drift detected: <path>` on stderr and exits `1`.
 
-When a normal run fails, it prints one JSON object on stderr and exits `1`. `invalid_config` carries
-an `issues` array; every other error carries only its code:
+A normal run prints one JSON object on stderr and exits `1` only when `buildClient` returns the
+failure. `invalid_config` carries an `issues` array; `contract_read_failed`, `generation_failed` and
+`compile_failed` carry only the code:
 
 ```json
 {"ok":false,"error":"invalid_config","issues":[{"code":"invalid_mode","field":"mode","message":"..."}]}
@@ -182,8 +205,14 @@ an `issues` array; every other error carries only its code:
 {"ok":false,"error":"contract_read_failed"}
 ```
 
-`--check` prints a build failure as plain text on stderr and exits `1`; a refused configuration
-prints `Configuration was refused`, without the `issues` array.
+`--check` prints a failure that `buildClient` returns as plain text on stderr and exits `1`; a refused
+configuration prints exactly `Configuration was refused`, without the `issues` array. A Lua file that
+is missing or different prints `generated Lua drift detected: <path>`.
+
+Errors raised outside `buildClient` print plain text on stderr and exit `1`, with or without
+`--check`: a missing or unknown command, an unknown flag, a flag with no value, a missing
+`--config`, a configuration module that cannot be imported, a module that exports none of `default`,
+`config` and `cleverGirl`, and a normal run that cannot write its `--lua` copy.
 
 ## Refusals
 
@@ -191,7 +220,7 @@ Every refusal carries one of these codes, the field path that caused it, and a f
 
 | Code | Refused when |
 | --- | --- |
-| `invalid_config` | The configuration is not a plain object, or `headers` or `operationAuth` is not an object. |
+| `invalid_config` | The configuration is not a plain object, a `services` entry is not an object, or `headers` or `operationAuth` is not an object. |
 | `unknown_field` | An unrecognized key appears at the top level, in a service, in a value source, or in a validated service at call time. |
 | `invalid_mode` | `mode` is not `"bundled"` or `"unbundled"`. |
 | `invalid_interface` | `interface` is not `"trpc"` or `"openapi"`. |
@@ -209,7 +238,7 @@ Every refusal carries one of these codes, the field path that caused it, and a f
 | `https_required` | A URL uses a scheme other than `http` or `https`, uses `http` on a non-loopback host, or uses loopback `http` without an effective `allowLoopbackHttp: true`. |
 | `url_credentials_forbidden` | A URL contains a username or password. |
 | `url_query_or_hash_forbidden` | A URL contains a query string or fragment. |
-| `url_path_traversal_forbidden` | A URL path contains a dot segment, an empty segment, a backslash, an encoded null, slash or backslash, or a control character after decoding. |
+| `url_path_traversal_forbidden` | A URL path contains a dot segment, an empty segment, a backslash, an encoded null, slash or backslash, a malformed percent escape such as `%zz`, or a control character after decoding. |
 | `invalid_value_or_ref` | A value source is not an object, has neither `value` nor `ref`, or has a value of the wrong type. |
 | `ambiguous_value_or_ref` | A value source contains both `value` and `ref`. |
 | `invalid_env_var_name` | A `ref` name does not match `[A-Za-z_][A-Za-z0-9_]{0,127}`. |
@@ -233,6 +262,12 @@ Every refusal carries one of these codes, the field path that caused it, and a f
 
 `maxResponseBytes` is enforced while the reply is read. A reply that exceeds the ceiling is
 cancelled and refused with `response_too_large`; it is never truncated silently. `timeoutMs` is
-applied to each request. A timed-out query returns `service_unavailable` with `reason: "timeout"`.
-A timed-out mutation returns `unknown_outcome`, because the service may have applied it; the client
-does not retry a mutating call whose reply was lost.
+applied to each request.
+
+A timeout that fires before the response headers arrive fails the fetch. A timed-out query returns
+`service_unavailable` with `reason: "timeout"`. A timed-out mutation returns `unknown_outcome` with
+`reason: "timeout_after_send"`, because the service may have applied it; the client does not retry a
+mutating call whose reply was lost.
+
+A timeout that fires while the body is being read ends the stream. The client cancels the body and
+returns `response_too_large` with `reason: "stream_error"`, for queries and mutations alike.
