@@ -412,6 +412,9 @@ function parseDestinationUrl(rawUrl: unknown): ParsedDestinationUrl {
   }
 
   const canonical = `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+  if (hasForbiddenUrlPath(canonical)) {
+    return { ok: false, code: "url_path_traversal_forbidden" };
+  }
   if (utf8ByteLength(canonical) > MAX_URL_BYTES) {
     return { ok: false, code: "invalid_url" };
   }
@@ -921,14 +924,20 @@ function inspectResolvedHeaders(
     addCodeIssue(ctx, ["headers"], "invalid_config");
     return normalized;
   }
+  const names = Object.getOwnPropertyNames(raw);
   const seenLower = new Set<string>();
-  for (const name of Object.getOwnPropertyNames(raw)) {
+  let hasNameRefusal = false;
+  for (const name of names) {
     const nameRefusal = refuseHeaderName(name, seenLower);
     if (nameRefusal !== null) {
       const { code, segment } = nameRefusal;
       addCodeIssue(ctx, segment === undefined ? ["headers"] : ["headers", segment], code);
-      continue;
+      hasNameRefusal = true;
     }
+  }
+  if (hasNameRefusal) return normalized;
+
+  for (const name of names) {
     const parsed = inspectResolvedSource(raw[name], ctx, ["headers", name], {
       allowOptional: true,
       invalidLiteralValueCode: "invalid_value_or_ref",
@@ -1235,6 +1244,12 @@ export function resolveServiceRequestConfig(
   service: ResolvedServiceConfig,
   options: ResolveServiceRequestOptions = {},
 ): ResolvedServiceRequestResult {
+  // No field of a validated service has a symbol key, so every own symbol key is
+  // unknown. Check before the strict schema copy, which lists string keys only,
+  // and before any environment read.
+  if (isPlainObject(service) && Object.getOwnPropertySymbols(service).length > 0) {
+    return { ok: false, issues: [refusal("unknown_field", "<invalid_key>")] };
+  }
   const parsedService = ResolvedServiceSchema.safeParse(sanitizeResolvedServiceInput(service));
   if (!parsedService.success) {
     return { ok: false, issues: toConfigRefusals(parsedService.error) };
