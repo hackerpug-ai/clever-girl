@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+.kb-run-sprint/
+.kb-inbox/
+.kb-run-outcome/
+.gate-evidence/
+.gate-judge/

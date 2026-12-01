@@ -1,0 +1,49 @@
+{
+  "name": "@hackerpug-ai/action-network-client-generator",
+  "version": "0.1.0",
+  "description": "Generate deterministic Rex Lua 5.1 actions and UUID-routed Bun network clients from tRPC (fetch adapter) routers or Hono Zod OpenAPI apps.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hackerpug-ai/clever-girl.git",
+    "directory": "packages/action-network-client-generator"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "action-network-client-generator": "./src/cli.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@trpc/server": "^11.0.0"
+  },
+  "peerDependencies": {
+    "zod": "^4.0.0",
+    "@hono/zod-openapi": "^1.6.0",
+    "hono": "^4.10.0"
+  },
+  "peerDependenciesMeta": {
+    "@hono/zod-openapi": {
+      "optional": true
+    },
+    "hono": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2",
+    "zod": "^4.6.7"
+  }
+}
