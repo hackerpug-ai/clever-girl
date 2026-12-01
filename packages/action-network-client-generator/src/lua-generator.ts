@@ -153,6 +153,10 @@ function renderActionBlock(
   return blocks.join("\n\n");
 }
 
+/**
+ * The program's JSON error is always its last line, but Bun can print a line of its own
+ * before it. The action's error is then only the JSON. Other text is kept, on one line.
+ */
 const RUN_ACTION_HELPER = [
   "local function run_action(cmd, uuid, op, args, timeout_sec, uncertain_on_lost_output)",
   "  local argv = {}",
@@ -176,7 +180,12 @@ const RUN_ACTION_HELPER = [
   "  if not r.ok then",
   '    local msg = ""',
   '    if type(r.stderr) == "string" then',
-  '      msg = r.stderr:gsub("[\\r\\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")',
+  '      local last = r.stderr:gsub("%s+$", ""):gsub("^.*[\\r\\n]", "")',
+  `      if last:match('^{"ok":false,.*}$') then`,
+  "        msg = last",
+  "      else",
+  '        msg = r.stderr:gsub("[\\r\\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")',
+  "      end",
   "    end",
   '    if msg == "" then',
   "      if uncertain_on_lost_output then",

@@ -1293,7 +1293,7 @@ async function startCutOffServer(handle: (req: Request) => Response | Promise<Re
   return state;
 }
 
-/** Both item services behind cut-off servers, and one compiled program that calls them. */
+/** Both item services behind cut-off servers, with one compiled program and the Lua that calls them. */
 async function startItemServices() {
   const tmp = await makeTempDir("cg-cut-off-");
   const modulePath = await writeServiceModule(tmp, "items.ts", ITEM_SERVICES);
@@ -1327,6 +1327,7 @@ async function startItemServices() {
   });
   if (!built.ok) throw new Error(`the item services did not build: ${built.message}`);
   const program = built.binaries[0]?.path ?? "";
+  const luaPath = built.luaFiles[0]?.path ?? "";
 
   /** Makes one call and records all it printed, its requests and the changes it applied. */
   const call = async (
@@ -1342,7 +1343,7 @@ async function startItemServices() {
       applied: items.applied[kind] - before.applied,
     };
   };
-  return { targets, call };
+  return { targets, call, luaPath, modulePath };
 }
 
 const LOST_REPLY = {
@@ -1499,6 +1500,94 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
     }
     expect(observed).toHaveLength(44);
     expect(observed).toEqual(expected);
+  }, 180_000);
+
+  test("AC-15: through Rex, a corrupt compressed reply's error is only the program's JSON, and a command that prints no JSON keeps all its text", async () => {
+    if (luaToolSkip(REX_BIN)) return;
+    if (REX_BIN === null) throw new Error("rex binary required for the Rex error check");
+    const rexBin = REX_BIN;
+    const { targets, call, luaPath, modulePath } = await startItemServices();
+    const rexDir = await makeTempDir("cg-rex-");
+    const startRex = async (name: string, configPath: string) => {
+      const socketPath = path.join(rexDir, `${name}.sock`);
+      await startIsolatedRex(rexBin, {
+        socketPath,
+        stateDir: path.join(rexDir, `${name}-state`),
+        configPath,
+        env: headerFixtureEnv({}),
+      });
+      return (action: string, input: unknown) =>
+        runCmd([
+          rexBin,
+          "--autostart=false",
+          "-S",
+          socketPath,
+          "do",
+          action,
+          "--args",
+          JSON.stringify(input),
+        ]);
+    };
+
+    const throughRex = await startRex("items", luaPath);
+    for (const target of targets) {
+      target.server.encode = () => ({
+        encoding: "gzip",
+        body: Buffer.from("this is not compressed data"),
+      });
+      for (const [operation, segment] of [
+        ["readItem", "read_item"],
+        ["removeItem", "remove_item"],
+      ] as const) {
+        const error = JSON.stringify(LOST_REPLY[operation].drop);
+        // Run without Rex, the program prints Bun's own line first, then its JSON.
+        const direct = await call(target, operation, 10);
+        expect(direct.stderr.trimEnd().split("\n")).toEqual([
+          expect.stringMatching(/^Decompression error: /),
+          error,
+        ]);
+        const before = target.server.requests;
+        const seen = await throughRex(`items_${target.kind}_${segment}`, { pad: target.pad(10) });
+        expect({ ...seen, requests: target.server.requests - before }).toEqual({
+          exitCode: 1,
+          stdout: "",
+          stderr: `Error: ${error}\n`,
+          requests: 1,
+        });
+      }
+    }
+
+    // `ls` is not the client: it prints several lines of plain text, and all of them are kept.
+    const uuid = makeUuidV4();
+    const wrong = await buildClient({
+      config: {
+        mode: "bundled",
+        services: [
+          {
+            uuid,
+            name: "wrong",
+            url: "https://items.invalid/trpc",
+            module: modulePath,
+            exportName: "router",
+          },
+        ],
+      },
+      outDir: path.join(rexDir, "wrong"),
+      compile: false,
+      commandPath: "/bin/ls",
+    });
+    if (!wrong.ok) throw new Error(`the wrong-command Lua did not build: ${wrong.message}`);
+    const direct = await runCmd(["/bin/ls", "call", uuid, "readItem"], {
+      env: headerFixtureEnv({}),
+    });
+    const lines = direct.stderr.trim().split("\n");
+    expect(lines.length).toBeGreaterThan(1);
+    const throughWrong = await startRex("wrong", wrong.luaFiles[0]?.path ?? "");
+    expect(await throughWrong("wrong_read_item", { pad: 10 })).toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr: `Error: ${lines.join(" ")}\n`,
+    });
   }, 180_000);
 });
 

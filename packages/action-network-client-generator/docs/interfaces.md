@@ -141,8 +141,9 @@ however the header name is capitalized. A request with no body keeps the configu
   directly rather than through Rex; run one unbundled action through your own Rex deployment to
   confirm that binding.
 - When a compressed reply arrives complete but its data is corrupt, Bun first prints a line such as
-  `Decompression error: ZlibError` to stderr. The program's JSON error is the last line, and the
-  generated Rex action's error contains both lines. A reply that is cut off by a timeout or a dropped
-  connection prints only the JSON error.
+  `Decompression error: ZlibError` to stderr. The program's JSON error is the last line, and it is
+  all that the generated Rex action's error contains. If you run the program without Rex, read only
+  the last line. A reply that is cut off by a timeout or a dropped connection prints only the JSON
+  error.
 - Only `trpc` and `openapi` are accepted as an interface. There is no MCP transport and no
   third, plain-Zod interface.
