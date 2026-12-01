@@ -169,11 +169,11 @@ function runtimeSpecFor(
 
 function renderRuntimeEntry(spec: RuntimeProgramSpec, runtimeModuleUrl: string): string {
   return [
-    `import { runRuntimeProgram } from ${JSON.stringify(runtimeModuleUrl)};`,
+    `import { runCompiledProgram } from ${JSON.stringify(runtimeModuleUrl)};`,
     "",
     `const spec = ${JSON.stringify(spec)};`,
     "",
-    "runRuntimeProgram(spec)",
+    "runCompiledProgram(spec)",
     "  .then((code) => {",
     "    process.exitCode = code;",
     "  })",

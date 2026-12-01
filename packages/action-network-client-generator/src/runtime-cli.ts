@@ -88,8 +88,24 @@ export function createRuntimeRegistry(spec: RuntimeProgramSpec): ClientRegistry 
   });
 }
 
-function writeError(error: RuntimeFailureJson): void {
-  process.stderr.write(`${JSON.stringify(error)}\n`);
+/** Everything one call prints, and its exit code. */
+type ProgramOutput = {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+
+function failure(error: RuntimeFailureJson): ProgramOutput {
+  return { exitCode: 1, stdout: "", stderr: `${JSON.stringify(error)}\n` };
+}
+
+function parseArguments(argv: readonly string[]): {
+  readonly serviceUuid: string | undefined;
+  readonly operationName: string | undefined;
+} {
+  const args = argv.slice(2);
+  if (args[0] === "call") args.shift();
+  return { serviceUuid: args[0], operationName: args[1] };
 }
 
 async function readStdinText(): Promise<
@@ -123,32 +139,19 @@ function parseInput(
   }
 }
 
-/**
- * Runs one call. `argv` defaults to `Bun.argv`; the recognized shape is
- * `[runtime, "call", uuid, operation]` (the `call` word is optional).
- */
-export async function runRuntimeProgram(
-  spec: RuntimeProgramSpec,
-  argv: readonly string[] = Bun.argv,
-): Promise<number> {
-  const args = argv.slice(2);
-  if (args[0] === "call") args.shift();
-  const serviceUuid = args[0];
-  const operationName = args[1];
+async function runCall(spec: RuntimeProgramSpec, argv: readonly string[]): Promise<ProgramOutput> {
+  const { serviceUuid, operationName } = parseArguments(argv);
   if (serviceUuid === undefined || operationName === undefined) {
-    writeError({ ok: false, error: "invalid_request", reason: "missing_arguments" });
-    return 1;
+    return failure({ ok: false, error: "invalid_request", reason: "missing_arguments" });
   }
 
   const stdin = await readStdinText();
   if (!stdin.ok) {
-    writeError({ ok: false, error: "invalid_request", reason: "request_too_large" });
-    return 1;
+    return failure({ ok: false, error: "invalid_request", reason: "request_too_large" });
   }
   const input = parseInput(stdin.text);
   if (!input.ok) {
-    writeError({ ok: false, error: "invalid_request", reason: "invalid_json" });
-    return 1;
+    return failure({ ok: false, error: "invalid_request", reason: "invalid_json" });
   }
 
   const registry = createRuntimeRegistry(spec);
@@ -158,16 +161,14 @@ export async function runRuntimeProgram(
       userAgent: spec.userAgent,
     });
   } catch {
-    writeError({ ok: false, error: "runtime_failure", reason: "unexpected_error" });
-    return 1;
+    return failure({ ok: false, error: "runtime_failure", reason: "unexpected_error" });
   }
 
   if (result.ok) {
-    process.stdout.write(`${JSON.stringify(result.data ?? null)}\n`);
-    return 0;
+    return { exitCode: 0, stdout: `${JSON.stringify(result.data ?? null)}\n`, stderr: "" };
   }
 
-  writeError({
+  return failure({
     ok: false,
     error: result.error,
     ...(result.reason !== undefined ? { reason: result.reason } : {}),
@@ -177,5 +178,88 @@ export async function runRuntimeProgram(
       : {}),
     ...(result.validationIssues !== undefined ? { validationIssues: result.validationIssues } : {}),
   });
+}
+
+/**
+ * Runs one call in this process. `argv` defaults to `Bun.argv`; the recognized shape is
+ * `[runtime, "call", uuid, operation]` (the `call` word is optional).
+ */
+export async function runRuntimeProgram(
+  spec: RuntimeProgramSpec,
+  argv: readonly string[] = Bun.argv,
+): Promise<number> {
+  const { exitCode, stdout, stderr } = await runCall(spec, argv);
+  process.stdout.write(stdout);
+  process.stderr.write(stderr);
+  return exitCode;
+}
+
+/** Marks the helper. It counts only together with the private channel to the program. */
+const HELPER_VARIABLE = "ACTION_NETWORK_CLIENT_HELPER";
+
+/**
+ * Runs one call in a helper, which is a copy of this program, for a compiled program.
+ *
+ * When a compressed reply is corrupt, Bun prints a line of its own to stderr, and no
+ * setting turns that off. The helper's stderr is discarded. It writes a reply straight
+ * to this program's stdout, and sends an error over a private channel instead.
+ */
+export async function runCompiledProgram(spec: RuntimeProgramSpec): Promise<number> {
+  if (process.env[HELPER_VARIABLE] === "1" && process.send !== undefined) return runHelper(spec);
+
+  // A program that was not compiled runs as `bun <script>`.
+  const script = Bun.main.startsWith("/$bunfs/") ? [] : [Bun.main];
+  let error: string | undefined;
+  let helper: Bun.Subprocess;
+  try {
+    helper = Bun.spawn([process.execPath, ...script, ...Bun.argv.slice(2)], {
+      env: { ...process.env, [HELPER_VARIABLE]: "1" },
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "ignore",
+      ipc(message, sender) {
+        error = String(message);
+        sender.send("received");
+      },
+    });
+  } catch {
+    // No second process can start, and nothing has been read or sent yet.
+    return runRuntimeProgram(spec);
+  }
+  if ((await helper.exited) === 0) return 0;
+  process.stderr.write(error ?? lostHelper(spec).stderr);
   return 1;
+}
+
+async function runHelper(spec: RuntimeProgramSpec): Promise<number> {
+  // The channel closes when the program ends. Nothing may be sent or changed after that.
+  const stop = () => process.exit(1);
+  process.on("disconnect", stop);
+  const { exitCode, stdout, stderr } = await runCall(spec, Bun.argv);
+  if (stderr !== "") {
+    // Exiting before the program has the error would lose it.
+    const received = new Promise((resolve) => process.once("message", resolve));
+    process.send?.(stderr);
+    await received;
+  }
+  process.off("disconnect", stop);
+  process.disconnect?.();
+  process.stdout.write(stdout);
+  return exitCode;
+}
+
+/** The helper died before it reported a result, so its request may have been sent. */
+function lostHelper(spec: RuntimeProgramSpec): ProgramOutput {
+  const { serviceUuid, operationName } = parseArguments(Bun.argv);
+  const operation = spec.services
+    .find((entry) => entry.service.uuid === serviceUuid)
+    ?.operations.find((entry) => entry.name === operationName);
+  if (operation === undefined) {
+    return failure({ ok: false, error: "runtime_failure", reason: "unexpected_error" });
+  }
+  return failure(
+    operation.mutating
+      ? { ok: false, error: "unknown_outcome", reason: "connection_lost_after_send" }
+      : { ok: false, error: "service_unavailable", reason: "network_error" },
+  );
 }

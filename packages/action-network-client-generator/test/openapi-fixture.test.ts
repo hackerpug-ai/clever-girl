@@ -1256,9 +1256,13 @@ async function startCutOffServer(handle: (req: Request) => Response | Promise<Re
     mode: "whole" as ReplyMode,
     encode: undefined as ReplyEncoder | undefined,
     requests: 0,
+    abandoned: 0,
   };
   const server = createServer(async (req, res) => {
     state.requests += 1;
+    res.on("close", () => {
+      if (!res.writableFinished) state.abandoned += 1;
+    });
     const chunks: Uint8Array[] = [];
     for await (const chunk of req) chunks.push(chunk as Uint8Array);
     const reply = await handle(
@@ -1294,7 +1298,9 @@ async function startCutOffServer(handle: (req: Request) => Response | Promise<Re
 }
 
 /** Both item services behind cut-off servers, and one compiled program that calls them. */
-async function startItemServices() {
+async function startItemServices(
+  limits: { readonly timeoutMs?: number; readonly maxResponseBytes?: number } = {},
+) {
   const tmp = await makeTempDir("cg-cut-off-");
   const modulePath = await writeServiceModule(tmp, "items.ts", ITEM_SERVICES);
   const items = (await import(pathToFileURL(modulePath).href)) as {
@@ -1314,6 +1320,7 @@ async function startItemServices() {
       allowLoopbackHttp: true,
       timeoutMs: 1_000,
       maxResponseBytes: 4_096,
+      ...limits,
       services: targets.map(({ kind, server, uuid }) => ({
         uuid,
         name: `items-${kind}`,
@@ -1342,7 +1349,24 @@ async function startItemServices() {
       applied: items.applied[kind] - before.applied,
     };
   };
-  return { targets, call };
+  return { targets, call, program };
+}
+
+async function waitFor(what: string, done: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(5);
+  }
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const LOST_REPLY = {
@@ -1424,7 +1448,7 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
     expect(observed).toEqual(expected);
   }, 180_000);
 
-  test("AC-15: a compressed reply is decoded under the size limit, prints one line when it is cut off, and is lost when its data is corrupt", async () => {
+  test("AC-15: a compressed reply is decoded under the size limit, and prints exactly one line when it is cut off or corrupt", async () => {
     const { targets, call } = await startItemServices();
     const codecs: Record<string, (body: Buffer) => Buffer> = {
       gzip: (body) => zlib.gzipSync(body),
@@ -1440,7 +1464,7 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
     type Case = {
       readonly name: string;
       readonly encoding: string;
-      /** Corrupts a reply that still arrives complete. Bun then prints a line of its own first. */
+      /** Corrupts a reply that still arrives complete. Bun prints a line of its own for these. */
       readonly damage?: (body: Buffer) => Buffer;
       readonly mode?: ReplyMode;
       readonly pad?: number;
@@ -1480,9 +1504,7 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
           const compressed = codecs[encoding]?.(body) ?? body;
           return { encoding, body: damage?.(compressed) ?? compressed };
         };
-        const seen = await call(target, operation, pad);
-        const lastLine = `${seen.stderr.trimEnd().split("\n").at(-1)}\n`;
-        observed.push({ id, ...seen, ...(damage === undefined ? {} : { stderr: lastLine }) });
+        observed.push({ id, ...(await call(target, operation, pad)) });
         const reply =
           result === "whole"
             ? wholeItem(pad)
@@ -1500,6 +1522,95 @@ describe("AC-15: a reply that is cut off while its body is read", () => {
     expect(observed).toHaveLength(44);
     expect(observed).toEqual(expected);
   }, 180_000);
+});
+
+describe("the compiled program's helper process", () => {
+  /** Starts a call whose reply never finishes, and waits until its request arrives. */
+  async function startStalledCall(operation: "readItem" | "removeItem") {
+    const { targets, program } = await startItemServices({ timeoutMs: 60_000 });
+    const target = targets[1];
+    if (target === undefined) throw new Error("no OpenAPI target");
+    target.server.mode = "stall";
+    const main = Bun.spawn([program, "call", target.uuid, operation], {
+      env: headerFixtureEnv({}),
+      stdin: new TextEncoder().encode(JSON.stringify({ pad: target.pad(2_000) })),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    await waitFor("the request", () => target.server.requests === 1);
+    const children = (await runCmd(["pgrep", "-P", String(main.pid)])).stdout.trim().split("\n");
+    expect(children).toHaveLength(1);
+    return { main, helper: Number(children[0]), server: target.server };
+  }
+
+  for (const signal of ["SIGTERM", "SIGINT", "SIGKILL"] as const) {
+    test(`stops and closes its request when ${signal} ends the program`, async () => {
+      const { main, helper, server } = await startStalledCall("removeItem");
+      expect(helper).toBeGreaterThan(0);
+      main.kill(signal);
+      await main.exited;
+      await waitFor("the helper to stop", () => !isRunning(helper));
+      await waitFor("the request to close", () => server.abandoned === 1);
+      expect(server.requests).toBe(1);
+    }, 60_000);
+  }
+
+  for (const operation of ["readItem", "removeItem"] as const) {
+    test(`is a lost reply for ${operation} when it dies before it reports a result`, async () => {
+      const { main, helper, server } = await startStalledCall(operation);
+      expect(helper).toBeGreaterThan(0);
+      process.kill(helper, "SIGKILL");
+      const [exitCode, stdout, stderr] = await Promise.all([
+        main.exited,
+        new Response(main.stdout).text(),
+        new Response(main.stderr).text(),
+      ]);
+      expect({ exitCode, stdout, stderr }).toEqual(printsOnly(LOST_REPLY[operation].drop));
+      expect(server.requests).toBe(1);
+    }, 60_000);
+  }
+
+  test("passes a reply at the size limit through whole, even to a slow reader", async () => {
+    const size = 60 * 1024 * 1024;
+    const { targets, program } = await startItemServices({ maxResponseBytes: 64 * 1024 * 1024 });
+    const target = targets[1];
+    if (target === undefined) throw new Error("no OpenAPI target");
+    const main = Bun.spawn([program, "call", target.uuid, "readItem"], {
+      env: headerFixtureEnv({}),
+      stdin: new TextEncoder().encode(JSON.stringify({ pad: target.pad(size) })),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    await Bun.sleep(1_500);
+    const [stdout, stderr] = await Promise.all([
+      new Response(main.stdout).text(),
+      new Response(main.stderr).text(),
+    ]);
+    expect({ exitCode: await main.exited, stderr, length: stdout.length }).toEqual({
+      exitCode: 0,
+      stderr: "",
+      length: `${JSON.stringify({ ok: true, pad: "" })}\n`.length + size,
+    });
+    expect(Bun.hash(stdout)).toBe(Bun.hash(`${JSON.stringify(wholeItem(size))}\n`));
+  }, 60_000);
+
+  // Linux counts threads against this limit, so Bun itself could not start there.
+  test.skipIf(process.platform !== "darwin")(
+    "is not needed: when it cannot start, the program makes the call itself",
+    async () => {
+      const { targets, program } = await startItemServices();
+      const target = targets[1];
+      if (target === undefined) throw new Error("no OpenAPI target");
+      const limited = ["bash", "-c", 'ulimit -u 1 && exec "$0" "$@"'];
+      const result = await runCmd([...limited, program, "call", target.uuid, "removeItem"], {
+        stdinText: JSON.stringify({ pad: target.pad(10) }),
+        env: headerFixtureEnv({}),
+      });
+      expect(result).toEqual(printsOnly(wholeItem(10)));
+      expect(target.server.requests).toBe(1);
+    },
+    60_000,
+  );
 });
 
 describe("AC-17: what validateOutput does with a reply", () => {
