@@ -1,12 +1,21 @@
+# Dependencies and build output
 node_modules/
 dist/
 coverage/
+.quickstart/
+*.bun-build
 *.tgz
 *.tsbuildinfo
+*.log
+
+# Local settings and system files
 .env
 .env.*
 !.env.example
 .DS_Store
+
+# Private planning and agent run state
+.spec/
 .kb-run-sprint/
 .kb-inbox/
 .kb-run-outcome/

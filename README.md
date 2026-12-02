@@ -1,26 +1,44 @@
-# clever-girl
+<p align="center">
+  <img src="assets/mark.svg" alt="" width="128" height="128">
+</p>
 
-clever-girl is a repository of Rex packages. Rex is the action runtime that loads a Lua 5.1 action
-file and runs the actions it declares. Each package here builds a piece of a Rex action network:
-the actions themselves and the program that serves them.
+<h1 align="center">clever-girl</h1>
 
-The repository is a Bun workspace. Package sources live under `packages/`, and each package has
-its own `src/`, `test/` and `package.json`.
+<p align="center">
+  Add-on packages for <a href="https://www.superlogical.com/">Rex</a>.
+</p>
+
+<p align="center">
+  <a href="#packages">Packages</a> ·
+  <a href="packages/action-network-client-generator/README.md#quickstart">Quickstart</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+Each package makes Rex, the terminal multiplexer from Superlogical, more capable. The first one
+turns your API into actions that Rex can run.
 
 ## Packages
 
-| Package | Path | What it does |
-| --- | --- | --- |
-| `@hackerpug-ai/action-network-client-generator` | `packages/action-network-client-generator` | Reads a tRPC v11 router through its fetch adapter (the default) or, as an alternative, an OpenAPI app built with `@hono/zod-openapi`. Writes a compiled Bun client and a deterministic Lua file of Rex actions. |
+| Package | What it does |
+| --- | --- |
+| [`@hackerpug-ai/action-network-client-generator`](packages/action-network-client-generator) | Generates a Lua 5.1 file of Rex actions, and the compiled Bun program those actions call. It reads an exported tRPC v11 router (the default) or an OpenAPI app built with `@hono/zod-openapi`. |
 
 Start with the [generator README](packages/action-network-client-generator/README.md) to install it
-and run the quickstart. Read [CONTRIBUTING.md](CONTRIBUTING.md) to add a package.
+and run the quickstart.
 
 ## Requirements
 
 - Bun 1.4 or newer.
 - Rex, to load and run the generated Lua actions.
 
+## Contributing
+
+The repository is a Bun workspace. Each package lives under `packages/` and has its own `src/`,
+`test/` and `package.json`. Read [CONTRIBUTING.md](CONTRIBUTING.md) to add a package.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+clever-girl is an independent project. Superlogical makes Rex. It does not make or endorse
+clever-girl.

@@ -1006,6 +1006,11 @@ describe("AC-16: unbundled program names", () => {
         config: makeConfig({ mode: "bundled", own: ["client", "client"] }),
         files: ["action-network-client"],
       },
+      {
+        // Dashes are trimmed from the end of a name and kept inside it.
+        config: makeConfig({ own: ["a--b---", "client-"] }),
+        files: ["a--b", "client"],
+      },
     ];
     for (const [i, control] of controls.entries()) {
       const outDir = path.join(tmp, `control-${i}`);
@@ -1026,6 +1031,57 @@ describe("AC-16: unbundled program names", () => {
       }
     }
   }, 180_000);
+
+  test("refuses names over the length limits before writing a file", async () => {
+    const tmp = await makeTempDir("cg-name-limits-");
+    const nameOf = (length: number) => `a${"-".repeat(length - 1)}`;
+    const service = {
+      uuid: makeUuidV4(),
+      url: "https://example.com/trpc",
+      module: "./missing.ts",
+      exportName: "router",
+    };
+    const cases = [
+      {
+        field: "binaryName",
+        code: "invalid_binary_name",
+        limit: 128,
+        config: (name: string) => ({ binaryName: name, services: [service] }),
+      },
+      {
+        field: "services[0].binaryName",
+        code: "invalid_binary_name",
+        limit: 128,
+        config: (name: string) => ({ services: [{ ...service, binaryName: name }] }),
+      },
+      {
+        field: "services[0].name",
+        code: "invalid_service_name",
+        limit: 64,
+        config: (name: string) => ({ services: [{ ...service, name }] }),
+      },
+    ];
+    for (const [i, { field, code, limit, config }] of cases.entries()) {
+      const build = async (length: number) => {
+        const outDir = path.join(tmp, `${i}-${length}`);
+        const built = await buildClient({
+          config: { mode: "unbundled" as const, ...config(nameOf(length)) },
+          outDir,
+          baseDir: tmp,
+        });
+        expect(existsSync(outDir)).toBe(false);
+        return built;
+      };
+
+      // A name at the limit passes validation, so the build fails later, on the missing module.
+      expect(await build(limit)).toMatchObject({ ok: false, error: "contract_read_failed" });
+      expect(await build(limit + 1)).toMatchObject({
+        ok: false,
+        error: "invalid_config",
+        issues: [{ code, field }],
+      });
+    }
+  });
 });
 
 describe("README quickstart (AC-3)", () => {

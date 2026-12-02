@@ -1474,13 +1474,15 @@ describe("own-property security opt-ins (absent, inherited, and own)", () => {
       }
     }
 
-    // JSON __proto__ payload must be rejected and never grant opt-ins
+    // JSON __proto__ payload must be rejected and never grant opt-ins. Only the top-level
+    // object gets the key, which JSON.parse keeps as an own property.
+    const configJson = JSON.stringify({
+      mode: "bundled",
+      url: "http://127.0.0.1:8787/trpc",
+      services: [{ uuid }],
+    });
     const jsonProtoPayload: unknown = JSON.parse(
-      JSON.stringify({
-        mode: "bundled",
-        url: "http://127.0.0.1:8787/trpc",
-        services: [{ uuid }],
-      }).replace("{", '{"__proto__":{"allowLoopbackHttp":true},'),
+      `{"__proto__":{"allowLoopbackHttp":true},${configJson.slice(1)}`,
     );
     const jsonProtoResult = validateConfig(jsonProtoPayload);
     expect(jsonProtoResult.ok).toBe(false);

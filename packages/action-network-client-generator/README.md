@@ -134,8 +134,10 @@ printf '{"name":"Ada"}\n' | ./.quickstart/dist/bin/action-network-client call 0b
 kill "$(cat .quickstart/server.pid)"
 ```
 
-The program prints the service's reply as JSON on stdout and exits `0`. On failure it prints one
-JSON error object on stderr and exits `1`. The `call` word is optional.
+The program prints the service's reply as JSON on stdout and exits `0`. When it reports an error, it
+exits `1`, and its last line on stderr is one JSON error object. If the process itself fails, for
+example because the reader closes stdout before the whole reply is written, stderr may contain no
+JSON. The `call` word is optional.
 
 `actions.lua` declares one Rex action for every operation. Each action runs the program for its
 service with the same arguments, so the Lua file and the program must stay together.
