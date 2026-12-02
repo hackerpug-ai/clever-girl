@@ -136,16 +136,24 @@ jobs:
           asset_path="${GITHUB_WORKSPACE}/dist/${ASSET_NAME}"
           local_size="$(wc -c < "${asset_path}" | tr -d ' ')"
           local_digest="sha512-$(openssl dgst -sha512 -binary "${asset_path}" | openssl base64 -A)"
-          before="${RUNNER_TEMP}/release-before.json"
 
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets > "${before}" 2>/dev/null; then
-            is_draft="$(jq -r '.isDraft' "${before}")"
-            asset_count="$(jq -r '.assets | length' "${before}")"
-            asset_name="$(jq -r '.assets[0].name // ""' "${before}")"
-          else
+          # find-release.sh lists every release, drafts included, and fails on any
+          # failed request, so a failed lookup can never look like "no release".
+          releases="$(bash scripts/find-release.sh "${GITHUB_REPOSITORY}" "${TAG}")"
+          release_count="$(jq -r 'length' <<<"${releases}")"
+          if [ "${release_count}" -gt 1 ]; then
+            echo "::error::${release_count} releases use the tag ${TAG}; refusing to choose one."
+            jq -r '.[] | "  release \(.id) draft=\(.draft) tag=\(.tag_name)"' <<<"${releases}"
+            exit 1
+          fi
+          if [ "${release_count}" = "0" ]; then
             is_draft="missing"
             asset_count=0
             asset_name=""
+          else
+            is_draft="$(jq -r '.[0].draft' <<<"${releases}")"
+            asset_count="$(jq -r '.[0].assets | length' <<<"${releases}")"
+            asset_name="$(jq -r '.[0].assets[0].name // ""' <<<"${releases}")"
           fi
 
           case "${is_draft}" in
@@ -165,7 +173,7 @@ jobs:
               resume="false"
               if [ "${asset_count}" = "1" ] && [ "${asset_name}" = "${ASSET_NAME}" ]; then
                 draft_dir="$(mktemp -d)"
-                if gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${ASSET_NAME}" --dir "${draft_dir}" 2>/dev/null; then
+                if gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${ASSET_NAME}" --dir "${draft_dir}"; then
                   draft_size="$(wc -c < "${draft_dir}/${ASSET_NAME}" | tr -d ' ')"
                   draft_digest="sha512-$(openssl dgst -sha512 -binary "${draft_dir}/${ASSET_NAME}" | openssl base64 -A)"
                   if [ "${draft_size}" = "${local_size}" ] && [ "${draft_digest}" = "${local_digest}" ]; then
@@ -188,7 +196,7 @@ jobs:
                 gh release upload "${TAG}" "${asset_path}" --repo "${GITHUB_REPOSITORY}"
               else
                 echo "::error::release ${TAG} carries ${asset_count} asset(s) and not exactly ${ASSET_NAME}; refusing to change a published release. Recovery: gh release view ${TAG} --repo ${GITHUB_REPOSITORY}"
-                jq -r '.assets[] | "  \(.name) state=\(.state) size=\(.size)"' "${before}"
+                jq -r '.[0].assets[] | "  \(.name) state=\(.state) size=\(.size)"' <<<"${releases}"
                 exit 1
               fi
               ;;
