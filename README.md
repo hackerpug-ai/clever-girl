@@ -21,7 +21,7 @@ turns your API into actions that Rex can run.
 
 | Package | What it does |
 | --- | --- |
-| [`@hackerpug-ai/action-network-client-generator`](packages/action-network-client-generator) | Generates a Lua 5.1 file of Rex actions, and the compiled Bun program those actions call. It reads a tRPC v11 router through its fetch adapter (the default) or an OpenAPI app built with `@hono/zod-openapi`. |
+| [`@hackerpug-ai/action-network-client-generator`](packages/action-network-client-generator) | Generates a Lua 5.1 file of Rex actions, and the compiled Bun program those actions call. It reads an exported tRPC v11 router (the default) or an OpenAPI app built with `@hono/zod-openapi`. A tRPC service must serve that router through tRPC's fetch adapter. |
 
 Start with the [generator README](packages/action-network-client-generator/README.md) to install it
 and run the quickstart.
