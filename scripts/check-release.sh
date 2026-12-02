@@ -5,6 +5,7 @@
 #   scripts/check-release.sh job <owner/repo> <job-id> <step name>...
 #   scripts/check-release.sh ci <owner/repo> <branch> <commit>
 #   scripts/check-release.sh release <owner/repo> <tag> <commit>
+#   scripts/check-release.sh workflows
 #
 # One line per check: "ok <check>: <what it read>" or "FAIL <check>: <what it
 # read>". Every check that has its data still runs after a failure, and a check
@@ -20,13 +21,16 @@ trap 'rm -rf "$TMP"' EXIT
 FAILED=0
 API_ERROR=""
 ASSET_URL=""
+# Page size for the annotation listing. GitHub caps a page at 100 and the check
+# must read every page; an operator can lower it where a proxy caps the response.
+ANNOTATIONS_PER_PAGE="${CHECK_RELEASE_ANNOTATIONS_PER_PAGE:-100}"
 
 ok() { printf 'ok %s: %s\n' "$1" "$2"; }
 bad() { printf 'FAIL %s: %s\n' "$1" "$2"; FAILED=1; }
 oneline() { tr '\n\r\t' '   ' | sed -e 's/  */ /g' -e 's/^ //' -e 's/ $//'; }
 
 usage() {
-  echo "usage: $(basename "$0") tests|job|ci|release ..." >&2
+  echo "usage: $(basename "$0") tests|job|ci|release|workflows ..." >&2
   exit 2
 }
 
@@ -95,9 +99,15 @@ check_tests_log() {
   summary="$(grep -E '^Ran [0-9]+ tests? across [0-9]+ files?' "$norm" | head -1)"
   passes="$(awk '/^ *[0-9]+ pass$/{s+=$1} END{print s+0}' "$norm")"
   fails="$(awk '/^ *[0-9]+ fail$/{s+=$1} END{print s+0}' "$norm")"
-  errors="$(awk '/^ *[0-9]+ error$/{s+=$1} END{print s+0}' "$norm")"
+  errors="$(awk '/^ *[0-9]+ errors?$/{s+=$1} END{print s+0}' "$norm")"
   if [ "$summaries" != "1" ]; then
     bad tests "${summaries} Bun summaries in the log; want exactly one"
+    return
+  fi
+  # Bun prints errors or a positive error count when a test file cannot load, with
+  # or without a fail line, so this check stands on the count itself.
+  if [ "$errors" -ne 0 ]; then
+    bad tests "${errors} error count in ${summary}"
     return
   fi
   if [ "$passes" -lt 1 ]; then
@@ -106,10 +116,6 @@ check_tests_log() {
   fi
   if [ "$fails" -ne 0 ]; then
     bad tests "${passes} pass, ${fails} fail in ${summary}"
-    return
-  fi
-  if [ "$errors" -ne 0 ]; then
-    bad tests "${errors} error count in ${summary}"
     return
   fi
   ok tests "${passes} pass, ${fails} fail in ${summary}"
@@ -157,11 +163,11 @@ check_job() {
     bad steps "${detail%; }"
   fi
 
-  if api_get "repos/${repo}/check-runs/${job_id}/annotations"; then
-    ann="$(cat "$TMP/api.out")"
+  if api_get_pages "repos/${repo}/check-runs/${job_id}/annotations?per_page=${ANNOTATIONS_PER_PAGE}"; then
+    ann="$(jq '[.[][]]' "$TMP/api.out")"
     offenders="$(jq -r '[.[] | (.message // "") | capture("Process completed with exit code (?<code>[0-9]+)\\.") | .code | select(. != "0")] | join(",")' <<<"$ann")"
     if [ -z "$offenders" ]; then
-      ok exit-codes "no annotation reports a non-zero exit code ($(jq 'length' <<<"$ann") annotations read)"
+      ok exit-codes "no annotation reports a non-zero exit code ($(jq 'length' <<<"$ann") annotations read on every page)"
     else
       bad exit-codes "annotation(s) report exit code ${offenders}"
     fi
@@ -227,6 +233,68 @@ check_ci() {
   fi
   check_job "$repo" "$job_id" \
     "Install the locked dependencies" "Lint" "Type check" "Test"
+}
+
+# The workflow assertion: every named step in both workflows runs its real command,
+# so a step replaced by echo fails the lint gate the AC-18 check runs.
+check_workflows() {
+  local root out status
+  root="$(cd "$SCRIPT_DIR/.." && pwd)"
+  out="$(REPO_ROOT="$root" bun -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const read = (file) =>
+  Bun.YAML.parse(fs.readFileSync(path.join(process.env.REPO_ROOT, ".github", "workflows", file), "utf8"));
+const required = [
+  ["Install the locked dependencies", "bun install --frozen-lockfile"],
+  ["Lint", "bun run lint"],
+  ["Type check", "bun run typecheck"],
+  ["Test", "bun test"],
+];
+let ci;
+let release;
+try {
+  ci = read("ci.yml");
+  release = read("release.yml");
+} catch (error) {
+  console.error("could not read the workflows: " + error.message);
+  process.exit(1);
+}
+const problems = [];
+const steps = ci?.jobs?.checks?.steps ?? [];
+for (const [name, command] of required) {
+  const found = steps.filter((step) => step?.name === name);
+  if (found.length !== 1) {
+    problems.push("ci.yml has " + found.length + " step(s) named " + JSON.stringify(name));
+    continue;
+  }
+  const run = typeof found[0].run === "string" ? found[0].run.trim() : "";
+  if (run !== command) {
+    problems.push(
+      "ci.yml step " + JSON.stringify(name) + " runs " + JSON.stringify(run) + ", not " + JSON.stringify(command),
+    );
+  }
+}
+const uses = release?.jobs?.checks?.uses;
+if (uses !== "./.github/workflows/ci.yml") {
+  problems.push(
+    "release.yml checks job uses " + JSON.stringify(uses ?? null) + ", not " + JSON.stringify("./.github/workflows/ci.yml"),
+  );
+}
+if (problems.length > 0) {
+  console.error(problems.join("; "));
+  process.exit(1);
+}
+console.log(
+  "ci.yml runs bun install --frozen-lockfile, bun run lint, bun run typecheck and bun test in its four named steps, and release.yml runs them through its checks job",
+);
+' 2>&1)"
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    bad workflows "$(oneline <<<"$out")"
+    return
+  fi
+  ok workflows "$out"
 }
 
 # Mode 4: the tag, the release run, its two jobs, the asset list and an install.
@@ -309,8 +377,8 @@ check_release() {
           release_job_id="$(jq -r '.id' <<<"$release_job_json")"
           annotations_ok=1
           offenders=""
-          if api_get "repos/${repo}/check-runs/${release_job_id}/annotations"; then
-            ann="$(cat "$TMP/api.out")"
+          if api_get_pages "repos/${repo}/check-runs/${release_job_id}/annotations?per_page=${ANNOTATIONS_PER_PAGE}"; then
+            ann="$(jq '[.[][]]' "$TMP/api.out")"
             offenders="$(jq -r '[.[] | (.message // "") | capture("Process completed with exit code (?<code>[0-9]+)\\.") | .code | select(. != "0")] | join(",")' <<<"$ann")"
           else
             annotations_ok=0
@@ -443,6 +511,10 @@ case "$mode" in
   release)
     [ "$#" -eq 4 ] || usage
     check_release "$2" "$3" "$4"
+    ;;
+  workflows)
+    [ "$#" -eq 1 ] || usage
+    check_workflows
     ;;
   *)
     usage
