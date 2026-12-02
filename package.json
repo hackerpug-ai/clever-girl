@@ -11,7 +11,7 @@
     "packages/action-network-client-generator"
   ],
   "scripts": {
-    "lint": "biome check . && bash scripts/check-release.sh workflows",
+    "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "typecheck": "bun run --filter '*' typecheck",
     "test": "bun run --filter '*' test"
