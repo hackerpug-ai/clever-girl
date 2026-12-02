@@ -1,0 +1,66 @@
+# Checks every push and every pull request.
+#
+# This file is also the reusable workflow release.yml calls, so a release runs
+# exactly the commands a branch push runs. The tests compile generated Lua with
+# `luac5.1` when it is installed and skip that check only when it is absent
+# (packages/action-network-client-generator/test/*.test.ts: luaToolSkip), and
+# they skip the `rex` checks on CI runners, which have no Rex binary.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_call:
+
+# The checks read the repository and write nothing to it.
+permissions:
+  contents: read
+
+# A newer push to the same ref makes the older run's result irrelevant. In the
+# reusable-workflow call, github.workflow is the caller's name, so this group
+# never collides with release.yml's run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: install, lint, type check, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Bun 1.4.2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      - name: Restore the Bun install cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install Lua 5.1 so generated Lua is compiled, not skipped
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lua5.1
+          luac5.1 -v
+
+      - name: Install the locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Test
+        run: bun test
