@@ -17,7 +17,7 @@ rules:
   # Internal service and module OpenRPC documents do not require an info.license block.
   info-license:
     severity: ignore
-  # By-name params, which rex-method-contract requires, carry no ordering cost; Identity's bind has 6.
+  # By-name params, which rex-method-contract requires, carry no ordering cost; Identity's bind has 7.
   param-count-limit:
     severity: ignore
 
