@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
@@ -18,6 +17,7 @@ import {
 } from "../src/index.ts";
 import {
   luaToolSkip,
+  makeRuntimeToken,
   makeTempDir,
   makeUuidV4,
   removeTempDirs,
@@ -40,10 +40,6 @@ afterEach(async () => {
   }
   await removeTempDirs();
 });
-
-function makeRuntimeToken(prefix: string): string {
-  return `${prefix}-${crypto.randomBytes(16).toString("hex")}`;
-}
 
 type RecordedTrpcRequest = {
   readonly method: string;
