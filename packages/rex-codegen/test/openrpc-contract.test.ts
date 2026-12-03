@@ -107,7 +107,7 @@ interface ValidateFailureCase {
   readonly owner: "validate";
   readonly expectedValidateExit: number;
   readonly expectedLintExit?: number;
-  readonly readerExpects: "reject";
+  readonly readerExpects: "reject" | "accept";
   readonly expectedPointer: string;
   readonly document: unknown;
 }
@@ -471,8 +471,8 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     expect(parsedRecursive.methods[0]?.params[0]?.name).toBe("rootId");
     expect(parsedRecursive.components?.schemas?.TreeNode).toBeDefined();
 
-    // Valid RE2 + JS RegExp (u-flag) patterns (including the 1000-unit P2 boundary controls)
-    // and valid Draft-07 value shapes pass validate, lint, and reader.
+    // Valid RE2 + JS RegExp (u-flag) patterns (including the 1000-unit P2 boundary controls
+    // and zero-repeat nested controls) and valid Draft-07 value shapes pass validate, lint, and reader.
     const flat1000 = `^${"a".repeat(998)}$`;
     const tallest1000 = `${"(a".repeat(250)}${")+".repeat(250)}`;
     const largest1000 = `(?:${"a".repeat(990)}){1000}`;
@@ -480,7 +480,7 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
       expect(boundaryPat.length).toBe(1000);
     }
 
-    for (const validPattern of [
+    const validResultPatterns = [
       "^\\d+$",
       "^\\p{L}+$",
       "^\\P{L}+$",
@@ -490,6 +490,8 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
       "^a{0,1000}$",
       "^a{1000,}$",
       "^(a{500}){2}$",
+      "^((a{1000}){0}b){2}$",
+      "^((a{1000}){0,0}b){2}$",
       "^[a{1001}]+$",
       "^a\\{1001\\}$",
       "\\(?!abc\\)",
@@ -497,7 +499,10 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
       flat1000,
       tallest1000,
       largest1000,
-    ]) {
+    ];
+
+    const unexpectedPositiveRefusals: string[] = [];
+    for (const validPattern of validResultPatterns) {
       const patternDoc = structuredClone(baseDoc) as {
         methods: Array<{ result: { schema: Record<string, unknown> } }>;
       };
@@ -523,12 +528,26 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
         expect(lintRes.exitCode).toBe(0);
         expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
       });
-      expect(parseOpenRpcDocument(patternDoc).methods.length).toBeGreaterThan(0);
+      try {
+        expect(parseOpenRpcDocument(patternDoc).methods.length).toBeGreaterThan(0);
+      } catch (error) {
+        unexpectedPositiveRefusals.push(
+          `result.schema.pattern ${validPattern}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
 
     // Valid patternProperties keys at the RE2 repeat ceiling (^a{1000}$), short Unicode class (^\p{L}+$),
-    // and all three 1000-unit P2 boundary controls (flat, tallest tree, largest program) pass validate, lint, and reader.
-    for (const patternPropKey of ["^a{1000}$", "^\\p{L}+$", flat1000, tallest1000, largest1000]) {
+    // zero-repeat control (^((a{1000}){0}b){2}$), and all three 1000-unit P2 boundary controls pass validate, lint, and reader.
+    const validPatternPropKeys = [
+      "^a{1000}$",
+      "^\\p{L}+$",
+      "^((a{1000}){0}b){2}$",
+      flat1000,
+      tallest1000,
+      largest1000,
+    ];
+    for (const patternPropKey of validPatternPropKeys) {
       const validPatternPropsDoc = structuredClone(baseDoc) as {
         methods: Array<{ result: { schema: Record<string, unknown> } }>;
       };
@@ -547,11 +566,18 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
         expect(lintRes.exitCode).toBe(0);
         expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
       });
-      expect(parseOpenRpcDocument(validPatternPropsDoc).methods.length).toBeGreaterThan(0);
+      try {
+        expect(parseOpenRpcDocument(validPatternPropsDoc).methods.length).toBeGreaterThan(0);
+      } catch (error) {
+        unexpectedPositiveRefusals.push(
+          `result.schema.patternProperties ${patternPropKey}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
+    expect(unexpectedPositiveRefusals).toEqual([]);
 
     console.log(
-      "AC-4 positive observation: @open-rpc/openrpc-linter@0.0.30 validate=0 lint=0 (0 diagnostics) and strict reader accepted 16 result-schema patterns and 5 patternProperties keys (including 3x 1000-unit P2 controls)",
+      `AC-4 positive observation: @open-rpc/openrpc-linter@0.0.30 validate=0 lint=0 (0 diagnostics) and strict reader accepted ${validResultPatterns.length} result-schema patterns and ${validPatternPropKeys.length} patternProperties keys (including 3x 1000-unit P2 controls and zero-repeat controls)`,
     );
   }, 60_000);
 
@@ -700,7 +726,6 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
       "re2-repeat-over-1000",
       "re2-repeat-max-over-1000",
       "re2-repeat-unbounded-over-1000",
-      "re2-nested-repeat-over-1000",
       "re2-patternProperties-repeat-over-1000",
       "re2-unicode-property-long-name",
       "re2-unicode-property-negated-long-name",
@@ -743,12 +768,11 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     }
     expect(unexpectedAccepts).toEqual([]);
 
-    // Sibling P2-P5 rejections: Cn/LC categories, Unicode named group, triple-nested repeats > 1000, length > 1000.
+    // Sibling P2-P4 rejections: Cn/LC categories, Unicode named group, length > 1000.
     const siblingRe2Patterns = [
       "^\\p{Cn}+$",
       "^\\p{LC}+$",
       "^(?<α>a)$",
-      "^((a{10}){10}){11}$",
       `${"(".repeat(1000)}a${")".repeat(1000)}`,
     ];
     for (const badPattern of siblingRe2Patterns) {
@@ -772,6 +796,52 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
 
     console.log(
       `AC-4 RE2 regex observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and strict reader refused ${re2Cases.length}/${re2Cases.length} RE2 regex cases + ${siblingRe2Patterns.length} siblings`,
+    );
+  }, 60_000);
+
+  test("accepts the three ac4-validate-only nested-repeat cases (validate=1, lint=0 with 0 diagnostics, reader accepts under P1-P5)", async () => {
+    const fixture = await loadNegativeCases();
+    const expectedValidateOnlyIds = [
+      "re2-nested-repeat-over-1000",
+      "re2-nested-repeat-triple-over-1000",
+      "re2-nested-repeat-zero-unbounded-over-1000",
+    ];
+    const validateOnlyCases = fixture.validate_failures.filter(
+      (c) => c.group === "ac4-validate-only",
+    );
+    expect(validateOnlyCases.map((c) => c.id)).toEqual(expectedValidateOnlyIds);
+
+    const unexpectedRefusals: string[] = [];
+    for (const testCase of validateOnlyCases) {
+      expect(testCase.owner).toBe("validate");
+      expect(testCase.readerExpects).toBe("accept");
+
+      await withTempJsonFile(
+        `rex-ac4-valonly-${testCase.id}-`,
+        testCase.document,
+        async (tmpPath) => {
+          const valRes = await runLinter(["validate", tmpPath]);
+          expect(valRes.exitCode).toBe(1);
+
+          const lintRes = await runLinter(["lint", tmpPath, "-r", RULES_PATH, "--format", "json"]);
+          expect(lintRes.exitCode).toBe(0);
+          expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
+        },
+      );
+
+      try {
+        const parsed = parseOpenRpcDocument(testCase.document);
+        expect(parsed.methods.length).toBeGreaterThan(0);
+      } catch (error) {
+        unexpectedRefusals.push(
+          `${testCase.id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    expect(unexpectedRefusals).toEqual([]);
+
+    console.log(
+      `AC-4 validate-only observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and strict reader accepted ${validateOnlyCases.length}/${validateOnlyCases.length} ac4-validate-only nested-repeat cases`,
     );
   }, 60_000);
 
@@ -1096,8 +1166,14 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     }
   });
 
-  test("differential check: whenever openrpc-linter validate or lint fails a case, the strict reader refuses it too (except repo-only paramStructure either)", async () => {
+  test("differential check: whenever openrpc-linter validate or lint fails a case, the strict reader refuses it too (except paramStructure-either and the 3 ac4-validate-only nested-repeat cases)", async () => {
     const fixture = await loadNegativeCases();
+    const expectedAcceptedIds = new Set([
+      "paramStructure-either",
+      "re2-nested-repeat-over-1000",
+      "re2-nested-repeat-triple-over-1000",
+      "re2-nested-repeat-zero-unbounded-over-1000",
+    ]);
     const allCases = [
       ...fixture.validate_failures.map((c) => ({
         id: c.id,
@@ -1113,6 +1189,8 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
       })),
     ];
 
+    const observedAcceptedIds = new Set<string>();
+    const unexpectedMismatches: string[] = [];
     for (const item of allCases) {
       await withTempJsonFile(`rex-ac4-diff-${item.id}-`, item.document, async (tmpPath) => {
         const valRes = await runLinter(["validate", tmpPath]);
@@ -1121,14 +1199,38 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
         expect(linterFailed).toBe(true);
 
         if (item.readerExpects === "accept") {
-          expect(item.id).toBe("paramStructure-either");
-          const parsed = parseOpenRpcDocument(item.document);
-          expect(parsed.methods[0]?.paramStructure).toBe("either");
+          expect(expectedAcceptedIds.has(item.id)).toBe(true);
+          observedAcceptedIds.add(item.id);
+          try {
+            const parsed = parseOpenRpcDocument(item.document);
+            if (item.id === "paramStructure-either") {
+              expect(parsed.methods[0]?.paramStructure).toBe("either");
+            } else {
+              expect(parsed.methods.length).toBeGreaterThan(0);
+            }
+          } catch (error) {
+            unexpectedMismatches.push(
+              `${item.id} (expected accept): ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
         } else {
-          expectReaderRejects(item.document, item.expectedPointer);
+          expect(expectedAcceptedIds.has(item.id)).toBe(false);
+          try {
+            expectReaderRejects(item.document, item.expectedPointer);
+          } catch (error) {
+            unexpectedMismatches.push(
+              `${item.id} (expected reject): ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
         }
       });
     }
+    expect(observedAcceptedIds).toEqual(expectedAcceptedIds);
+    expect(unexpectedMismatches).toEqual([]);
+
+    console.log(
+      `AC-4 differential observation: @open-rpc/openrpc-linter@0.0.30 failed all ${allCases.length}/${allCases.length} corpus cases; strict reader accepted ${observedAcceptedIds.size} pinned exceptions and refused ${allCases.length - observedAcceptedIds.size}/${allCases.length - observedAcceptedIds.size} remaining cases`,
+    );
   }, 60_000);
 });
 

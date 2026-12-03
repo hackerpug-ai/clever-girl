@@ -955,12 +955,6 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
     return;
   }
 
-  const groupStack: Array<{ maxRepeat: number; lastAtomRepeat: number }> = [
-    { maxRepeat: 1, lastAtomRepeat: 1 },
-  ];
-  const topFrame = () =>
-    groupStack[groupStack.length - 1] as { maxRepeat: number; lastAtomRepeat: number };
-
   let inCharClass = false;
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i];
@@ -986,9 +980,6 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
           return;
         }
         i = closeBrace;
-        if (!inCharClass) {
-          topFrame().lastAtomRepeat = 1;
-        }
         continue;
       }
       if (inCharClass && next === "b") {
@@ -1024,16 +1015,12 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
         return;
       }
       i += 1;
-      if (!inCharClass) {
-        topFrame().lastAtomRepeat = 1;
-      }
       continue;
     }
 
     if (inCharClass) {
       if (ch === "]") {
         inCharClass = false;
-        topFrame().lastAtomRepeat = 1;
       }
       continue;
     }
@@ -1082,33 +1069,14 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
             return;
           }
           i = closeAngle;
-          groupStack.push({ maxRepeat: 1, lastAtomRepeat: 1 });
           continue;
         }
         const colonIdx = pattern.indexOf(":", i + 2);
         if (colonIdx >= 0) {
           i = colonIdx;
         }
-        groupStack.push({ maxRepeat: 1, lastAtomRepeat: 1 });
         continue;
       }
-      groupStack.push({ maxRepeat: 1, lastAtomRepeat: 1 });
-      continue;
-    }
-
-    if (ch === ")") {
-      if (groupStack.length > 1) {
-        const closed = groupStack.pop() as { maxRepeat: number; lastAtomRepeat: number };
-        const groupFactor = Math.max(closed.maxRepeat, closed.lastAtomRepeat);
-        const parent = topFrame();
-        parent.lastAtomRepeat = groupFactor;
-        parent.maxRepeat = Math.max(parent.maxRepeat, groupFactor);
-      }
-      continue;
-    }
-
-    if (ch === "|") {
-      topFrame().lastAtomRepeat = 1;
       continue;
     }
 
@@ -1136,30 +1104,10 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
             });
             return;
           }
-          const factor = max !== undefined ? Math.max(min, max) : min;
-          const frame = topFrame();
-          const combined = frame.lastAtomRepeat * factor;
-          if (combined > RE2_MAX_REPEAT) {
-            issues.push({
-              pointer,
-              code: "invalid_schema_pattern",
-              message: `Nested repeat factor ${combined} from "{${body}}" in pattern "${pattern}" exceeds RE2 maximum of ${RE2_MAX_REPEAT}`,
-            });
-            return;
-          }
-          frame.lastAtomRepeat = combined;
-          frame.maxRepeat = Math.max(frame.maxRepeat, combined);
         }
         i = closeBrace;
-        continue;
       }
     }
-
-    if (ch === "*" || ch === "+" || ch === "?") {
-      continue;
-    }
-
-    topFrame().lastAtomRepeat = 1;
   }
 }
 

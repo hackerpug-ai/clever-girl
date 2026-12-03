@@ -1382,48 +1382,6 @@
       }
     },
     {
-      "id": "re2-nested-repeat-over-1000",
-      "group": "ac4-re2-regex",
-      "description": "Draft-07 pattern with nested repeat product > 1000 fails Go RE2 validate and is refused by strict reader",
-      "owner": "validate",
-      "expectedValidateExit": 1,
-      "expectedLintExit": 0,
-      "readerExpects": "reject",
-      "expectedPointer": "/methods/0/result/schema/pattern",
-      "document": {
-        "openrpc": "1.4.1",
-        "info": {
-          "title": "Negative Fixture",
-          "description": "RE2 nested repeat product over 1000.",
-          "version": "1.0.0"
-        },
-        "methods": [
-          {
-            "name": "ping",
-            "summary": "Ping service",
-            "description": "Return pong.",
-            "paramStructure": "by-name",
-            "x-rex-mutating": false,
-            "params": [],
-            "result": {
-              "name": "result",
-              "description": "Pong response.",
-              "schema": {
-                "type": "string",
-                "pattern": "^(a{501}){2}$"
-              }
-            },
-            "errors": [
-              {
-                "code": 500,
-                "message": "Internal error"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
       "id": "re2-patternProperties-repeat-over-1000",
       "group": "ac4-re2-regex",
       "description": "Draft-07 patternProperties key with repeat count > 1000 fails Go RE2 validate and is refused by strict reader",
@@ -2095,6 +2053,132 @@
               "schema": {
                 "type": "string",
                 "pattern": "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((a|b+))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-nested-repeat-over-1000",
+      "group": "ac4-validate-only",
+      "description": "Draft-07 pattern with nested repeat product > 1000 is owned by validate alone (Go RE2 repeatIsValid rejects it; lint exits 0 and strict reader accepts it under P1-P5)",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "accept",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 nested repeat product over 1000.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^(a{501}){2}$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-nested-repeat-triple-over-1000",
+      "group": "ac4-validate-only",
+      "description": "Draft-07 pattern with triple-nested repeat product > 1000 is owned by validate alone (Go RE2 repeatIsValid rejects it; lint exits 0 and strict reader accepts it under P1-P5)",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "accept",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 triple-nested repeat product over 1000.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^((a{10}){10}){11}$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-nested-repeat-zero-unbounded-over-1000",
+      "group": "ac4-validate-only",
+      "description": "Draft-07 pattern with unbounded zero-min nested repeat product > 1000 is owned by validate alone (Go RE2 repeatIsValid rejects it; lint exits 0 and strict reader accepts it under P1-P5)",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "accept",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 unbounded zero-min nested repeat product over 1000.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^((a{1000}){0,}b){2}$"
               }
             },
             "errors": [
