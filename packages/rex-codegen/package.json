@@ -1,0 +1,35 @@
+{
+  "name": "@hackerpug-ai/rex-codegen",
+  "version": "0.1.0",
+  "description": "Generate deterministic Rex Lua 5.1 actions from OpenRPC 1.4.x documents, self-describing JSON-RPC CLIs, direct typed CLIs, and external modules.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hackerpug-ai/clever-girl.git",
+    "directory": "packages/rex-codegen"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./openrpc": "./src/openrpc.ts",
+    "./module-protocol": "./src/module-protocol.ts",
+    "./model": "./src/model.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,226 @@
+{
+  "openrpc": "1.4.1",
+  "info": {
+    "title": "Agent Content tRPC Router",
+    "description": "Reference OpenRPC document translated from a tRPC v11 router.",
+    "version": "1.0.0"
+  },
+  "methods": [
+    {
+      "name": "get_agent",
+      "summary": "Get an agent prompt",
+      "description": "Return one page of an agent prompt by name.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": false,
+      "x-rex-keywords": ["agent-content", "get", "agent", "prompt"],
+      "x-rex-auth": ["bearer"],
+      "x-http": {
+        "method": "GET",
+        "path": "/get_agent",
+        "protocol": "trpc"
+      },
+      "params": [
+        {
+          "name": "name",
+          "description": "Agent prompt slug reported by list_agents.",
+          "required": true,
+          "x-http-in": "query",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        {
+          "name": "offset",
+          "description": "Zero-based byte offset into the prompt text.",
+          "required": false,
+          "x-http-in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "description": "One page of the requested agent prompt.",
+        "schema": {
+          "$ref": "#/components/schemas/ContentPage"
+        }
+      },
+      "errors": [
+        { "code": 400, "message": "Invalid input" },
+        { "code": 401, "message": "Unauthorized" },
+        { "code": 404, "message": "Agent prompt not found" },
+        { "code": 500, "message": "Internal server error" }
+      ]
+    },
+    {
+      "name": "get_kb",
+      "summary": "Get a knowledge base",
+      "description": "Return one page of a knowledge-base graph by slug.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": false,
+      "x-rex-keywords": ["agent-content", "get", "kb"],
+      "x-rex-auth": ["bearer"],
+      "x-http": {
+        "method": "GET",
+        "path": "/get_kb",
+        "protocol": "trpc"
+      },
+      "params": [
+        {
+          "name": "slug",
+          "description": "Knowledge-base graph slug reported by list_kbs.",
+          "required": true,
+          "x-http-in": "query",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        {
+          "name": "section",
+          "description": "Optional top-level section filter.",
+          "required": false,
+          "x-http-in": "query",
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "offset",
+          "description": "Zero-based byte offset into the graph slice.",
+          "required": false,
+          "x-http-in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "description": "One page of the requested knowledge base.",
+        "schema": {
+          "$ref": "#/components/schemas/ContentPage"
+        }
+      },
+      "errors": [
+        { "code": 400, "message": "Invalid input" },
+        { "code": 401, "message": "Unauthorized" },
+        { "code": 404, "message": "Knowledge base not found" },
+        { "code": 500, "message": "Internal server error" }
+      ]
+    },
+    {
+      "name": "list_agents",
+      "summary": "List agent prompts",
+      "description": "List every agent prompt in the published snapshot.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": false,
+      "x-rex-keywords": ["agent-content", "list", "agents"],
+      "x-rex-auth": ["bearer"],
+      "x-http": {
+        "method": "GET",
+        "path": "/list_agents",
+        "protocol": "trpc"
+      },
+      "params": [],
+      "result": {
+        "name": "result",
+        "description": "Snapshot list of available agent prompts.",
+        "schema": {
+          "type": "object",
+          "required": ["agents"],
+          "properties": {
+            "agents": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "description"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "description": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        { "code": 400, "message": "Invalid input" },
+        { "code": 401, "message": "Unauthorized" },
+        { "code": 404, "message": "Snapshot not found" },
+        { "code": 500, "message": "Internal server error" }
+      ]
+    },
+    {
+      "name": "notes.create",
+      "summary": "Create a note",
+      "description": "Store a short note under a nested tRPC namespace.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": true,
+      "x-rex-keywords": ["notes", "create"],
+      "x-rex-auth": ["bearer"],
+      "x-http": {
+        "method": "POST",
+        "path": "/notes.create",
+        "protocol": "trpc"
+      },
+      "params": [
+        {
+          "name": "title",
+          "description": "Short note title.",
+          "required": true,
+          "x-http-in": "body",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "description": "Created note identifier.",
+        "schema": {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      },
+      "errors": [
+        { "code": 400, "message": "Invalid input" },
+        { "code": 401, "message": "Unauthorized" },
+        { "code": 404, "message": "Namespace not found" },
+        { "code": 500, "message": "Internal server error" }
+      ]
+    }
+  ],
+  "components": {
+    "schemas": {
+      "ContentPage": {
+        "type": "object",
+        "required": ["text", "next_offset"],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "next_offset": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

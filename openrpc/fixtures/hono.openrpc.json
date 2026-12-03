@@ -1,0 +1,205 @@
+{
+  "openrpc": "1.4.1",
+  "info": {
+    "title": "Hono Items Service",
+    "description": "Reference REST API translated from a Hono Zod OpenAPI application.",
+    "version": "1.0.0"
+  },
+  "methods": [
+    {
+      "name": "createItem",
+      "summary": "Create an item",
+      "description": "Create a new item record and return the stored representation.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": true,
+      "x-rex-keywords": ["items", "create"],
+      "x-http": {
+        "method": "POST",
+        "path": "/items",
+        "protocol": "rest"
+      },
+      "params": [
+        {
+          "name": "name",
+          "description": "Human-readable item name.",
+          "required": true,
+          "x-http-in": "body",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        {
+          "name": "count",
+          "description": "Initial item quantity.",
+          "required": false,
+          "x-http-in": "body",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "description": "Created item record.",
+        "schema": {
+          "$ref": "#/components/schemas/Item"
+        }
+      },
+      "errors": [
+        { "code": 400, "message": "Invalid item payload" },
+        { "code": 409, "message": "Item already exists" },
+        { "code": 500, "message": "Internal server error" }
+      ]
+    },
+    {
+      "name": "deleteItem",
+      "summary": "Delete an item",
+      "description": "Delete an item by identifier.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": true,
+      "x-rex-keywords": ["items", "delete"],
+      "x-http": {
+        "method": "DELETE",
+        "path": "/items/{id}",
+        "protocol": "rest"
+      },
+      "params": [
+        {
+          "name": "id",
+          "description": "Unique item identifier.",
+          "required": true,
+          "x-http-in": "path",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "description": "No content returned after deletion (HTTP 204).",
+        "schema": {
+          "type": "null"
+        }
+      },
+      "errors": [
+        { "code": 404, "message": "Item not found" },
+        { "code": 500, "message": "Internal server error" }
+      ]
+    },
+    {
+      "name": "getItem",
+      "summary": "Fetch an item",
+      "description": "Retrieve one item by identifier.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": false,
+      "x-rex-keywords": ["items", "get"],
+      "x-http": {
+        "method": "GET",
+        "path": "/items/{id}",
+        "protocol": "rest"
+      },
+      "params": [
+        {
+          "name": "id",
+          "description": "Unique item identifier.",
+          "required": true,
+          "x-http-in": "path",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        },
+        {
+          "name": "includeMeta",
+          "description": "Whether to include item metadata in the reply.",
+          "required": false,
+          "x-http-in": "query",
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "description": "Matching item record.",
+        "schema": {
+          "$ref": "#/components/schemas/Item"
+        }
+      },
+      "errors": [
+        { "code": 400, "message": "Invalid item identifier" },
+        { "code": 404, "message": "Item not found" },
+        { "code": 500, "message": "Internal server error" }
+      ]
+    },
+    {
+      "name": "listItems",
+      "summary": "List items",
+      "description": "List stored items with optional pagination limit.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": false,
+      "x-rex-keywords": ["items", "list"],
+      "x-http": {
+        "method": "GET",
+        "path": "/items",
+        "protocol": "rest"
+      },
+      "params": [
+        {
+          "name": "limit",
+          "description": "Maximum number of items to return.",
+          "required": false,
+          "x-http-in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "description": "List of matching item records.",
+        "schema": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Item"
+          }
+        }
+      },
+      "errors": [
+        { "code": 400, "message": "Invalid query parameters" },
+        { "code": 500, "message": "Internal server error" }
+      ]
+    }
+  ],
+  "components": {
+    "schemas": {
+      "Item": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

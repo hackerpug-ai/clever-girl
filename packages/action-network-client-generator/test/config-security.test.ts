@@ -37,7 +37,10 @@ describe("repository layout and package metadata", () => {
       workspaces?: string[];
     };
     expect(rootPkg.private).toBe(true);
-    expect(rootPkg.workspaces).toEqual(["packages/action-network-client-generator"]);
+    expect(rootPkg.workspaces).toEqual([
+      "packages/action-network-client-generator",
+      "packages/rex-codegen",
+    ]);
 
     const licenseText = await Bun.file(path.join(REPO_ROOT, "LICENSE")).text();
     expect(licenseText).toContain("MIT License");

@@ -1,0 +1,53 @@
+extends:
+  - recommended
+
+rules:
+  # Generated JSON Schema objects from Zod/OpenAPI do not carry titles on every node.
+  schema-title:
+    severity: ignore
+  # Generated JSON Schema objects from Zod/OpenAPI do not require descriptions on every node.
+  schema-description:
+    severity: ignore
+  # Contract fixtures and emitted OpenRPC documents do not require inline method examples.
+  method-examples:
+    severity: ignore
+  # Contract fixtures and emitted OpenRPC documents do not enforce a minimum example count.
+  method-examples-min:
+    severity: ignore
+  # Internal service and module OpenRPC documents do not require an info.license block.
+  info-license:
+    severity: ignore
+  # By-name params, which rex-method-contract requires, carry no ordering cost; Identity's bind has 6.
+  param-count-limit:
+    severity: ignore
+
+  rex-method-contract:
+    description: Every Rex module method must declare summary, description, result, paramStructure by-name, boolean x-rex-mutating, and a non-rpc.* name.
+    given: $.methods[*]
+    severity: error
+    then:
+      function: schema
+      functionOptions:
+        type: object
+        required:
+          - summary
+          - description
+          - result
+          - paramStructure
+          - x-rex-mutating
+        properties:
+          name:
+            type: string
+            pattern: "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*$"
+            not:
+              pattern: "^rpc\\."
+          summary:
+            type: string
+            minLength: 1
+          description:
+            type: string
+            minLength: 1
+          paramStructure:
+            const: by-name
+          x-rex-mutating:
+            type: boolean
