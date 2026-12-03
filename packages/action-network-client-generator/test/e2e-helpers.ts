@@ -52,6 +52,10 @@ export function makeUuidV4(): string {
   return crypto.randomUUID().toLowerCase();
 }
 
+export function makeRuntimeToken(prefix: string): string {
+  return `${prefix}-${crypto.randomBytes(16).toString("hex")}`;
+}
+
 export function sha256Hex(content: string): string {
   return crypto.createHash("sha256").update(content, "utf8").digest("hex");
 }

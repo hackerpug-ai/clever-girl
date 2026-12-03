@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import crypto from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
-import os from "node:os";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { luaTargetsFor } from "../src/builder.ts";
@@ -14,6 +12,7 @@ import {
   resolveCompileArgs,
 } from "../src/index.ts";
 import { fromProgramJsonSchema, toProgramJsonSchema } from "../src/json-schema.ts";
+import { makeRuntimeToken, makeTempDir, removeTempDirs, sha256Hex } from "./e2e-helpers.ts";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const RUNTIME_CLI_PATH = path.resolve(PACKAGE_ROOT, "src", "runtime-cli.ts");
@@ -21,19 +20,13 @@ const RUNTIME_CLI_PATH = path.resolve(PACKAGE_ROOT, "src", "runtime-cli.ts");
 const UUID_ALPHA = "11111111-1111-4111-8111-111111111111";
 const UUID_BETA = "22222222-2222-4222-8222-222222222222";
 
-const tempDirs: string[] = [];
 const envRestores: Array<() => void> = [];
 
 afterEach(async () => {
   while (envRestores.length > 0) {
     envRestores.pop()?.();
   }
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir !== undefined) {
-      await rm(dir, { recursive: true, force: true });
-    }
-  }
+  await removeTempDirs();
 });
 
 function setTempEnv(name: string, value: string): void {
@@ -47,20 +40,6 @@ function setTempEnv(name: string, value: string): void {
       delete process.env[name];
     }
   });
-}
-
-function makeRuntimeToken(prefix: string): string {
-  return `${prefix}-${crypto.randomBytes(16).toString("hex")}`;
-}
-
-function sha256Hex(content: string): string {
-  return crypto.createHash("sha256").update(content, "utf8").digest("hex");
-}
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
 }
 
 /** Lists every directory (trailing `/`) and file under `root`, relative to `root`, sorted. */
