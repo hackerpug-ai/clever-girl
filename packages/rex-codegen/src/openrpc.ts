@@ -807,6 +807,54 @@ function canonicalJsonKey(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJsonKey(record[key])}`).join(",")}}`;
 }
 
+const RE2_MAX_REPEAT = 1000;
+const RE2_MAX_GROUP_DEPTH = 999;
+const RE2_NAMED_GROUP_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Exact intersection of Unicode `\p{...}` / `\P{...}` class names accepted by both
+ * Go RE2 (`regexp/syntax`, used by `openrpc-linter validate`) and JS `RegExp(..., "u")`.
+ */
+const RE2_JS_UNICODE_CATEGORIES = new Set<string>([
+  "Any",
+  "C",
+  "Cc",
+  "Cf",
+  "Co",
+  "Cs",
+  "L",
+  "Ll",
+  "Lm",
+  "Lo",
+  "Lt",
+  "Lu",
+  "M",
+  "Mc",
+  "Me",
+  "Mn",
+  "N",
+  "Nd",
+  "Nl",
+  "No",
+  "P",
+  "Pc",
+  "Pd",
+  "Pe",
+  "Pf",
+  "Pi",
+  "Po",
+  "Ps",
+  "S",
+  "Sc",
+  "Sk",
+  "Sm",
+  "So",
+  "Z",
+  "Zl",
+  "Zp",
+  "Zs",
+]);
+
 function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRpcIssue[]): void {
   try {
     new RegExp(pattern, "u");
@@ -819,6 +867,12 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
     return;
   }
 
+  const groupStack: Array<{ maxRepeat: number; lastAtomRepeat: number }> = [
+    { maxRepeat: 1, lastAtomRepeat: 1 },
+  ];
+  const topFrame = () =>
+    groupStack[groupStack.length - 1] as { maxRepeat: number; lastAtomRepeat: number };
+
   let inCharClass = false;
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i];
@@ -829,6 +883,31 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
           pointer,
           code: "invalid_schema_pattern",
           message: `Trailing escape in regular expression "${pattern}"`,
+        });
+        return;
+      }
+      if ((next === "p" || next === "P") && pattern[i + 2] === "{") {
+        const closeBrace = pattern.indexOf("}", i + 3);
+        const propName = closeBrace > i + 3 ? pattern.slice(i + 3, closeBrace) : "";
+        if (!RE2_JS_UNICODE_CATEGORIES.has(propName)) {
+          issues.push({
+            pointer,
+            code: "invalid_schema_pattern",
+            message: `Unicode property escape "\\${next}{${propName}}" in pattern "${pattern}" is not supported by RE2`,
+          });
+          return;
+        }
+        i = closeBrace;
+        if (!inCharClass) {
+          topFrame().lastAtomRepeat = 1;
+        }
+        continue;
+      }
+      if (inCharClass && next === "b") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Backspace escape "\\b" inside character class in pattern "${pattern}" is not supported by RE2`,
         });
         return;
       }
@@ -857,12 +936,16 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
         return;
       }
       i += 1;
+      if (!inCharClass) {
+        topFrame().lastAtomRepeat = 1;
+      }
       continue;
     }
 
     if (inCharClass) {
       if (ch === "]") {
         inCharClass = false;
+        topFrame().lastAtomRepeat = 1;
       }
       continue;
     }
@@ -880,25 +963,123 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
       continue;
     }
 
-    if (ch === "(" && pattern[i + 1] === "?") {
-      const third = pattern[i + 2];
-      if (third === "=" || third === "!") {
+    if (ch === "(") {
+      if (groupStack.length > RE2_MAX_GROUP_DEPTH) {
         issues.push({
           pointer,
           code: "invalid_schema_pattern",
-          message: `Lookahead "(?${third}...)" in pattern "${pattern}" is not supported by RE2`,
+          message: `Group nesting depth in pattern "${pattern}" exceeds RE2 maximum of ${RE2_MAX_GROUP_DEPTH}`,
         });
         return;
       }
-      if (third === "<" && (pattern[i + 3] === "=" || pattern[i + 3] === "!")) {
-        issues.push({
-          pointer,
-          code: "invalid_schema_pattern",
-          message: `Lookbehind "(?<${pattern[i + 3]}...)" in pattern "${pattern}" is not supported by RE2`,
-        });
-        return;
+      if (pattern[i + 1] === "?") {
+        const third = pattern[i + 2];
+        if (third === "=" || third === "!") {
+          issues.push({
+            pointer,
+            code: "invalid_schema_pattern",
+            message: `Lookahead "(?${third}...)" in pattern "${pattern}" is not supported by RE2`,
+          });
+          return;
+        }
+        if (third === "<") {
+          if (pattern[i + 3] === "=" || pattern[i + 3] === "!") {
+            issues.push({
+              pointer,
+              code: "invalid_schema_pattern",
+              message: `Lookbehind "(?<${pattern[i + 3]}...)" in pattern "${pattern}" is not supported by RE2`,
+            });
+            return;
+          }
+          const closeAngle = pattern.indexOf(">", i + 3);
+          const groupName = closeAngle > i + 3 ? pattern.slice(i + 3, closeAngle) : "";
+          if (!RE2_NAMED_GROUP_PATTERN.test(groupName)) {
+            issues.push({
+              pointer,
+              code: "invalid_schema_pattern",
+              message: `Named capture group "(?<${groupName}>...)" in pattern "${pattern}" is not supported by RE2`,
+            });
+            return;
+          }
+          i = closeAngle;
+          groupStack.push({ maxRepeat: 1, lastAtomRepeat: 1 });
+          continue;
+        }
+        const colonIdx = pattern.indexOf(":", i + 2);
+        if (colonIdx >= 0) {
+          i = colonIdx;
+        }
+        groupStack.push({ maxRepeat: 1, lastAtomRepeat: 1 });
+        continue;
+      }
+      groupStack.push({ maxRepeat: 1, lastAtomRepeat: 1 });
+      continue;
+    }
+
+    if (ch === ")") {
+      if (groupStack.length > 1) {
+        const closed = groupStack.pop() as { maxRepeat: number; lastAtomRepeat: number };
+        const groupFactor = Math.max(closed.maxRepeat, closed.lastAtomRepeat);
+        const parent = topFrame();
+        parent.lastAtomRepeat = groupFactor;
+        parent.maxRepeat = Math.max(parent.maxRepeat, groupFactor);
+      }
+      continue;
+    }
+
+    if (ch === "|") {
+      topFrame().lastAtomRepeat = 1;
+      continue;
+    }
+
+    if (ch === "{") {
+      const closeBrace = pattern.indexOf("}", i + 1);
+      if (closeBrace > i + 1) {
+        const body = pattern.slice(i + 1, closeBrace);
+        const repMatch = /^(\d+)(?:,(\d*))?$/.exec(body);
+        if (repMatch !== null) {
+          const min = Number.parseInt(repMatch[1] ?? "0", 10);
+          const hasComma = repMatch[2] !== undefined;
+          const max =
+            hasComma && (repMatch[2]?.length ?? 0) > 0
+              ? Number.parseInt(repMatch[2] ?? "0", 10)
+              : undefined;
+          if (
+            !Number.isSafeInteger(min) ||
+            min > RE2_MAX_REPEAT ||
+            (max !== undefined && (!Number.isSafeInteger(max) || max > RE2_MAX_REPEAT))
+          ) {
+            issues.push({
+              pointer,
+              code: "invalid_schema_pattern",
+              message: `Repeat count "{${body}}" in pattern "${pattern}" exceeds RE2 maximum of ${RE2_MAX_REPEAT}`,
+            });
+            return;
+          }
+          const factor = max !== undefined ? Math.max(min, max) : min;
+          const frame = topFrame();
+          const combined = frame.lastAtomRepeat * factor;
+          if (combined > RE2_MAX_REPEAT) {
+            issues.push({
+              pointer,
+              code: "invalid_schema_pattern",
+              message: `Nested repeat factor ${combined} from "{${body}}" in pattern "${pattern}" exceeds RE2 maximum of ${RE2_MAX_REPEAT}`,
+            });
+            return;
+          }
+          frame.lastAtomRepeat = combined;
+          frame.maxRepeat = Math.max(frame.maxRepeat, combined);
+        }
+        i = closeBrace;
+        continue;
       }
     }
+
+    if (ch === "*" || ch === "+" || ch === "?") {
+      continue;
+    }
+
+    topFrame().lastAtomRepeat = 1;
   }
 }
 

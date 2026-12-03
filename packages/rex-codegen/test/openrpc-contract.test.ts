@@ -422,7 +422,21 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     expect(parsedRecursive.components?.schemas?.TreeNode).toBeDefined();
 
     // Valid RE2 + JS RegExp (u-flag) patterns and valid Draft-07 value shapes pass validate, lint, and reader.
-    for (const validPattern of ["^\\d+$", "^\\p{L}+$", "\\(?!abc\\)", "[(?!=<]a"]) {
+    for (const validPattern of [
+      "^\\d+$",
+      "^\\p{L}+$",
+      "^\\P{L}+$",
+      "^[\\p{L}]+$",
+      "^\\p{Any}+$",
+      "^a{1000}$",
+      "^a{0,1000}$",
+      "^a{1000,}$",
+      "^(a{500}){2}$",
+      "^[a{1001}]+$",
+      "^a\\{1001\\}$",
+      "\\(?!abc\\)",
+      "[(?!=<]a",
+    ]) {
       const patternDoc = structuredClone(baseDoc) as {
         methods: Array<{ result: { schema: Record<string, unknown> } }>;
       };
@@ -450,6 +464,28 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
       });
       expect(parseOpenRpcDocument(patternDoc).methods.length).toBeGreaterThan(0);
     }
+
+    // Valid patternProperties keys at the exact RE2 repeat ceiling (^a{1000}$) and short Unicode class (^\p{L}+$) pass.
+    const validPatternPropsDoc = structuredClone(baseDoc) as {
+      methods: Array<{ result: { schema: Record<string, unknown> } }>;
+    };
+    if (validPatternPropsDoc.methods[0] !== undefined) {
+      validPatternPropsDoc.methods[0].result.schema = {
+        type: "object",
+        patternProperties: {
+          "^a{1000}$": { type: "string" },
+          "^\\p{L}+$": { type: "string" },
+        },
+      };
+    }
+    await withTempJsonFile("rex-ac4-valid-patprops-", validPatternPropsDoc, async (tmpPath) => {
+      const valRes = await runLinter(["validate", tmpPath]);
+      expect(valRes.exitCode).toBe(0);
+      const lintRes = await runLinter(["lint", tmpPath, "-r", RULES_PATH, "--format", "json"]);
+      expect(lintRes.exitCode).toBe(0);
+      expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
+    });
+    expect(parseOpenRpcDocument(validPatternPropsDoc).methods.length).toBeGreaterThan(0);
   });
 
   test("refuses every reader-only negative case (including definitions) that passes BOTH linter commands, naming the JSON pointer", async () => {
@@ -574,6 +610,75 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
 
     console.log(
       `AC-4 value-shape observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and strict reader refused ${valueShapeCases.length}/${valueShapeCases.length} value-shape cases`,
+    );
+  });
+
+  test("refuses all Go RE2 incompatible regex cases (repeat > 1000, non-RE2 Unicode classes, escapes, named groups) in pattern and patternProperties", async () => {
+    const fixture = await loadNegativeCases();
+    const expectedRe2Ids = [
+      "re2-repeat-over-1000",
+      "re2-repeat-max-over-1000",
+      "re2-repeat-unbounded-over-1000",
+      "re2-nested-repeat-over-1000",
+      "re2-patternProperties-repeat-over-1000",
+      "re2-unicode-property-long-name",
+      "re2-unicode-property-negated-long-name",
+      "re2-unicode-property-binary-ascii",
+      "re2-unicode-property-script-kv",
+      "re2-unicode-property-in-charclass",
+      "re2-patternProperties-unicode-long-name",
+      "re2-escape-unicode-hex",
+      "re2-escape-control",
+      "re2-empty-charclass",
+      "re2-backspace-in-charclass",
+      "re2-named-group-non-ascii",
+    ];
+    const re2Cases = fixture.validate_failures.filter((c) => c.group === "ac4-re2-regex");
+    expect(re2Cases.map((c) => c.id)).toEqual(expectedRe2Ids);
+
+    for (const testCase of re2Cases) {
+      await withTempJsonFile(`rex-ac4-re2-${testCase.id}-`, testCase.document, async (tmpPath) => {
+        const valRes = await runLinter(["validate", tmpPath]);
+        expect(valRes.exitCode).toBe(1);
+
+        const lintRes = await runLinter(["lint", tmpPath, "-r", RULES_PATH, "--format", "json"]);
+        expect(lintRes.exitCode).toBe(0);
+        expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
+      });
+
+      const err = expectReaderRejects(testCase.document, testCase.expectedPointer);
+      expect(err.issues.some((i) => i.code === "invalid_schema_pattern")).toBe(true);
+    }
+
+    // Sibling RE2 rejections: Cn/LC categories, Unicode named group, triple-nested repeats > 1000, nesting depth >= 1000.
+    const siblingRe2Patterns = [
+      "^\\p{Cn}+$",
+      "^\\p{LC}+$",
+      "^(?<α>a)$",
+      "^((a{10}){10}){11}$",
+      `${"(".repeat(1000)}a${")".repeat(1000)}`,
+    ];
+    for (const badPattern of siblingRe2Patterns) {
+      const doc = {
+        openrpc: "1.4.1",
+        info: { title: "RE2 Edge", version: "1.0.0" },
+        methods: [
+          {
+            name: "ping",
+            summary: "Ping",
+            description: "Ping service.",
+            "x-rex-mutating": false,
+            params: [],
+            result: { name: "result", schema: { type: "string", pattern: badPattern } },
+          },
+        ],
+      };
+      const err = expectReaderRejects(doc, "/methods/0/result/schema/pattern");
+      expect(err.issues[0]?.message).toContain(badPattern);
+    }
+
+    console.log(
+      `AC-4 RE2 regex observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and strict reader refused ${re2Cases.length}/${re2Cases.length} RE2 regex cases + ${siblingRe2Patterns.length} siblings`,
     );
   });
 

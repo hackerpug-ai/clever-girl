@@ -1,5 +1,5 @@
 {
-  "description": "Negative OpenRPC contract test fixtures split by owning gate: validate (group a + ac4-value-shape), lint (groups b and c), and strict reader only (group d).",
+  "description": "Negative OpenRPC contract test fixtures split by owning gate: validate (group a + ac4-value-shape + ac4-re2-regex), lint (groups b and c), and strict reader only (group d).",
   "validate_failures": [
     {
       "id": "error-object-x-extension",
@@ -1243,6 +1243,686 @@
               "description": "Pong response.",
               "schema": {
                 "type": "string"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-repeat-over-1000",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with exact repeat count > 1000 fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 repeat count over 1000.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^a{1001}$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-repeat-max-over-1000",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with upper repeat bound > 1000 fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 upper repeat bound over 1000.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^a{0,1001}$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-repeat-unbounded-over-1000",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with unbounded lower repeat > 1000 fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 unbounded lower repeat over 1000.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^a{1001,}$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-nested-repeat-over-1000",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with nested repeat product > 1000 fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 nested repeat product over 1000.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^(a{501}){2}$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-patternProperties-repeat-over-1000",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 patternProperties key with repeat count > 1000 fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/patternProperties/^a{1001}$",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 repeat count over 1000 in patternProperties key.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "object",
+                "patternProperties": {
+                  "^a{1001}$": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-unicode-property-long-name",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with long Unicode General_Category name \\p{Letter} fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 long Unicode category name.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^\\p{Letter}+$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-unicode-property-negated-long-name",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with negated long Unicode category \\P{Letter} fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 negated long Unicode category name.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^\\P{Letter}+$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-unicode-property-binary-ascii",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with JS binary Unicode property \\p{ASCII} fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 unsupported binary Unicode property ASCII.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^\\p{ASCII}+$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-unicode-property-script-kv",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with Property=Value Unicode escape \\p{Script=Latin} fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 unsupported Script=Latin property escape.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^\\p{Script=Latin}+$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-unicode-property-in-charclass",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with unsupported Unicode property inside character class fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 unsupported Unicode property inside char class.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^[\\p{Letter}]+$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-patternProperties-unicode-long-name",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 patternProperties key with long Unicode category \\p{Letter} fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/patternProperties/^\\p{Letter}+$",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 long Unicode category name in patternProperties key.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "object",
+                "patternProperties": {
+                  "^\\p{Letter}+$": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-escape-unicode-hex",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with JS \\uXXXX escape fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 unsupported \\uXXXX escape.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^\\u0041$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-escape-control",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with JS \\cA control escape fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 unsupported \\cA control escape.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^\\cA$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-empty-charclass",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with empty character class [] fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 empty character class.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "[]"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-backspace-in-charclass",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with [\\b] backspace escape fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 unsupported \\b inside character class.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^[\\b]$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "re2-named-group-non-ascii",
+      "group": "ac4-re2-regex",
+      "description": "Draft-07 pattern with non-[A-Za-z0-9_] named capture group fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "RE2 invalid named group identifier.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^(?<$a>a)$"
               }
             },
             "errors": [
