@@ -1175,6 +1175,34 @@ function resolveHeaderValues(
   return headers;
 }
 
+function resolveAuthorization(
+  service: ResolvedServiceConfig,
+  operation: string | undefined,
+  env: Readonly<Record<string, unknown>>,
+  issues: ConfigRefusal[],
+): string | undefined {
+  const authSource = resolveServiceAuthSource(service, operation);
+  if (authSource === undefined) return undefined;
+  if (authSource.kind === "value") {
+    return `Bearer ${authSource.value}`;
+  }
+  const envAuth = readOwnEnvEntry(env, authSource.ref);
+  if (envAuth.state === "missing") {
+    issues.push(refusal("missing_env_var", "auth"));
+    return undefined;
+  }
+  if (envAuth.state === "non_string") {
+    issues.push(refusal("invalid_auth_value", "auth"));
+    return undefined;
+  }
+  const err = validateAuthTokenString(envAuth.value);
+  if (err !== null) {
+    issues.push(refusal(err, "auth"));
+    return undefined;
+  }
+  return `Bearer ${envAuth.value}`;
+}
+
 /**
  * Re-checks a validated service against the private strict validated-service
  * schema before any environment lookup, URL building or header handling, then
@@ -1209,28 +1237,10 @@ export function resolveServiceRequestConfig(
   }
 
   const resolvedUrl = resolveUrl(validatedService.url, env, allowLoopbackHttp, issues);
-
   const headers = resolveHeaderValues(validatedService.headers, env, issues);
-
-  const authSource = resolveServiceAuthSource(validatedService, operation);
-  if (authSource !== undefined) {
-    if (authSource.kind === "value") {
-      headers.Authorization = `Bearer ${authSource.value}`;
-    } else {
-      const envAuth = readOwnEnvEntry(env, authSource.ref);
-      if (envAuth.state === "missing") {
-        issues.push(refusal("missing_env_var", "auth"));
-      } else if (envAuth.state === "non_string") {
-        issues.push(refusal("invalid_auth_value", "auth"));
-      } else {
-        const err = validateAuthTokenString(envAuth.value);
-        if (err !== null) {
-          issues.push(refusal(err, "auth"));
-        } else {
-          headers.Authorization = `Bearer ${envAuth.value}`;
-        }
-      }
-    }
+  const authorization = resolveAuthorization(validatedService, operation, env, issues);
+  if (authorization !== undefined) {
+    headers.Authorization = authorization;
   }
 
   if (issues.length > 0) {
