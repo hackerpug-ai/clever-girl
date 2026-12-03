@@ -1,5 +1,12 @@
 import { z } from "zod";
 import type { ServiceInterfaceKind } from "./contract.ts";
+import {
+  hasAsciiControl,
+  parseDestinationUrl,
+  transportRefusal,
+  type UrlTransport,
+  utf8ByteLength,
+} from "./destination-url.ts";
 
 export const DEFAULT_INTERFACE: ServiceInterfaceKind = "trpc";
 export const DEFAULT_MAX_RESPONSE_BYTES = 65_536;
@@ -10,7 +17,6 @@ export const DEFAULT_USER_AGENT = "action-network-client/0.1.0";
 
 const MAX_AUTH_VALUE_BYTES = 4096;
 const MAX_HEADER_VALUE_BYTES = 8192;
-const MAX_URL_BYTES = 2048;
 
 const UUID_V4_LOWER_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -21,10 +27,7 @@ const ACTION_PREFIX_PATTERN = /^[a-z0-9][a-z0-9_]{0,63}$/;
 const BINARY_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const OPERATION_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
 const SAFE_FIELD_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
-const PATH_DOT_SEGMENT_PATTERN = /(?:^|\/)\.\.?(?:\/|$)/;
-const ENCODED_FORBIDDEN_PATH_PATTERN = /%00|%2f|%5c/i;
 const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 export type ConfigMode = "bundled" | "unbundled";
 export type ConfigValidationTarget = "build" | "runtime";
@@ -185,13 +188,6 @@ type UrlValidationResult =
   | { readonly ok: true; readonly url: string }
   | { readonly ok: false; readonly code: ConfigRefusalCode; readonly message: string };
 
-/** HTTPS is always permitted; loopback HTTP needs an own `allowLoopbackHttp: true`. */
-type UrlTransport = "https" | "loopback_http";
-
-type ParsedDestinationUrl =
-  | { readonly ok: true; readonly url: string; readonly transport: UrlTransport }
-  | { readonly ok: false; readonly code: ConfigRefusalCode };
-
 type UrlSourceInput =
   | { readonly kind: "value"; readonly value: string; readonly transport: UrlTransport }
   | { readonly kind: "ref"; readonly ref: string };
@@ -207,34 +203,14 @@ type EnvLookupResult =
   | { readonly state: "present"; readonly value: string }
   | { readonly state: "non_string" };
 
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).length;
-}
-
 function hasCrlf(value: string): boolean {
   return value.includes("\r") || value.includes("\n");
-}
-
-function hasAsciiControl(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
 }
 
 function hasAuthDisallowedChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code <= 0x20 || code >= 0x7f) return true;
-  }
-  return false;
-}
-
-function hasUrlControlOrSpace(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) return true;
   }
   return false;
 }
@@ -334,100 +310,6 @@ function addCodeIssue(
     path: [...path],
     message: code,
   });
-}
-
-function safeDecodeSegment(rawPath: string): string | null {
-  try {
-    return decodeURIComponent(rawPath);
-  } catch {
-    return null;
-  }
-}
-
-function hasForbiddenUrlPath(rawUrl: string): boolean {
-  const schemeEnd = rawUrl.indexOf("://");
-  if (schemeEnd < 0) return true;
-  const afterScheme = rawUrl.slice(schemeEnd + 3);
-  const slashIndex = afterScheme.indexOf("/");
-  if (slashIndex < 0) return false;
-  const rawPath = afterScheme.slice(slashIndex);
-  if (
-    rawPath.includes("\\") ||
-    rawPath.includes("//") ||
-    ENCODED_FORBIDDEN_PATH_PATTERN.test(rawPath) ||
-    PATH_DOT_SEGMENT_PATTERN.test(rawPath)
-  ) {
-    return true;
-  }
-  const decoded = safeDecodeSegment(rawPath);
-  if (decoded === null) return true;
-  return (
-    decoded.includes("\\") ||
-    decoded.includes("//") ||
-    hasAsciiControl(decoded) ||
-    PATH_DOT_SEGMENT_PATTERN.test(decoded)
-  );
-}
-
-/**
- * The single parse and normalization step for every destination URL: config
- * values (shared or per service), runtime literals and resolved environment
- * references. Both the raw input and the canonical URL it produces must fit the
- * 2048-byte cap. Returns the canonical URL with its transport; loopback
- * permission is applied per consumer by `transportRefusal`.
- */
-function parseDestinationUrl(rawUrl: unknown): ParsedDestinationUrl {
-  if (
-    typeof rawUrl !== "string" ||
-    rawUrl.length === 0 ||
-    utf8ByteLength(rawUrl) > MAX_URL_BYTES ||
-    hasUrlControlOrSpace(rawUrl)
-  ) {
-    return { ok: false, code: "invalid_url" };
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return { ok: false, code: "invalid_url" };
-  }
-
-  if (parsed.username !== "" || parsed.password !== "") {
-    return { ok: false, code: "url_credentials_forbidden" };
-  }
-  if (parsed.search !== "" || parsed.hash !== "" || rawUrl.includes("?") || rawUrl.includes("#")) {
-    return { ok: false, code: "url_query_or_hash_forbidden" };
-  }
-
-  let transport: UrlTransport;
-  if (parsed.protocol === "https:") {
-    transport = "https";
-  } else if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
-    transport = "loopback_http";
-  } else {
-    return { ok: false, code: "https_required" };
-  }
-
-  if (hasForbiddenUrlPath(rawUrl)) {
-    return { ok: false, code: "url_path_traversal_forbidden" };
-  }
-
-  const canonical = `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
-  if (hasForbiddenUrlPath(canonical)) {
-    return { ok: false, code: "url_path_traversal_forbidden" };
-  }
-  if (utf8ByteLength(canonical) > MAX_URL_BYTES) {
-    return { ok: false, code: "invalid_url" };
-  }
-  return { ok: true, url: canonical, transport };
-}
-
-function transportRefusal(
-  transport: UrlTransport,
-  allowLoopbackHttp: boolean,
-): ConfigRefusalCode | null {
-  return transport === "loopback_http" && !allowLoopbackHttp ? "https_required" : null;
 }
 
 /**
