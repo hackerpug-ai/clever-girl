@@ -4,10 +4,13 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { luaTargetsFor } from "../src/builder.ts";
 import {
   actionArgsJsonSchema,
   buildClient,
   type NormalizedOperation,
+  type NormalizedServiceContract,
+  type ResolvedServiceConfig,
   resolveCompileArgs,
 } from "../src/index.ts";
 import { fromProgramJsonSchema, toProgramJsonSchema } from "../src/json-schema.ts";
@@ -980,5 +983,86 @@ describe("program json-schema round trip", () => {
       success: true,
       data: "anything",
     });
+  });
+});
+
+describe("luaTargetsFor", () => {
+  const makeService = (uuid: string, name?: string): ResolvedServiceConfig => ({
+    uuid,
+    ...(name !== undefined ? { name } : {}),
+    interface: "trpc",
+    url: { kind: "value", value: "https://api.example.com/trpc" },
+    allowLoopbackHttp: false,
+    headers: {},
+    maxResponseBytes: 65536,
+    timeoutMs: 10000,
+  });
+
+  const emptyContract: NormalizedServiceContract = {
+    interface: "trpc",
+    operations: [],
+  };
+
+  test("maps bundled, unbundled, commandPath override, and DEFAULT_BINARY_NAME fallback without I/O", () => {
+    const svcA = makeService(UUID_ALPHA, "alpha");
+    const svcB = makeService(UUID_BETA);
+    const contracts = new Map<string, NormalizedServiceContract>([
+      [UUID_ALPHA, emptyContract],
+      [UUID_BETA, emptyContract],
+    ]);
+
+    expect(
+      luaTargetsFor(
+        [svcA, svcB],
+        [{ name: "my-bundle", services: [svcA, svcB] }],
+        contracts,
+        "/out",
+        undefined,
+      ),
+    ).toEqual([
+      { service: svcA, contract: emptyContract, command: ["/out/bin/my-bundle"] },
+      { service: svcB, contract: emptyContract, command: ["/out/bin/my-bundle"] },
+    ]);
+
+    expect(
+      luaTargetsFor(
+        [svcA, svcB],
+        [
+          { name: "client-alpha", services: [svcA] },
+          { name: "client-22222222", services: [svcB] },
+        ],
+        contracts,
+        "/out",
+        undefined,
+      ),
+    ).toEqual([
+      { service: svcA, contract: emptyContract, command: ["/out/bin/client-alpha"] },
+      { service: svcB, contract: emptyContract, command: ["/out/bin/client-22222222"] },
+    ]);
+
+    expect(
+      luaTargetsFor(
+        [svcA, svcB],
+        [
+          { name: "client-alpha", services: [svcA] },
+          { name: "client-22222222", services: [svcB] },
+        ],
+        contracts,
+        "/out",
+        "/opt/rex/override",
+      ),
+    ).toEqual([
+      { service: svcA, contract: emptyContract, command: ["/opt/rex/override"] },
+      { service: svcB, contract: emptyContract, command: ["/opt/rex/override"] },
+    ]);
+
+    // Service absent from groups falls back to <outDir>/bin/<DEFAULT_BINARY_NAME>.
+    expect(luaTargetsFor([svcA], [], contracts, "/out", undefined)).toEqual([
+      { service: svcA, contract: emptyContract, command: ["/out/bin/action-network-client"] },
+    ]);
+
+    expect(() =>
+      luaTargetsFor([svcA], [{ name: "a", services: [svcA] }], new Map(), "/out", undefined),
+    ).toThrow(`No contract for service ${UUID_ALPHA}`);
   });
 });

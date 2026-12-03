@@ -206,7 +206,7 @@ async function compileProgram(
     : { ok: false, message: stderr.trim().length > 0 ? stderr.trim() : "bun build failed" };
 }
 
-type ProgramGroup = {
+export type ProgramGroup = {
   readonly name: string;
   readonly services: readonly ResolvedServiceConfig[];
 };
@@ -244,6 +244,34 @@ function duplicateProgramNames(groups: readonly ProgramGroup[]): readonly Config
 
 function programCommandPath(outDir: string, name: string, commandPath: string | undefined): string {
   return commandPath !== undefined ? commandPath : path.join(outDir, "bin", name);
+}
+
+/** Resolves the Lua action targets, pairing each service with its contract and program command. */
+export function luaTargetsFor(
+  services: readonly ResolvedServiceConfig[],
+  groups: readonly ProgramGroup[],
+  contracts: ReadonlyMap<string, NormalizedServiceContract>,
+  outDir: string,
+  commandPath?: string,
+): LuaActionTarget[] {
+  const commandByService = new Map<string, string>();
+  for (const group of groups) {
+    const command = programCommandPath(outDir, group.name, commandPath);
+    for (const service of group.services) {
+      commandByService.set(service.uuid, command);
+    }
+  }
+  return services.map((service) => {
+    const contract = contracts.get(service.uuid);
+    if (contract === undefined) throw new Error(`No contract for service ${service.uuid}`);
+    return {
+      service,
+      contract,
+      command: [
+        commandByService.get(service.uuid) ?? path.join(outDir, "bin", DEFAULT_BINARY_NAME),
+      ],
+    };
+  });
 }
 
 /**
@@ -296,7 +324,6 @@ export async function buildClient(input: BuildClientInput): Promise<BuildClientR
 
     const runtimeModulePath = fileURLToPath(import.meta.resolve("./runtime-cli.ts"));
     const builtBinaries: BuiltBinary[] = [];
-    const commandByUuid = new Map<string, string>();
 
     for (const group of groups) {
       const programPath = path.join(binDir, group.name);
@@ -316,23 +343,15 @@ export async function buildClient(input: BuildClientInput): Promise<BuildClientR
         path: programPath,
         serviceUuids: group.services.map((service) => service.uuid),
       });
-      const command = programCommandPath(input.outDir, group.name, input.commandPath);
-      for (const service of group.services) {
-        commandByUuid.set(service.uuid, command);
-      }
     }
 
-    const targets: LuaActionTarget[] = config.services.map((service) => {
-      const contract = contracts.get(service.uuid);
-      if (contract === undefined) throw new Error(`No contract for service ${service.uuid}`);
-      return {
-        service,
-        contract,
-        command: [
-          commandByUuid.get(service.uuid) ?? path.join(input.outDir, "bin", DEFAULT_BINARY_NAME),
-        ],
-      };
-    });
+    const targets = luaTargetsFor(
+      config.services,
+      groups,
+      contracts,
+      input.outDir,
+      input.commandPath,
+    );
 
     const luaContent = generateLua(targets);
     const luaDir = path.join(input.outDir, "lua");
