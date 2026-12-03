@@ -1358,6 +1358,21 @@ function openResultReferencedComponents(methods: OpenRpcMethod[], registry: Sche
   }
 }
 
+function assertUniqueMethodSummaries(methods: readonly OpenRpcMethod[]): void {
+  const seenSummaries = new Map<string, string>();
+  for (const method of methods) {
+    const priorMethod = seenSummaries.get(method.summary);
+    if (priorMethod !== undefined) {
+      throw new OpenRpcTranslationError(
+        "duplicate_method_summary",
+        `Duplicate OpenRPC method summary "${sanitizeSourceExcerpt(method.summary)}" shared by methods "${sanitizeSourceExcerpt(priorMethod)}" and "${sanitizeSourceExcerpt(method.name)}"; each method must declare a unique summary`,
+        { operation: method.name },
+      );
+    }
+    seenSummaries.set(method.summary, method.name);
+  }
+}
+
 function buildSortedComponents(
   registry: SchemaRegistry,
 ): { readonly schemas: Readonly<Record<string, Record<string, unknown> | boolean>> } | undefined {
@@ -1931,6 +1946,7 @@ function translateOpenApiDocument(
   }
 
   methods.sort((a, b) => compareAscii(a.name, b.name));
+  assertUniqueMethodSummaries(methods);
   openResultReferencedComponents(methods, registry);
   const components = buildSortedComponents(registry);
 
@@ -2120,6 +2136,7 @@ function translateTrpcRouter(
   }
 
   methods.sort((a, b) => compareAscii(a.name, b.name));
+  assertUniqueMethodSummaries(methods);
   openResultReferencedComponents(methods, registry);
   const components = buildSortedComponents(registry);
 

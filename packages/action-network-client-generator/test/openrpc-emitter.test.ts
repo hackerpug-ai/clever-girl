@@ -1031,8 +1031,67 @@ describe("AC-2: Document shape, sorting, HTTP verbs, naming, x-http, x-rex-mutat
     );
     expect(rpcTrpcErr.message).toContain("rpc.");
 
+    // F-TASK-05-4 regression: a REST endpoint whose JSON response happens to have a { result: { data } }
+    // shape without any tRPC source signal must stay protocol: "rest" and preserve its full response schema.
+    const restEnvelopeDoc = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc({
+        "/widgets": {
+          get: {
+            operationId: "listWidgets",
+            summary: "List widgets",
+            description: "List widget IDs from a REST envelope.",
+            responses: {
+              "200": {
+                description: "Widget IDs wrapped in a REST result object.",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["data"],
+                          properties: {
+                            data: { type: "array", items: { type: "string" } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    });
+    const parsedRestEnvelope = await assertPassesLinterAndStrictReader(
+      restEnvelopeDoc.json,
+      "ac2-rest-envelope",
+    );
+    expect(parsedRestEnvelope.methods[0]?.["x-http"]).toEqual({
+      method: "GET",
+      path: "/widgets",
+      protocol: "rest",
+    });
+    expect(parsedRestEnvelope.methods[0]?.result.schema).toEqual({
+      type: "object",
+      required: ["result"],
+      properties: {
+        result: {
+          type: "object",
+          required: ["data"],
+          properties: {
+            data: { type: "array", items: { type: "string" } },
+          },
+        },
+      },
+    });
+
     console.log(
-      "AC-2 observation: verified OpenAPI + tRPC document shape, sorting, param ordering, x-http, x-rex-mutating, x-rex-auth, verb/subscription skipping, and rpc. refusal",
+      "AC-2 observation: verified OpenAPI + tRPC document shape, sorting, param ordering, x-http (including REST result.data preservation), x-rex-mutating, x-rex-auth, verb/subscription skipping, and rpc. refusal",
     );
   }, 60_000);
 });
@@ -1860,8 +1919,181 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
     );
     expect(noMetaErr.message).toContain("noMetaOp");
 
+    // 4. F-TASK-05-4 regression: plain REST OpenAPI (3.1.0 and 3.1.1) with a { result: { data } }
+    // response and no tRPC source signal must NOT be unwrapped or relabeled as trpc.
+    for (const version of ["3.1.0", "3.1.1"] as const) {
+      const plainRestDoc = {
+        openapi: version,
+        info: {
+          title: "Widget REST API",
+          description: "Plain REST service with a result.data envelope.",
+          version: "1.0.0",
+        },
+        paths: {
+          "/widgets": {
+            get: {
+              operationId: "listWidgets",
+              summary: "List widgets",
+              description: "List widget identifiers.",
+              responses: {
+                "200": {
+                  description: "Widget IDs.",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        required: ["result"],
+                        properties: {
+                          result: {
+                            type: "object",
+                            required: ["data"],
+                            properties: {
+                              data: { type: "array", items: { type: "string" } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+                "400": { description: "Bad request" },
+                "500": { description: "Internal error" },
+              },
+            },
+          },
+        },
+      };
+      const notUnwrapped = unwrapTrpcOpenApiDocument(plainRestDoc);
+      expect(notUnwrapped.trpcOperations.size).toBe(0);
+      const emittedPlainRest = emitOpenRpc({ kind: "openapi", document: plainRestDoc });
+      const parsedPlainRest = await assertPassesLinterAndStrictReader(
+        emittedPlainRest.json,
+        `ac5-plain-rest-${version}`,
+      );
+      expect(parsedPlainRest.methods[0]?.["x-http"]).toEqual({
+        method: "GET",
+        path: "/widgets",
+        protocol: "rest",
+      });
+      expect(parsedPlainRest.methods[0]?.result.schema).toEqual({
+        type: "object",
+        required: ["result"],
+        properties: {
+          result: {
+            type: "object",
+            required: ["data"],
+            properties: {
+              data: { type: "array", items: { type: "string" } },
+            },
+          },
+        },
+      });
+    }
+
+    // 5. Genuine POST-only @trpc/openapi 3.1.1 output with a tRPC error envelope IS unwrapped.
+    const postOnlyTrpcOpenApi = {
+      openapi: "3.1.1",
+      info: {
+        title: "Post-Only tRPC OpenAPI",
+        description: "Generated @trpc/openapi 3.1.1 document with a tRPC error envelope.",
+        version: "1.0.0",
+      },
+      paths: {
+        "/items.create": {
+          post: {
+            operationId: "items.create",
+            summary: "Create an item",
+            description: "Create an item over tRPC HTTP POST.",
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["name"],
+                    properties: { name: { type: "string", minLength: 1 } },
+                  },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "Created item payload.",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["data"],
+                          properties: {
+                            data: {
+                              type: "object",
+                              required: ["id"],
+                              properties: { id: { type: "string" } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+              default: {
+                description: "tRPC error response",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["error"],
+                      properties: {
+                        error: {
+                          type: "object",
+                          required: ["code", "message", "data"],
+                          properties: {
+                            code: { type: "integer" },
+                            message: { type: "string" },
+                            data: {
+                              type: "object",
+                              properties: {
+                                code: { type: "string" },
+                                httpStatus: { type: "integer" },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const unwrappedPostOnly = unwrapTrpcOpenApiDocument(postOnlyTrpcOpenApi);
+    expect(unwrappedPostOnly.trpcOperations.has("POST /items.create")).toBe(true);
+    const emittedPostOnly = emitOpenRpc({ kind: "openapi", document: postOnlyTrpcOpenApi });
+    const parsedPostOnly = await assertPassesLinterAndStrictReader(
+      emittedPostOnly.json,
+      "ac5-trpc-post-only",
+    );
+    expect(parsedPostOnly.methods[0]?.["x-http"]).toEqual({
+      method: "POST",
+      path: "/items.create",
+      protocol: "trpc",
+    });
+    expect(parsedPostOnly.methods[0]?.result.schema).toEqual({
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+    });
+
     console.log(
-      `AC-5 observation: verified trpc metadata+bounds preservation and @trpc/openapi 3.1.1 (${TRPC_OPENAPI_PATH}) unwrapping + missing-metadata refusal`,
+      `AC-5 observation: verified trpc metadata+bounds preservation, @trpc/openapi 3.1.1 (${TRPC_OPENAPI_PATH} + POST-only error-envelope doc) unwrapping, REST result.data envelope preservation (3.1.0 & 3.1.1), and missing-metadata refusal`,
     );
   }, 60_000);
 });
@@ -1870,6 +2102,10 @@ describe("AC-6: identity.openapi.json matches home-one 15c1580f8 contracts.ts an
   test("identity.openapi.json and its emitted OpenRPC golden match health, bind (instanceId required, jobKey included), refresh, close (204 -> null), and errors 400/401/404/409/429/500", async () => {
     const emitted = await emitOpenRpcFromFile(IDENTITY_OPENAPI_PATH, { kind: "openapi" });
     const doc = await assertPassesLinterAndStrictReader(emitted.json, "ac6-identity");
+
+    const identityGoldenPath = path.join(OPENRPC_FIXTURES_DIR, "identity.openrpc.json");
+    const committedIdentityGolden = await Bun.file(identityGoldenPath).text();
+    expect(committedIdentityGolden).toBe(emitted.json);
 
     expect(doc.methods.map((m) => m.name)).toEqual(["bind", "close", "health", "refresh"]);
 
@@ -1924,7 +2160,7 @@ describe("AC-6: identity.openapi.json matches home-one 15c1580f8 contracts.ts an
     expect(refresh?.errors?.map((e) => e.code)).toEqual([400, 401, 404, 409, 429, 500]);
 
     console.log(
-      `AC-6 observation: verified ${IDENTITY_OPENAPI_PATH} -> methods=${doc.methods.map((m) => m.name).join(",")} bind.params=${bind?.params.length ?? 0} (includes jobKey, BindOutput.instanceId required, close DELETE /bind 204->null, errors 400/401/404/409/429/500)`,
+      `AC-6 observation: verified ${IDENTITY_OPENAPI_PATH} === committed ${identityGoldenPath} -> methods=${doc.methods.map((m) => m.name).join(",")} bind.params=${bind?.params.length ?? 0} (includes jobKey, BindOutput.instanceId required, close DELETE /bind 204->null, errors 400/401/404/409/429/500)`,
     );
   }, 60_000);
 });
@@ -1976,6 +2212,87 @@ describe("AC-7: Linter zero diagnostics, strict reader, index.ts exports, and ze
       expect(pairs).toEqual([["schema-type", "warn"]]);
     });
 
+    // F-TASK-05-5: colliding method summaries would trigger unique-method-summary warn under
+    // openrpc/rules.yml, so both OpenAPI and tRPC emitters refuse them with an actionable error.
+    const dupSummaryOpenApi = structuredClone(
+      (await Bun.file(IDENTITY_OPENAPI_PATH).json()) as Record<string, unknown>,
+    );
+    const dupPaths = dupSummaryOpenApi.paths as Record<
+      string,
+      Record<string, Record<string, unknown>>
+    >;
+    const bindSummary = dupPaths["/bind"]?.post?.summary;
+    expect(typeof bindSummary).toBe("string");
+    if (dupPaths["/health"]?.get !== undefined) {
+      dupPaths["/health"].get.summary = bindSummary;
+    }
+    const dupOpenApiErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: dupSummaryOpenApi }),
+    );
+    expect(dupOpenApiErr.code).toBe("duplicate_method_summary");
+    expect(dupOpenApiErr.message).toContain("bind");
+    expect(dupOpenApiErr.message).toContain("health");
+
+    const tDup = initTRPC.create();
+    const dupSummaryRouter = tDup.router({
+      alpha: tDup.procedure
+        .meta({ title: "Shared action summary", description: "First action." })
+        .output(z.object({ ok: z.boolean() }))
+        .query(() => ({ ok: true })),
+      beta: tDup.procedure
+        .meta({ title: "Shared action summary", description: "Second action." })
+        .output(z.object({ ok: z.boolean() }))
+        .query(() => ({ ok: true })),
+    });
+    const dupTrpcErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "trpc",
+        router: dupSummaryRouter,
+        info: { title: "DupSummary", version: "1.0.0" },
+      }),
+    );
+    expect(dupTrpcErr.code).toBe("duplicate_method_summary");
+    expect(dupTrpcErr.message).toContain("alpha");
+    expect(dupTrpcErr.message).toContain("beta");
+
+    // Verify pinned openrpc/rules.yml itself flags duplicate summaries with unique-method-summary warn.
+    const dupSummaryDoc = (await Bun.file(
+      path.join(OPENRPC_FIXTURES_DIR, "identity.openrpc.json"),
+    ).json()) as { methods: Array<{ name: string; summary: string }> };
+    const bindMethodEntry = dupSummaryDoc.methods.find((m) => m.name === "bind");
+    const healthMethodEntry = dupSummaryDoc.methods.find((m) => m.name === "health");
+    expect(bindMethodEntry).toBeDefined();
+    expect(healthMethodEntry).toBeDefined();
+    if (bindMethodEntry !== undefined && healthMethodEntry !== undefined) {
+      healthMethodEntry.summary = bindMethodEntry.summary;
+    }
+    await withTempDir("openrpc-check-ac7-unique-summary-", async (dir) => {
+      const filePath = path.join(dir, "dup-summary.openrpc.json");
+      await Bun.write(filePath, `${JSON.stringify(dupSummaryDoc, null, 2)}\n`);
+
+      const lintRes = await runCmd([
+        LINTER_BIN,
+        "lint",
+        filePath,
+        "-r",
+        RULES_PATH,
+        "--format",
+        "json",
+      ]);
+      expect({
+        step: "lint-dup-summary",
+        exitCode: lintRes.exitCode,
+        stderr: lintRes.stderr,
+      }).toMatchObject({ exitCode: 0 });
+
+      const parsedDiagnostics: unknown = JSON.parse(lintRes.stdout.trim()) ?? [];
+      expect(Array.isArray(parsedDiagnostics)).toBe(true);
+      const pairs = (parsedDiagnostics as Array<{ ruleId?: unknown; severity?: unknown }>).map(
+        (d) => [d.ruleId, d.severity],
+      );
+      expect(pairs).toEqual([["unique-method-summary", "warn"]]);
+    });
+
     // Legacy exports in src/index.ts stay intact and new emitter exports are present.
     for (const exportName of [
       "buildClient",
@@ -2022,7 +2339,7 @@ describe("AC-7: Linter zero diagnostics, strict reader, index.ts exports, and ze
     }
 
     console.log(
-      `AC-7 observation: verified 3/3 openrpc/fixtures goldens via ${LINTER_BIN} (0 diagnostics) + T1 reader, non-empty untyped result schema -> [["schema-type","warn"]], index.ts export growth, and zero forbidden strings across ${srcFiles.length} src/*.ts files`,
+      `AC-7 observation: verified 3/3 openrpc/fixtures goldens via ${LINTER_BIN} (0 diagnostics) + T1 reader, non-empty untyped result schema -> [["schema-type","warn"]], duplicate summary refused + pinned rule -> [["unique-method-summary","warn"]], index.ts export growth, and zero forbidden strings across ${srcFiles.length} src/*.ts files`,
     );
   }, 60_000);
 });
