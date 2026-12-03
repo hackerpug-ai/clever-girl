@@ -14,6 +14,8 @@ Package layout and project rules: [docs/code-quality/profile.md](../../../docs/c
 - **`shared.ts`** owns small pure helpers shared across `src/` modules: `isPlainObject`
   (used by `config.ts`, `client.ts`, `openapi.ts`, and `from-lua.ts`) and `formatFieldPath`
   (shared by config refusals in `config.ts` and validation issues in `client.ts`).
+- **`destination-url.ts`** owns destination URL parsing, canonicalization, size cap, and loopback transport rules (split from `config.ts`).
+- **`client-transport.ts`** owns HTTP `fetch`, timeout, redirect refusal, bounded reply reading, and lost-reply classification (split from `client.ts`).
 
 ## Review rules
 
