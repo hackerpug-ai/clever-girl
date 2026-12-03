@@ -2106,6 +2106,297 @@
           }
         ]
       }
+    },
+    {
+      "id": "own-key-method-proto",
+      "group": "ac4-own-key-closure",
+      "description": "Own __proto__ key on a Method Object fails validate and must be refused by strict reader rather than dropped",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/__proto__",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Own __proto__ key on method object.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ],
+            "__proto__": {
+              "polluted": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "own-key-root-proto",
+      "group": "ac4-own-key-closure",
+      "description": "Own __proto__ key on the root OpenRPC document fails validate and must be refused by strict reader rather than dropped",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/__proto__",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Own __proto__ key on root OpenRPC document.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ],
+        "__proto__": {
+          "polluted": true
+        }
+      }
+    },
+    {
+      "id": "own-key-component-schema-proto-uniqueItems",
+      "group": "ac4-own-key-closure",
+      "description": "Component schema named __proto__ containing string uniqueItems fails validate and must be preserved and refused at its keyword pointer",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/components/schemas/__proto__/properties/nested/uniqueItems",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Component schema named __proto__ with string uniqueItems.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ],
+        "components": {
+          "schemas": {
+            "__proto__": {
+              "type": "object",
+              "properties": {
+                "nested": {
+                  "type": "array",
+                  "uniqueItems": "true"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "own-key-component-error-proto-extension",
+      "group": "ac4-own-key-closure",
+      "description": "Component error named __proto__ with an x- extension fails validate and must be preserved and refused at its key pointer",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/components/errors/__proto__/x-bad",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Component error named __proto__ with forbidden x- extension.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ],
+        "components": {
+          "errors": {
+            "__proto__": {
+              "code": 400,
+              "message": "Bad request",
+              "x-bad": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "own-key-schema-properties-proto-uniqueItems",
+      "group": "ac4-own-key-closure",
+      "description": "Result schema property named __proto__ with string uniqueItems fails validate and must be preserved and refused at its keyword pointer",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/properties/__proto__/uniqueItems",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Schema properties entry named __proto__ with string uniqueItems.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "__proto__": {
+                    "type": "array",
+                    "uniqueItems": "true"
+                  }
+                }
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "own-key-server-variables-proto-default",
+      "group": "ac4-own-key-closure",
+      "description": "Server variable named __proto__ with a numeric default fails validate and must be preserved and refused at its field pointer",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/servers/0/variables/__proto__/default",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Server variable named __proto__ with non-string default.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ],
+        "servers": [
+          {
+            "name": "local",
+            "url": "https://example.com",
+            "variables": {
+              "__proto__": {
+                "default": 123
+              }
+            }
+          }
+        ]
+      }
     }
   ],
   "lint_failures": [
@@ -3884,6 +4175,43 @@
               "schema": {
                 "type": "string",
                 "pattern": "^aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "schema-keyword-proto",
+      "description": "Own __proto__ keyword directly on a Schema Object passes validate and lint (0 diagnostics) but strict reader refuses it as unsupported",
+      "expectedPointer": "/methods/0/result/schema/__proto__",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Own __proto__ keyword directly on a Schema Object.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "__proto__": true
               }
             },
             "errors": [

@@ -406,15 +406,103 @@ function hasUrlUserinfo(rawUrl: string): boolean {
   }
 }
 
+function defineOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function forwardZodIssues(
+  ctx: z.RefinementCtx,
+  issues: readonly z.ZodIssue[],
+  prefixPath: readonly PropertyKey[] = [],
+): void {
+  for (const issue of issues) {
+    if (issue.code === "unrecognized_keys") {
+      for (const key of issue.keys) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...prefixPath, ...issue.path, key],
+          message: `Unknown property "${key}" is not allowed`,
+          params: { issueCode: "unknown_key" },
+        });
+      }
+      continue;
+    }
+
+    const issueCode =
+      issue.code === "custom" && typeof issue.params?.issueCode === "string"
+        ? issue.params.issueCode
+        : issue.code;
+    ctx.addIssue({
+      code: "custom",
+      path: [...prefixPath, ...issue.path],
+      message: issue.message,
+      params: { issueCode },
+    });
+  }
+}
+
+/**
+ * Record schema that iterates and preserves every own enumerable key from the original input
+ * (including `"__proto__"`), preventing Zod's `z.record` from silently dropping own `"__proto__"`
+ * entries before key/value validation or downstream schema inspection.
+ */
+function preservedRecord<ValueSchema extends z.ZodTypeAny>(valueSchema: ValueSchema) {
+  return z.unknown().transform((raw, ctx): Record<string, z.output<ValueSchema>> => {
+    if (!isPlainRecord(raw)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Expected object record",
+        params: { issueCode: "invalid_type" },
+      });
+      return z.NEVER;
+    }
+
+    const out: Record<string, z.output<ValueSchema>> = {};
+    let hasError = false;
+    for (const key of Object.keys(raw)) {
+      const parsed = valueSchema.safeParse(raw[key]);
+      if (!parsed.success) {
+        hasError = true;
+        forwardZodIssues(ctx, parsed.error.issues, [key]);
+        continue;
+      }
+      defineOwnProperty(out, key, parsed.data);
+    }
+
+    if (hasError) {
+      return z.NEVER;
+    }
+    return out;
+  });
+}
+
 /**
  * Create a closed Zod object schema that allows `x-*` specification extensions
- * while refusing every unknown non-`x-` property at its exact JSON pointer.
+ * while refusing every unknown non-`x-` own property (including `"__proto__"`)
+ * on the original input before Zod's `z.looseObject` can drop it.
  */
 function extensibleClosedObject<Shape extends z.ZodRawShape>(shape: Shape) {
   const allowed = new Set<string>(Object.keys(shape));
-  return z.looseObject(shape).superRefine((value, ctx) => {
-    for (const key of Object.keys(value)) {
+  const inner = z.looseObject(shape);
+  return z.unknown().transform((raw, ctx): z.output<typeof inner> => {
+    if (!isPlainRecord(raw)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Expected object",
+        params: { issueCode: "invalid_type" },
+      });
+      return z.NEVER;
+    }
+
+    let hasError = false;
+    for (const key of Object.keys(raw)) {
       if (allowed.has(key) || key.startsWith("x-")) continue;
+      hasError = true;
       ctx.addIssue({
         code: "custom",
         path: [key],
@@ -422,6 +510,17 @@ function extensibleClosedObject<Shape extends z.ZodRawShape>(shape: Shape) {
         params: { issueCode: "unknown_key" },
       });
     }
+
+    const parsed = inner.safeParse(raw);
+    if (!parsed.success) {
+      hasError = true;
+      forwardZodIssues(ctx, parsed.error.issues);
+    }
+
+    if (hasError || !parsed.success) {
+      return z.NEVER;
+    }
+    return parsed.data;
   });
 }
 
@@ -532,7 +631,7 @@ export const ServerObjectSchema = extensibleClosedObject({
   url: z.string().min(1),
   summary: z.string().optional(),
   description: z.string().optional(),
-  variables: z.record(z.string(), ServerVariableObjectSchema).optional(),
+  variables: preservedRecord(ServerVariableObjectSchema).optional(),
 }).superRefine((server, ctx) => {
   if (hasUrlUserinfo(server.url)) {
     ctx.addIssue({
@@ -563,7 +662,7 @@ export const ErrorObjectSchema = z.strictObject({
   data: z.unknown().optional(),
 });
 
-const RawSchemaValueSchema = z.union([z.boolean(), z.record(z.string(), z.unknown())]);
+const RawSchemaValueSchema = z.union([z.boolean(), preservedRecord(z.unknown())]);
 
 export const ContentDescriptorObjectSchema = extensibleClosedObject({
   name: z.string().min(1),
@@ -612,25 +711,7 @@ function objectOrRefSchema<T extends z.ZodTypeAny>(objectSchema: T) {
 
     const parsed = objectSchema.safeParse(value);
     if (!parsed.success) {
-      for (const issue of parsed.error.issues) {
-        if (issue.code === "unrecognized_keys") {
-          for (const key of issue.keys) {
-            ctx.addIssue({
-              code: "custom",
-              path: [...issue.path, key],
-              message: `Unknown property "${key}" is not allowed`,
-              params: { issueCode: "unknown_key" },
-            });
-          }
-        } else {
-          ctx.addIssue({
-            code: "custom",
-            path: issue.path,
-            message: issue.message,
-            params: { issueCode: "schema_validation" },
-          });
-        }
-      }
+      forwardZodIssues(ctx, parsed.error.issues);
     }
   });
 }
@@ -648,21 +729,19 @@ export const LinkObjectSchema = extensibleClosedObject({
   description: z.string().optional(),
   summary: z.string().optional(),
   method: z.string().optional(),
-  params: z.record(z.string(), z.unknown()).optional(),
+  params: preservedRecord(z.unknown()).optional(),
   server: ServerObjectSchema.optional(),
 });
 
 /** Strictly closed ComponentsObject: rejects both x-* and unknown keys. */
 export const ComponentsObjectSchema = z.strictObject({
-  contentDescriptors: z
-    .record(z.string(), objectOrRefSchema(ContentDescriptorObjectSchema))
-    .optional(),
-  schemas: z.record(z.string(), RawSchemaValueSchema).optional(),
-  examples: z.record(z.string(), objectOrRefSchema(ExampleObjectSchema)).optional(),
-  links: z.record(z.string(), objectOrRefSchema(LinkObjectSchema)).optional(),
-  errors: z.record(z.string(), objectOrRefSchema(ErrorObjectSchema)).optional(),
-  examplePairings: z.record(z.string(), objectOrRefSchema(ExamplePairingObjectSchema)).optional(),
-  tags: z.record(z.string(), objectOrRefSchema(TagObjectSchema)).optional(),
+  contentDescriptors: preservedRecord(objectOrRefSchema(ContentDescriptorObjectSchema)).optional(),
+  schemas: preservedRecord(RawSchemaValueSchema).optional(),
+  examples: preservedRecord(objectOrRefSchema(ExampleObjectSchema)).optional(),
+  links: preservedRecord(objectOrRefSchema(LinkObjectSchema)).optional(),
+  errors: preservedRecord(objectOrRefSchema(ErrorObjectSchema)).optional(),
+  examplePairings: preservedRecord(objectOrRefSchema(ExamplePairingObjectSchema)).optional(),
+  tags: preservedRecord(objectOrRefSchema(TagObjectSchema)).optional(),
 });
 
 export const MethodObjectSchema = extensibleClosedObject({
@@ -1742,7 +1821,7 @@ const ResolvedOpenRpcDocumentSchema = extensibleClosedObject({
   methods: z.array(ResolvedMethodSchema),
   components: z
     .strictObject({
-      schemas: z.record(z.string(), RawSchemaValueSchema).optional(),
+      schemas: preservedRecord(RawSchemaValueSchema).optional(),
     })
     .optional(),
   externalDocs: ExternalDocumentationObjectSchema.optional(),

@@ -16,6 +16,7 @@ import {
   parseModuleRequest,
   parseModuleResponse,
   parseOpenRpcDocument,
+  parseOpenRpcJson,
   STANDARD_JSONRPC_ERROR_CODES,
 } from "../src/index.ts";
 
@@ -162,6 +163,30 @@ function expectReaderRejects(document: unknown, expectedPointer?: string): OpenR
   }
   throw new Error(
     `Expected parseOpenRpcDocument to reject document${expectedPointer ? ` at ${expectedPointer}` : ""}, but it succeeded`,
+  );
+}
+
+function expectJsonReaderRejects(
+  jsonText: string,
+  expectedPointer?: string,
+): OpenRpcValidationError {
+  try {
+    parseOpenRpcJson(jsonText);
+  } catch (error) {
+    expect(error).toBeInstanceOf(OpenRpcValidationError);
+    const validationError = error as OpenRpcValidationError;
+    expect(validationError.issues.length).toBeGreaterThan(0);
+    for (const issue of validationError.issues) {
+      expect(issue.pointer.startsWith("/")).toBe(true);
+    }
+    if (expectedPointer !== undefined) {
+      const pointers = validationError.issues.map((issue) => issue.pointer);
+      expect(pointers).toContain(expectedPointer);
+    }
+    return validationError;
+  }
+  throw new Error(
+    `Expected parseOpenRpcJson to reject document${expectedPointer ? ` at ${expectedPointer}` : ""}, but it succeeded`,
   );
 }
 
@@ -530,12 +555,13 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     );
   }, 60_000);
 
-  test("refuses every reader-only negative case (including definitions and 1001-unit pattern) that passes BOTH linter commands, naming the JSON pointer", async () => {
+  test("refuses every reader-only negative case (including definitions, 1001-unit pattern, and schema __proto__ keyword) that passes BOTH linter commands, naming the JSON pointer", async () => {
     const fixture = await loadNegativeCases();
-    expect(fixture.reader_only_failures.length).toBeGreaterThanOrEqual(33);
+    expect(fixture.reader_only_failures.length).toBeGreaterThanOrEqual(34);
     const readerOnlyIds = fixture.reader_only_failures.map((c) => c.id);
     expect(readerOnlyIds).toContain("schema-keyword-definitions");
     expect(readerOnlyIds).toContain("pattern-length-over-1000");
+    expect(readerOnlyIds).toContain("schema-keyword-proto");
 
     for (const testCase of fixture.reader_only_failures) {
       await withTempJsonFile(
@@ -557,6 +583,14 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
       }
       if (testCase.id === "pattern-length-over-1000") {
         expect(err.issues.some((i) => i.code === "invalid_schema_pattern")).toBe(true);
+      }
+      if (testCase.id === "schema-keyword-proto") {
+        expect(err.issues.some((i) => i.code === "unsupported_schema_keyword")).toBe(true);
+        const jsonErr = expectJsonReaderRejects(
+          JSON.stringify(testCase.document),
+          testCase.expectedPointer,
+        );
+        expect(jsonErr.issues.some((i) => i.code === "unsupported_schema_keyword")).toBe(true);
       }
     }
     console.log(
@@ -738,6 +772,165 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
 
     console.log(
       `AC-4 RE2 regex observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and strict reader refused ${re2Cases.length}/${re2Cases.length} RE2 regex cases + ${siblingRe2Patterns.length} siblings`,
+    );
+  }, 60_000);
+
+  test("preserves and validates own __proto__ keys through parseOpenRpcJson across closed objects, component maps, and schemas", async () => {
+    const fixture = await loadNegativeCases();
+    const expectedOwnKeyIds = [
+      "own-key-method-proto",
+      "own-key-root-proto",
+      "own-key-component-schema-proto-uniqueItems",
+      "own-key-component-error-proto-extension",
+      "own-key-schema-properties-proto-uniqueItems",
+      "own-key-server-variables-proto-default",
+    ];
+    const ownKeyCases = fixture.validate_failures.filter((c) => c.group === "ac4-own-key-closure");
+    expect(ownKeyCases.map((c) => c.id)).toEqual(expectedOwnKeyIds);
+
+    const unexpectedAccepts: string[] = [];
+    for (const testCase of ownKeyCases) {
+      const rawJson = `${JSON.stringify(testCase.document, null, 2)}\n`;
+      await withTempJsonFile(
+        `rex-ac4-ownkey-${testCase.id}-`,
+        testCase.document,
+        async (tmpPath) => {
+          const valRes = await runLinter(["validate", tmpPath]);
+          expect(valRes.exitCode).toBe(1);
+
+          const lintRes = await runLinter(["lint", tmpPath, "-r", RULES_PATH, "--format", "json"]);
+          expect(lintRes.exitCode).toBe(0);
+          expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
+        },
+      );
+
+      try {
+        expectJsonReaderRejects(rawJson, testCase.expectedPointer);
+      } catch (error) {
+        unexpectedAccepts.push(
+          `${testCase.id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    expect(unexpectedAccepts).toEqual([]);
+
+    // Own __proto__ sibling on a $ref schema object and on a non-schema $ref object must be refused.
+    const schemaRefProtoSiblingJson = JSON.stringify({
+      openrpc: "1.4.1",
+      info: { title: "Ref Sibling", version: "1.0.0" },
+      methods: [
+        {
+          name: "ping",
+          summary: "Ping",
+          description: "Ping service.",
+          "x-rex-mutating": false,
+          params: [],
+          result: {
+            name: "result",
+            schema: JSON.parse('{"$ref":"#/components/schemas/Payload","__proto__":1}'),
+          },
+        },
+      ],
+      components: {
+        schemas: {
+          Payload: { type: "string" },
+        },
+      },
+    });
+    const schemaRefErr = expectJsonReaderRejects(
+      schemaRefProtoSiblingJson,
+      "/methods/0/result/schema/__proto__",
+    );
+    expect(schemaRefErr.issues.some((i) => i.code === "ref_sibling_key")).toBe(true);
+
+    const paramRefProtoSiblingJson = JSON.stringify({
+      openrpc: "1.4.1",
+      info: { title: "Param Ref Sibling", version: "1.0.0" },
+      methods: [
+        {
+          name: "ping",
+          summary: "Ping",
+          description: "Ping service.",
+          "x-rex-mutating": false,
+          params: [JSON.parse('{"$ref":"#/components/contentDescriptors/Id","__proto__":1}')],
+          result: { name: "result", schema: { type: "string" } },
+        },
+      ],
+      components: {
+        contentDescriptors: {
+          Id: { name: "id", schema: { type: "string" } },
+        },
+      },
+    });
+    const paramRefErr = expectJsonReaderRejects(
+      paramRefProtoSiblingJson,
+      "/methods/0/params/0/__proto__",
+    );
+    expect(paramRefErr.issues.some((i) => i.code === "ref_sibling_key")).toBe(true);
+
+    // Positive controls: valid component schema named "__proto__" (referenced via $ref) and valid
+    // schema property named "__proto__" pass validate, lint (0 diagnostics), and parseOpenRpcJson
+    // while preserving the own "__proto__" key without mutating prototypes.
+    const validProtoComponentJson = `{
+      "openrpc": "1.4.1",
+      "info": {
+        "title": "Proto Component",
+        "description": "Valid component schema and property named __proto__.",
+        "version": "1.0.0"
+      },
+      "methods": [
+        {
+          "name": "ping",
+          "summary": "Ping service",
+          "description": "Return pong.",
+          "paramStructure": "by-name",
+          "x-rex-mutating": false,
+          "params": [],
+          "result": {
+            "name": "result",
+            "description": "Pong payload.",
+            "schema": { "$ref": "#/components/schemas/__proto__" }
+          },
+          "errors": [{ "code": 500, "message": "Internal error" }]
+        }
+      ],
+      "components": {
+        "schemas": {
+          "__proto__": {
+            "type": "object",
+            "properties": {
+              "__proto__": { "type": "string" }
+            }
+          }
+        }
+      }
+    }`;
+    const validProtoDoc: unknown = JSON.parse(validProtoComponentJson);
+    await withTempJsonFile("rex-ac4-valid-proto-", validProtoDoc, async (tmpPath) => {
+      const valRes = await runLinter(["validate", tmpPath]);
+      expect(valRes.exitCode).toBe(0);
+      const lintRes = await runLinter(["lint", tmpPath, "-r", RULES_PATH, "--format", "json"]);
+      expect(lintRes.exitCode).toBe(0);
+      expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
+    });
+
+    const parsedProto = parseOpenRpcJson(validProtoComponentJson);
+    const schemasMap = parsedProto.components?.schemas as Record<string, unknown> | undefined;
+    expect(schemasMap).toBeDefined();
+    expect(Object.hasOwn(schemasMap ?? {}, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(schemasMap)).toBe(Object.prototype);
+    const protoSchema =
+      schemasMap !== undefined
+        ? (Object.getOwnPropertyDescriptor(schemasMap, "__proto__")?.value as
+            | Record<string, unknown>
+            | undefined)
+        : undefined;
+    const protoProps = protoSchema?.properties as Record<string, unknown> | undefined;
+    expect(Object.hasOwn(protoProps ?? {}, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(protoProps)).toBe(Object.prototype);
+
+    console.log(
+      `AC-4 own-key observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and parseOpenRpcJson refused ${ownKeyCases.length}/${ownKeyCases.length} own-__proto__ cases + 2 $ref siblings and preserved valid __proto__ component/property maps`,
     );
   }, 60_000);
 
