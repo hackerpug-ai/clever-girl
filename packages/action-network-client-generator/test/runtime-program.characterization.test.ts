@@ -1,10 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import crypto from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { buildClient, type inspectTrpcRouter } from "../src/index.ts";
-import { makeTempDir, makeUuidV4, removeTempDirs, runCmd } from "./e2e-helpers.ts";
+import {
+  makeRuntimeToken,
+  makeTempDir,
+  makeUuidV4,
+  removeTempDirs,
+  runCmd,
+} from "./e2e-helpers.ts";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const MAX_STDIN_BYTES = 16 * 1024 * 1024;
@@ -61,10 +66,6 @@ const FIXTURE_ROUTER_BODY = [
   "    }),",
   "});",
 ].join("\n");
-
-function makeRuntimeToken(prefix: string): string {
-  return `${prefix}-${crypto.randomBytes(16).toString("hex")}`;
-}
 
 function makeEnv(
   overrides: Readonly<Record<string, string | undefined>> = {},
