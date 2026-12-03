@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import crypto from "node:crypto";
 import {
   MAX_ALLOWED_RESPONSE_BYTES,
   MAX_TIMEOUT_MS,
@@ -8,14 +7,7 @@ import {
   validateConfig,
   validateDestinationUrl,
 } from "../src/config.ts";
-
-function makeUuidV4(): string {
-  return crypto.randomUUID().toLowerCase();
-}
-
-function makeRuntimeToken(prefix: string): string {
-  return `${prefix}-${crypto.randomBytes(16).toString("hex")}`;
-}
+import { makeRuntimeToken, makeUuidV4 } from "./e2e-helpers.ts";
 
 describe("validateConfig characterization: unpinned fields", () => {
   test("returns exact refusal for each unpinned top-level and per-service field", () => {
