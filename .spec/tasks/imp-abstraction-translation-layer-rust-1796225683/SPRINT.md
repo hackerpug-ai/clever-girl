@@ -22,6 +22,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 | TASK-06 | [Network module: generic JSON-RPC CLI runtime, module-run, packaging, env refs and hooks](TASK-06.md) | bun-implementer | P1 |
 | TASK-07 | [End-to-end proof: network chain through Rex, live Agent Content and Identity in a temporary home-one copy, timing receipt](TASK-07.md) | bun-implementer | P1 |
 | TASK-08 | [Write the four docs and keep them true with a docs test](TASK-08.md) | bun-implementer | P1 |
+| TASK-09 | [Strip repeated reserved headers before the duplicate-parameter check](TASK-09.md) | bun-implementer | P1 |
 
 ## Dependencies
 
@@ -33,6 +34,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 - TASK-06 depends on: TASK-01 (framing and the error table are pinned by 01's AGENTS.md contract), TASK-02 (the emitted CLI is proven by 02's conformance command), TASK-05 (the runtime serves 05's translated documents)
 - TASK-07 depends on: TASK-04 (the chain exercises 04's mise, just and Python module), TASK-06 (the chain runs 06's network module CLIs through Rex)
 - TASK-08 depends on: TASK-07 (the docs quote outputs proven by 07's receipt run)
+- TASK-09 depends on: TASK-05 (needs its landed translator code, which this task changes)
 
 ## Human Testing Gate
 
@@ -60,7 +62,7 @@ Pre-steps (one-time, before step 1):
 
 ## Where each bound criterion went
 
-The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; each chunk is one task here, carrying its sub-criteria verbatim as AC-1..AC-n. Gate step N observes chunk N's deliverable. The bound text is kept word for word in the binding scope and in ~/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.proposal.md.
+The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; each chunk is one task here, carrying its sub-criteria verbatim as AC-1..AC-n. Gate step N observes chunk N's deliverable. Since ask-13, T5 spans two tasks: TASK-05 and its split remainder, TASK-09. The bound text is kept word for word in the binding scope and in ~/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.proposal.md.
 
 | Bound chunk | What it covers | Task |
 |---|---|---|
@@ -69,6 +71,7 @@ The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; e
 | T3 | The engine: one config, presets, OpenRPC loaders, generate/--check/--watch | TASK-03 |
 | T4 | Direct CLIs (mise usage, just) and the Python example module | TASK-04 |
 | T5 | The network module's translation half: OpenAPI and tRPC to OpenRPC goldens | TASK-05 |
+| T5 (remainder of the ask-13 split) | A reserved header declared more than once in one parameter list, in any letter case, is stripped before the duplicate-parameter check | TASK-09 |
 | T6 | The network module's runtime half: the JSON-RPC CLI, module-run, packaging, env refs and hooks | TASK-06 |
 | T7 | The end-to-end proof through Rex, live Agent Content and Identity, and the receipt | TASK-07 |
 | T8 | The four docs, the README rows and the docs test that keeps them true | TASK-08 |

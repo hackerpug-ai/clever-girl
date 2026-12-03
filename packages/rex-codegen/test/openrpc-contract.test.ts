@@ -233,7 +233,7 @@ describe("AC-2: openrpc/rules.yml policy and clean fixtures", () => {
       );
       expect(rulesText).toMatch(commentedIgnorePattern);
     }
-    expect(rulesText).toMatch(/by-name[\s\S]*Identity's bind has 6[\s\S]*param-count-limit:/i);
+    expect(rulesText).toMatch(/by-name[\s\S]*Identity's bind has 7[\s\S]*param-count-limit:/i);
     expect(rulesText).toContain("rex-method-contract:");
     expect(rulesText).toContain("given: $.methods[*]");
     expect(rulesText).toContain("function: schema");
@@ -253,7 +253,7 @@ describe("AC-2: openrpc/rules.yml policy and clean fixtures", () => {
       expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
     }
 
-    // Identity bind has 6 params and passes both with default flags and with x-rex-mutating: false everywhere.
+    // Identity bind has 7 params and passes both with default flags and with x-rex-mutating: false everywhere.
     const identityDoc = (await Bun.file(
       path.join(FIXTURES_DIR, "identity.openrpc.json"),
     ).json()) as {
@@ -261,7 +261,7 @@ describe("AC-2: openrpc/rules.yml policy and clean fixtures", () => {
     };
     const bindMethod = identityDoc.methods.find((method) => method.name === "bind");
     expect(bindMethod).toBeDefined();
-    expect(Array.isArray(bindMethod?.params) ? bindMethod.params.length : 0).toBe(6);
+    expect(Array.isArray(bindMethod?.params) ? bindMethod.params.length : 0).toBe(7);
 
     const allReadOnlyIdentity = structuredClone(identityDoc);
     for (const method of allReadOnlyIdentity.methods) {

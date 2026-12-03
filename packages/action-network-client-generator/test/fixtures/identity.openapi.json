@@ -1,0 +1,286 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Identity",
+    "description": "Issue, refresh, and close short-lived agent badges.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Check Identity health",
+        "description": "Run an unauthenticated health check against Identity and its database.",
+        "x-rex-keywords": ["identity", "health", "status"],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Liveness status object from Identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ok"],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          },
+          "500": {
+            "description": "Internal Identity error"
+          }
+        }
+      }
+    },
+    "/bind": {
+      "post": {
+        "operationId": "bind",
+        "summary": "Mint an agent badge",
+        "description": "Authenticate a device secret and mint a short-lived agent badge.",
+        "x-rex-keywords": ["identity", "bind", "badge", "mint"],
+        "security": [
+          {
+            "device_secret": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["role", "roleVersion"],
+                "properties": {
+                  "role": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+                    "description": "Lowercase role identifier for the minted badge."
+                  },
+                  "roleVersion": {
+                    "type": "string",
+                    "minLength": 7,
+                    "maxLength": 40,
+                    "pattern": "^[0-9a-f]{7,40}$",
+                    "description": "Lowercase hexadecimal commit hash for the role version."
+                  },
+                  "harness": {
+                    "type": "string",
+                    "enum": ["kamino", "herdr", "opencode", "claude-code", "codex", "manual"],
+                    "description": "Optional agent harness identifier."
+                  },
+                  "parent": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                    "description": "Optional parent badge instance UUID."
+                  },
+                  "project": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 201,
+                    "pattern": "^(?:[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}|[A-Za-z0-9][A-Za-z0-9._-]{0,99})$",
+                    "description": "Optional project selector as owner/repo or a short project key."
+                  },
+                  "repo": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 201,
+                    "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$",
+                    "description": "Optional repository selector as owner/repo."
+                  },
+                  "jobKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+                    "description": "Optional launcher job key stored with the minted badge."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Minted badge token, renewal credential, actor identifier, instance UUID, and expiry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindOutput"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or transport error"
+          },
+          "401": {
+            "description": "Invalid or missing device secret"
+          },
+          "404": {
+            "description": "Unknown project or repository"
+          },
+          "409": {
+            "description": "Badge bind conflict"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          },
+          "500": {
+            "description": "Internal Identity error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "close",
+        "summary": "Close an agent badge",
+        "description": "Close a recognized badge idempotently by possession of the badge.",
+        "x-rex-keywords": ["identity", "close", "badge", "end"],
+        "security": [
+          {
+            "badge": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content returned when the badge is closed (HTTP 204)."
+          },
+          "400": {
+            "description": "Validation or transport error"
+          },
+          "401": {
+            "description": "Invalid or missing badge"
+          },
+          "404": {
+            "description": "Badge not found"
+          },
+          "409": {
+            "description": "Badge close conflict"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          },
+          "500": {
+            "description": "Internal Identity error"
+          }
+        }
+      }
+    },
+    "/refresh": {
+      "post": {
+        "operationId": "refresh",
+        "summary": "Refresh an agent badge",
+        "description": "Extend a live badge up to its 24-hour cap using its renewal credential.",
+        "x-rex-keywords": ["identity", "refresh", "renew", "badge"],
+        "security": [
+          {
+            "refresh_token": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed actor identifier and updated expiry timestamp.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshOutput"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or transport error"
+          },
+          "401": {
+            "description": "Invalid or expired renewal credential"
+          },
+          "404": {
+            "description": "Badge not found"
+          },
+          "409": {
+            "description": "Badge refresh conflict"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          },
+          "500": {
+            "description": "Internal Identity error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "device_secret": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "badge": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "refresh_token": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "BindOutput": {
+        "type": "object",
+        "required": ["ok", "badge", "refreshToken", "actor", "instanceId", "expiresAt"],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "badge": {
+            "type": "string",
+            "minLength": 1
+          },
+          "refreshToken": {
+            "type": "string",
+            "minLength": 1
+          },
+          "actor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "instanceId": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          },
+          "expiresAt": {
+            "type": "integer"
+          }
+        }
+      },
+      "RefreshOutput": {
+        "type": "object",
+        "required": ["ok", "actor", "expiresAt"],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "actor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expiresAt": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

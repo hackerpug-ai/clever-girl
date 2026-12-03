@@ -31,7 +31,7 @@
       "pr": null,
       "tasks": {
         "TASK-01": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "f8403340ce85a1272e66fa2dd5d6a4878c50d4cc",
           "attempts": [
             {
@@ -141,8 +141,101 @@
           ]
         },
         "TASK-02": {
-          "status": "pending",
-          "merge_sha": null
+          "status": "in_review",
+          "merge_sha": null,
+          "attempts": [
+            {
+              "at": "2026-12-03T17:59:40.989919Z",
+              "kind": "implementer",
+              "ref": "3e096a71-ac0b-4898-b16d-390052c93d10",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T18:50:26.372944Z",
+              "kind": "review_cycle",
+              "ref": "3e096a71-ac0b-4898-b16d-390052c93d10:cycle-1",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T20:48:59.231457Z",
+              "kind": "implementer",
+              "ref": "0fe55a83-c4b0-4655-a69b-7121393424e5",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T21:05:24.720851Z",
+              "kind": "review_cycle",
+              "ref": "0fe55a83-c4b0-4655-a69b-7121393424e5:cycle-2",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T21:23:54.981495Z",
+              "kind": "review_cycle",
+              "ref": "0fe55a83-c4b0-4655-a69b-7121393424e5:cycle-3",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T21:45:40.963661Z",
+              "kind": "implementer",
+              "ref": "0827237f-bd18-48ee-8b66-fa25a42dc272",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T22:12:03.774496Z",
+              "kind": "review_cycle",
+              "ref": "0827237f-bd18-48ee-8b66-fa25a42dc272:cycle-4",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T22:37:04.243856Z",
+              "kind": "review_cycle",
+              "ref": "0827237f-bd18-48ee-8b66-fa25a42dc272:cycle-5",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T23:06:24.413470Z",
+              "kind": "implementer",
+              "ref": "2d09a99b-d52f-4dc2-a294-b02ca1172a29",
+              "by": "sprint_handoff register-implementer"
+            }
+          ],
+          "triage": [
+            {
+              "at": "2026-12-03T20:48:08.502551Z",
+              "route": "revised",
+              "reason": "revise ask ask-7 published at c31ef490cf5752632fcb7b25a3cbf18cffae0c2e",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T21:30:32.277024Z",
+              "route": "contract",
+              "reason": "Route contract holds because TASK-02 AC-7 explicitly prescribes validating --calls results with Zod 4.6.7's z.fromJSONSchema (without package.json or bun.lock in write_allowed), which contradicts TASK-01's landed strict OpenRPC Draft-07 schema surface (openrpc.ts) that accepts dependencies, if/then/else, not, and typeless schemas — keywords Zod 4.6.7's z.fromJSONSchema either silently ignores or unconditionally throws on. On commit e1dbe96, all seven frozen checks, AC-1 through AC-6, all 91 tests, and every prior finding and uncertainty (F-TASK-02-1..7, U-TASK-02-1..2) are closed; the sole remaining failure (F-TASK-02-8) is a direct consequence of obeying AC-7's z.fromJSONSchema directive without either a Draft-07 validation boundary/stop-rule or a non-Zod Draft-07 validator requirement (which must also settle not, typeless schemas, /u pattern semantics, and per-call schema-compilation error handling so probe/call rows are not dropped). Neither world (Rex 1.0.0-preview.1 was pinned by ask-7 and the OpenRPC probe pack was supplied in cycle 3) nor test (all seven frozen checks in TASK-02.md exited 0 on cycles 2 and 3, and the failure came from an adversarial probe hitting Zod's actual behavior) holds, and code is unavailable at the third attempt. Full verdict: .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-02/triage-1.json",
+              "by": "agent",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T21:44:53.277459Z",
+              "route": "revised",
+              "reason": "revise ask ask-12 published at d177a475500b568b90dc61f0e8fa8b53a24273ba",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T22:44:31.740254Z",
+              "route": "contract",
+              "reason": "Route contract holds (neither world nor test holds, and code is unavailable at attempt 3) because TASK-02 AC-8 simultaneously prescribes exact stock Ajv 8.20.0 options (`new Ajv({ strict: false, validateFormats: false, allErrors: true })`, with ask-12 claiming no schema rewriting) and demands an unbounded Draft-07 oracle ('Every assertion keyword T1's reader admits is enforced as Draft-07 defines it'), a contradiction that caused consecutive reviews to reject Ajv 8.20.0's own built-in defaults one by one — cycle 4 hit ownProperties:false (F-TASK-02-9) and __proto__ filtering (F-TASK-02-10), and after fccceb6 closed all cycle-4 findings including CI skip (F-TASK-02-11), cycle 5 hit Ajv's multipleOf (`res !== parseInt(res)`) rejecting 0.3 under multipleOf 0.1 (F-TASK-02-12) while all 8 frozen verify commands, 98 tests, 8 mutation controls, AC-1..AC-6, and AC-7's 21 framing probes passed. The next contract change on TASK-02 AC-8 (TASK-02.md) must remove that contradiction by explicitly permitting Ajv keyword overrides and schema normalization, specifying exact decimal-aware divisibility for multipleOf (replacing Ajv's multipleOf keyword rather than relying on multipleOfPrecision epsilon, with 0.3 pass and 0.31 fail under multipleOf 0.1 pinned in conformance.test.ts), and adding a stop-rule that bounds --calls result validation to Ajv 8.20.0 Draft-07 semantics plus the closed list of pinned overrides (own-property JSON validation with own-property const/enum/uniqueItems, literal __proto__ preservation, and decimal-aware multipleOf) so unpinned Ajv engine quirks cannot trigger further loops. The attempts prove a clean split seam that can land now: narrowing TASK-02 AC-8 to defer decimal multipleOf lets already-verified commit fccceb6 land immediately to unblock TASK-03, TASK-04, TASK-06, TASK-07, and TASK-08 (none of openrpc/fixtures/*.json uses multipleOf), moving the small decimal-aware multipleOf override, fixture-cli regression, and bounded Ajv stop-rule into a new 2-file follow-up task scoped strictly to packages/rex-codegen/src/conformance.ts and packages/rex-codegen/test/conformance.test.ts (zero file overlap with TASK-03..TASK-08), or if the owner prefers not to split, the same AC-8 amendment closes F-TASK-02-12 in place on top of fccceb6 in one cycle. Full verdict: .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-02/triage-2.json",
+              "by": "agent",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T23:04:52.257206Z",
+              "route": "revised",
+              "reason": "revise ask ask-14 published at 917a344edfac19e1848e1c56943cd63117f84e85",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ]
         },
         "TASK-03": {
           "status": "pending",
@@ -150,11 +243,126 @@
         },
         "TASK-04": {
           "status": "pending",
-          "merge_sha": null
+          "merge_sha": null,
+          "triage": [
+            {
+              "at": "2026-12-03T20:47:05.742762Z",
+              "route": "revised",
+              "reason": "revise ask ask-8 published at da1ae928d051148e83eda332dc4c3a9a275e37ec",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ]
         },
         "TASK-05": {
-          "status": "pending",
-          "merge_sha": null
+          "status": "landed",
+          "merge_sha": "fc200b2cbe7c065df9fae07e2b0e1b0b4fb279f1",
+          "attempts": [
+            {
+              "at": "2026-12-03T17:59:42.840706Z",
+              "kind": "implementer",
+              "ref": "7eb3d44c-f592-439c-a7a6-5ec4fe55fbd1",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T18:57:25.730358Z",
+              "kind": "implementer",
+              "ref": "0a3de0a6-9700-4a05-b675-6750b29105db",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T19:12:51.005402Z",
+              "kind": "review_cycle",
+              "ref": "0a3de0a6-9700-4a05-b675-6750b29105db:cycle-2",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T19:44:12.631028Z",
+              "kind": "implementer",
+              "ref": "8a8dc4fc-a0f1-4f50-867e-42797ce5d043",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T19:59:45.290551Z",
+              "kind": "review_cycle",
+              "ref": "8a8dc4fc-a0f1-4f50-867e-42797ce5d043:cycle-3",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T20:18:50.232235Z",
+              "kind": "review_cycle",
+              "ref": "8a8dc4fc-a0f1-4f50-867e-42797ce5d043:cycle-4",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T21:03:10.743702Z",
+              "kind": "implementer",
+              "ref": "2b3d4215-1c9f-412e-831f-a7d21f5eb991",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T21:23:53.307004Z",
+              "kind": "review_cycle",
+              "ref": "2b3d4215-1c9f-412e-831f-a7d21f5eb991:cycle-5",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T21:43:16.717975Z",
+              "kind": "implementer",
+              "ref": "7f9d29e4-2412-4161-8eca-45c1dd1d86a6",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T23:06:13.158424Z",
+              "kind": "implementer",
+              "ref": "0094a3b8-ed70-4914-bba9-b06ba62e3af5",
+              "by": "sprint_handoff register-implementer"
+            }
+          ],
+          "triage": [
+            {
+              "at": "2026-12-03T18:56:32.689640Z",
+              "route": "revised",
+              "reason": "revise ask ask-4 published at c00c02ad5944e86ff4a4bbc095d05281d5e50f84",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T19:43:23.815077Z",
+              "route": "revised",
+              "reason": "revise ask ask-6 published at 87edba1fd34f6ddbdfc158a239aab192cbba0ba1",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T20:26:38.695316Z",
+              "route": "contract",
+              "reason": "All seven frozen checks and all 87 tests pass on clean commit dde2575, yet two consecutive reviews rejected the candidate on adversarial OpenAPI inputs because TASK-05.md leaves two contract boundaries unstated. First, AC-5 requires unwrapping @trpc/openapi 3.1.1 documents inside openapi mode without specifying how to distinguish them from plain REST OpenAPI documents (which carry no vendor marker), so a third contract rewrite would have to replace shape-guessing with either an explicit opt-in option/kind (keeping plain openapi mode strictly rest) or a pinned, closed detection rule with a stop rule. Second, AC-7 demands zero openrpc-linter diagnostics for every emitted document while AC-3 never forbids non-empty untyped Draft-07 schemas (such as { minLength: 1 }) or other active recommended warnings (method-summary-length > 120, undescribed tags), so the rewrite would also have to bound AC-7 either by naming the exact finite emitter refusals/normalizations for active lint warnings or by scoping zero-diagnostic emission to the goldens and well-typed contracts while letting openrpc-linter own remaining style warnings. Full verdict: .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/triage-1.json",
+              "by": "agent",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T21:02:33.599785Z",
+              "route": "revised",
+              "reason": "revise ask ask-11 published at 0fa37c378cd534a0ed287afdfeaae8f092d5b8e8",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T22:14:46.671426Z",
+              "route": "contract",
+              "reason": "Commit 6874591 passes all seven frozen checks, all 87 root tests, and AC-1, AC-2, AC-3, AC-5 (all five prior trpcOpenApi findings F-TASK-05-8 through F-TASK-05-12 fixed on fresh evidence), AC-6, and AC-7, failing only AC-4 (F-TASK-05-13) because Attempt 3's same-scope duplicate-parameter check runs before reserved-header stripping in openrpc-emitter.ts:1570 and trpc-openapi.ts:651—an ordering rule AC-4 leaves unstated while the three-attempt cap refuses another code round. A fourth contract rewrite would amend AC-4 in TASK-05.md to pin the exact OpenAPI parameter-normalization phase order across both REST and trpcOpenApi modes—resolve local parameter $refs, strip reserved headers (Authorization, Accept, Content-Type, and reservedHeaderNames) case-insensitively before duplicate checks or schema reads, refuse same-scope duplicates among surviving parameters while operation overrides path, then refuse cross-location clashes—and pin regressions for case-variant built-in and module-managed reserved headers in both modes. The attempts do prove a clean landing seam: narrowing TASK-05 AC-4 to non-duplicate OpenAPI parameter lists lets 6874591 land now to unblock TASK-06 through TASK-08 (whose deliverables and all three goldens already pass; splitting out trpcOpenApi would not help because AC-5 already passes and F-TASK-05-13 reproduces in REST mode too), deferring only the ~15-line header-strip-before-dedup ordering fix to a file-disjoint follow-up task (openrpc-emitter.ts, trpc-openapi.ts, openrpc-emitter.test.ts—zero overlap with TASK-06..TASK-08), though an in-place AC-4 refinement closes that tiny defect in one cycle if the owner prefers not to split. Full verdict: .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/triage-2.json",
+              "by": "agent",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T23:04:44.608318Z",
+              "route": "revised",
+              "reason": "revise ask ask-13 published at 235480b51baa1aec54e849c0ff32e07505561d25",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ]
         },
         "TASK-06": {
           "status": "pending",
@@ -251,6 +459,236 @@
             "use_case": "Abstraction of the translation layer: one tool that reads any command-line program with a strongly typed interface and writes Rex Lua actions that match that interface and run the program through rex.exec.",
             "gate_steps": [
               "A maintainer can describe a service once — an OpenRPC document, … — and generate Rex Lua actions for it with the new rex-codegen package, run every generated action through an isolated Rex server against the pinned error table, and add a whole new module without touching the generator."
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-03",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-02",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-03T11:51:03-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": "2026-12-03T11:57:33-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-03T13:41:49-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "f81a03a499e9ce7277d71e3965da947d7aed77bf3473003b5034d13028be73ca",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-03.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "Abstraction of the translation layer: one tool that reads any command-line program with a strongly typed interface and writes Rex Lua actions that match that interface and run the program through rex.exec.",
+            "gate_steps": [
+              "exit 0, its framing probes all passing, one report line per method",
+              "0 errors and 0 warnings, and a second generate writing byte-identical Lua",
+              "counter_get returns 4, and every refusal the doc shows reproduces with its exact code",
+              "exit 0 in both packagings, for every bundled service",
+              "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports",
+              "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies"
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-04",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-05",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-03T13:26:53-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "x-limit": {
+            "kind": "rewrites",
+            "work": "TASK-05",
+            "used": 2,
+            "limit": 2
+          },
+          "options": [
+            {
+              "id": "1",
+              "label": "Allow one more rewrite of the translator task's contract, making tRPC an explicit option",
+              "why": "The planner rewrites the two rules: whoever runs the translator says when a document came from a tRPC router (plain OpenAPI is always REST), and zero linter warnings is required of the committed reference documents and well-typed contracts, with the linter reporting other style warnings itself. Then one implementer run and one review; on approval the waiting tasks can start. You give up: automatic tRPC detection; a module author must pass the option, and an odd source schema may produce a linter warning instead of being refused.",
+              "recommended": true,
+              "allow_replan": true
+            },
+            {
+              "id": "2",
+              "label": "Allow one more rewrite of the translator task's contract, with the planner choosing how",
+              "why": "The planner may instead keep detection with a fixed, closed rule and list the exact inputs it must normalize. If it keeps guessing, review may find another edge case and the task could stall again at its attempt limit, needing your decision a fourth time.",
+              "recommended": false,
+              "allow_replan": true
+            },
+            {
+              "id": "3",
+              "label": "Allow no more rewrites: stop the translator task here",
+              "why": "Nothing more is spent. The task stays unfinished with its work on its branch; TASK-06, -07 and -08 cannot start, and the sprint ends blocked.",
+              "recommended": false
+            }
+          ],
+          "context": "Runner refusal, verbatim (rungs.py reset, kb-run-sprint): \"task TASK-05 already has two replans (round 2); the owner decides a third\" — repair: \"ask the owner and rerun with --owner-decision <the decision's reference>\". The refused work is a replan (a contract rewrite) of TASK-05; it has used 2 of its 2 rewrites. Goal of the task: the network module turns a service's OpenAPI document or tRPC router into an OpenRPC document (a JSON description of the service's methods) that the code generator reads. TASK-06, -07 and -08 wait on it. Problem: two rules in the task keep producing new edge-case bugs at each review. (1) It must unwrap OpenAPI documents generated from tRPC routers (via @trpc/openapi), but plain REST OpenAPI documents carry no marker that tells them apart, so the code guesses from the response shape, and each review finds a REST endpoint it guesses wrong. (2) Every emitted document must pass the linter with zero warnings, but nothing limits which source schemas the translator must handle, so each review finds another input (an untyped schema, a long summary) that warns. Everything else passes: all seven checks, 87 tests, the real linter on the three committed reference documents, and every earlier finding is fixed; the two earlier rewrites fixed a pinned parameter count, a broken verify command and a contradiction between two rules. A fresh read-only reviewer judged the contract, not the code, at fault and named the rewrite: make tRPC unwrapping an explicit option the caller sets (plain OpenAPI is always treated as REST), and apply zero-warnings to the committed reference documents and well-typed contracts while the linter itself reports any remaining style warnings. Cost of a rewrite: one planner run, then one implementer run and one review, roughly one to two hours. The work so far stays on the task's branch either way. Details: work and task TASK-05; triage .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/triage-1.json; last review cycle-4.verdict.json findings F-TASK-05-6 and F-TASK-05-7 at commit dde2575; earlier rewrites ask-4 (c00c02a) and ask-6 (87edba1); targets AC-5 and AC-7.",
+          "recommendation": "1",
+          "forwarded_at": "2026-12-03T13:34:19-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-03T13:41:50-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "c2eaa50a66219334a1876df7b2e0e8e90ae5b8fc854689b1ef37ffeddf6d340f",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-04.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "The network module's translation half: OpenAPI and tRPC to OpenRPC goldens",
+            "gate_steps": [
+              "byte-identical on two consecutive runs. You should NOT see: a servers[] key in the emitted document; a definitions or $defs ref surviving the hoist.",
+              "exit 0 in both packagings, for every bundled service. You should NOT see: a tRPC numeric code in any reply; a notification answered with output.",
+              "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports. You should NOT see: an e2e file skipped for a missing tool; a token or secret anywhere in the output.",
+              "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies. You should NOT see: a doc command that fails; a table row that disagrees with a real reply."
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-05",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-05",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-03T15:15:15-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "x-limit": {
+            "kind": "rewrites",
+            "work": "TASK-05",
+            "used": 3,
+            "limit": 2
+          },
+          "options": [
+            {
+              "id": "1",
+              "label": "Allow a fourth rewrite of the translator task, splitting out the header-ordering fix",
+              "why": "The planner narrows the header rule so the current translator is reviewed and can land now, unblocking the three waiting tasks, and adds one small new task that makes reserved headers be stripped, ignoring letter case, before the duplicate check. You give up: until that small task lands, a source that repeats a reserved header in a different letter case is refused instead of translated.",
+              "recommended": true,
+              "allow_replan": true
+            },
+            {
+              "id": "2",
+              "label": "Allow a fourth rewrite of the translator task, fixing the header order in place",
+              "why": "The planner states the ordering rule in this task, then one implementer run and one review fix it before the translator lands. The three waiting tasks wait one more cycle (about 1-2 hours), and review could still find another edge case at this task's limit.",
+              "recommended": false,
+              "allow_replan": true
+            },
+            {
+              "id": "3",
+              "label": "Allow no more rewrites: stop the translator task here",
+              "why": "Nothing more is spent. The task stays unfinished with its work on its branch; TASK-06, -07 and -08 cannot start, and the sprint ends blocked.",
+              "recommended": false
+            }
+          ],
+          "context": "Runner refusal, verbatim (rungs.py reset, kb-run-sprint): \"task TASK-05 already has two replans (round 3); the owner decides a third\" — repair: \"ask the owner and rerun with --owner-decision <the decision's reference>\". The ladder is at round 3: TASK-05 has had three contract rewrites (ask-4, ask-6, and ask-11, which you approved in q-01-04), against a limit of two rewrites without your decision, so it has used 3 of 2. Goal of the task: the network module turns OpenAPI documents or tRPC routers into OpenRPC descriptions for the generator; TASK-06, -07 and -08 wait on it. Where it stands: on the contract you approved last time (tRPC unwrapping only on an explicit option), the third attempt fixed all five open findings, and the latest review found exactly one new defect: when a source declares a reserved header (such as Authorization) in a different letter case, the duplicate-parameter check runs before the header is stripped, so the translator refuses the document. The task's rule never says which step comes first. Everything else passes: all seven checks, 87 tests, the real linter on all three reference documents. A fresh read-only reviewer judged the contract at fault and named two rewrites: (a) split: narrow the header rule so the current code lands now and unblocks the three waiting tasks, and the ordering fix (about 15 lines, in files no later task touches) becomes its own small task; (b) refine: state the ordering rule in this task and run one more fix-and-review cycle before it lands. Cost: a split is one planner run and one review of the current code, then the small task runs separately; a refine is one planner run, one implementer run and one review. Details: work and task TASK-05; triage .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/triage-2.json; last review cycle-7.verdict.json finding F-TASK-05-13 at commit 6874591; target AC-4.",
+          "recommendation": "1",
+          "forwarded_at": "2026-12-03T15:21:07-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-03T15:56:28-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "6ad3b5f20b4f639c66b729f7eef9254990ba80311097e51cad0d338541d9f030",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-05.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "Abstraction of the translation layer: one tool that reads any command-line program with a strongly typed interface and writes Rex Lua actions that match that interface and run the program through rex.exec.",
+            "gate_steps": [
+              "Identity fixture emitter output: byte-identical on two consecutive runs; no servers[] key in the emitted document and no local definitions reference surviving the hoist.",
+              "Emitted network CLI conformance check (unbundled and bundled): exit 0 in both packagings, for every bundled service; no tRPC numeric code in any reply and no notification answered with output.",
+              "Full local end-to-end receipt run with Rex and home-one: TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports.",
+              "Module-building guide walkthrough: byte-equal outputs after the doc's fixed temp-dir placeholder, and the error table matching the CLI's real replies."
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-06",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-02",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-03T15:44:53-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "x-limit": {
+            "kind": "rewrites",
+            "work": "TASK-02",
+            "used": 2,
+            "limit": 2
+          },
+          "options": [
+            {
+              "id": "1",
+              "label": "Allow a third rewrite of the plugin task, splitting out the number-checking fix",
+              "why": "The planner narrows the result-checking rule so the current plugin is reviewed and can land now, unblocking the five waiting tasks, and adds one small new task for exact decimal 'multiple of' checking and a bound on further Ajv quirks. You give up: until that small task lands, a module whose result schema uses 'multiple of' with a decimal step can be wrongly reported as failing the conformance check.",
+              "recommended": true,
+              "allow_replan": true
+            },
+            {
+              "id": "2",
+              "label": "Allow a third rewrite of the plugin task, fixing it in place",
+              "why": "The planner makes the same contract change in this task, then one implementer run and one review before the plugin lands. The five waiting tasks wait one more cycle (about 1-2 hours), and review could still find another edge case at this task's limit.",
+              "recommended": false,
+              "allow_replan": true
+            },
+            {
+              "id": "3",
+              "label": "Allow no more rewrites: stop the plugin task here",
+              "why": "Nothing more is spent. The task stays unfinished with its work on its branch; the five waiting tasks cannot start, and the sprint ends blocked.",
+              "recommended": false
+            }
+          ],
+          "context": "Runner refusal, verbatim (rungs.py reset, kb-run-sprint): \"task TASK-02 already has two replans (round 2); the owner decides a third\" — repair: \"ask the owner and rerun with --owner-decision <the decision's reference>\". The refused work is a replan (a contract rewrite) of TASK-02; it has used 2 of its 2 rewrites (ask-7, your Rex version move, and ask-12, which switched result checking to the Ajv validator). Goal of the task: the Rex Lua output plugin, its runners, the Lua argument checker, the plugin registry and a conformance checker that calls each module method and validates the reply against its schema. TASK-03, -04, -06, -07 and -08 all wait on it. Where it stands: all 8 checks, 98 tests and 21 framing probes pass, and every earlier finding is fixed, including the Rex tests that used to pass silently when Rex was missing. The last review found one defect: the result checker rejects 0.3 under a 'multiple of 0.1' rule, a floating-point rounding problem in Ajv. The pattern behind it: the task fixes Ajv's exact settings and also demands every Draft-07 rule exactly, so each review finds another Ajv default that differs. A fresh read-only reviewer judged the contract at fault and named two rewrites: (a) split: narrow the result-checking rule so the current plugin lands now (none of the three reference documents uses 'multiple of'), and a small task in two files no later task touches adds exact decimal 'multiple of' checking plus a rule that bounds further Ajv quirks; (b) refine: make the same contract change here and run one more fix-and-review cycle before the plugin lands. Details: work and task TASK-02; triage .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-02/triage-2.json; last review cycle-5.verdict.json finding F-TASK-02-12 at commit fccceb6; target AC-8.",
+          "recommendation": "1",
+          "forwarded_at": "2026-12-03T15:51:33-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-03T15:56:28-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "0c5ad7931274247be2417d8a86fc25bc648559b83c0150b3795720da5c8e73a8",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-06.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "Translation layer: A maintainer can describe a service once (…) and generate Rex Lua actions for it with the new rex-codegen package, run every generated action through an isolated Rex server against the pinned error table, and add a whole new module without touching the generator.",
+            "gate_steps": [
+              "exit 0, its framing probes all passing, one report line per method. You should NOT see: a misbehaving-CLI mode passing silently; an undeclared 400-599 code on a pinned call.",
+              "0 errors and 0 warnings, and a second generate writing byte-identical Lua",
+              "counter_get returns 4, and every refusal the doc shows reproduces with its exact code",
+              "exit 0 in both packagings, for every bundled service",
+              "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports",
+              "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies"
             ],
             "no_gate_step_why": null
           },
