@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import crypto from "node:crypto";
 import { createRoute, OpenAPIHono, z as oz } from "@hono/zod-openapi";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
@@ -8,10 +7,7 @@ import { callServiceOperation, createClientRegistry } from "../src/client.ts";
 import { validateConfig } from "../src/config.ts";
 import { inspectOpenApiApp, type OpenApiAppLike } from "../src/openapi.ts";
 import { inspectTrpcRouter } from "../src/trpc.ts";
-
-function makeUuidV4(): string {
-  return crypto.randomUUID().toLowerCase();
-}
+import { makeUuidV4 } from "./e2e-helpers.ts";
 
 const t = initTRPC.create({ isDev: false });
 
