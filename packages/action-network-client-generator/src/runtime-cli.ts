@@ -1,4 +1,5 @@
 import { type ClientRegistry, callServiceOperation, createClientRegistry } from "./client.ts";
+import { readBoundedStream } from "./client-transport.ts";
 import type { ResolvedServiceConfig } from "./config.ts";
 import type {
   NormalizedOperation,
@@ -86,20 +87,12 @@ function writeError(error: RuntimeFailureJson): void {
 async function readStdinText(): Promise<
   { readonly ok: true; readonly text: string } | { readonly ok: false }
 > {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for await (const chunk of Bun.stdin.stream()) {
-    total += chunk.length;
-    if (total > MAX_STDIN_BYTES) return { ok: false };
-    chunks.push(chunk);
+  const read = await readBoundedStream(Bun.stdin.stream(), MAX_STDIN_BYTES);
+  if (!read.ok) {
+    if (read.reason === "read_failed") throw read.error;
+    return { ok: false };
   }
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return { ok: true, text: new TextDecoder().decode(combined) };
+  return { ok: true, text: new TextDecoder().decode(read.bytes) };
 }
 
 function parseInput(
