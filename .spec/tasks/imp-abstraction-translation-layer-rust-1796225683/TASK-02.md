@@ -8,7 +8,7 @@ AGENT: planner=open-rpc-planner | implementer=bun-implementer | reviewer=open-rp
 > Repo: clever-girl
 > Repo Root: this sprint's worktree (see > Scope)
 > Depends on: TASK-01 (needs 01's strict reader, the fixtures and the pinned contract the plugin maps from)
-> Files: packages/rex-codegen/src/plugins/rex-lua/index.ts, packages/rex-codegen/src/plugins/rex-lua/escape.ts, packages/rex-codegen/src/plugins/rex-lua/preflight.ts, packages/rex-codegen/src/plugins/rex-lua/runners.ts, packages/rex-codegen/src/registry.ts, packages/rex-codegen/src/index.ts, packages/rex-codegen/src/conformance.ts, packages/rex-codegen/test/helpers.ts, packages/rex-codegen/test/fixtures/fixture-cli.ts, packages/rex-codegen/test/lua-rex.e2e.test.ts, packages/rex-codegen/test/conformance.test.ts
+> Files: packages/rex-codegen/src/plugins/rex-lua/index.ts, packages/rex-codegen/src/plugins/rex-lua/escape.ts, packages/rex-codegen/src/plugins/rex-lua/preflight.ts, packages/rex-codegen/src/plugins/rex-lua/runners.ts, packages/rex-codegen/src/registry.ts, packages/rex-codegen/src/index.ts, packages/rex-codegen/src/conformance.ts, packages/rex-codegen/test/helpers.ts, packages/rex-codegen/test/fixtures/fixture-cli.ts, packages/rex-codegen/test/lua-rex.e2e.test.ts, packages/rex-codegen/test/conformance.test.ts, packages/rex-codegen/package.json, bun.lock
 > Patterns: minimum-diff-discipline, anti-stub
 > Scope: /Users/justinrich/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.json (binding; chosen option owner-revised-ts, chunk T2)
 
@@ -32,7 +32,8 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 - [ ] AC-4: One allowlisted error shape: {ok=false, error, reason?, rpc_code?, status?, exit_code?, retryable?, issues? (field and code only)}. error.data.body, error.message and stderr are never copied. A canary written to fixture-cli's stderr, error.message and error.data appears in 0 Lua error strings and 0 lines of the isolated Rex server log.
 - [ ] AC-5: Lua 5.1 preflight refuses these before rex.exec (fixture-cli's call-count file stays at 0): missing required args, enum/const violations, additionalProperties=false, float-as-int, NaN and +/-Inf, string and number bounds, nested object/array/anyOf/oneOf violations, sparse or string-keyed arrays, NUL bytes in any string or key, and unset OR empty required env refs in single and any-of {file_env, env} groups, without reading any file. What Lua does not check is checked by the CLI, which answers -32602 with the call count still 0: ECMA-262 `pattern`, and a recursive $ref past its first repeat (Lua checks down to the first repeat). Both are shown with fixture-cli.
 - [ ] AC-6: Argv runner for direct CLIs (unchanged from the Bun plan): argv table, no shell; --k=v, --k v, repeated, --no-k, count and bool-only flags; -- before positionals when the spec allows it; a '-'-leading positional refused when double_dash is off, and a '-'-leading value refused in --k v form; '=' refused in key=value keys; non-zero exit -> exit_failed with exit_code; a timeout on a state-changing command -> unknown_outcome retryable=false. fixture-cli's argv mode echoes its argv as JSON, so the exact argv is asserted. Every non-ASCII or control byte is written as \ddd, never \uXXXX. command_strategy install-prefix, path-lookup, relative-to-lua (debug.getinfo(1,'S').source with an optional leading '@' stripped) and explicit each run in Rex.
-- [ ] AC-7: Conformance checker, the one command CI and module authors run: `bun packages/rex-codegen/src/conformance.ts --document <doc.json> [--calls <calls.json>] [--report <out.json>] -- <cli argv...>`. Its framing probes call only rpc.discover or method names absent from the document, so they never run a product method: discover with params omitted, [] and {} deep-equals --document; a string id and a numeric id are echoed equal; explicit id null -> -32600 with id null; id 1.5 -> -32600; a notification -> no stdout, exit 2; a batch [req] and an empty batch [] -> one -32600 object (not an array), id null; two frames -> one -32600 line; '{' and empty stdin -> -32700 with id null; jsonrpc "1.0" -> -32600; params "x" -> -32600; a frame over 1 MiB -> -32600; an absent method -> -32601; rpc.nope -> -32601; discover with params {"x":1} or [1] -> -32602. Every reply must be one newline-ended line, result XOR error, an integer code from the document or the pinned table, and exit 0. --calls runs listed product calls and validates successes with z.fromJSONSchema (zod is already a dependency; verified on 4.6.7 for draft-07 tuples, integers and null unions). The report is written before a failing exit. It passes on fixture-cli. Each FIXTURE_MISBEHAVE mode makes it exit 1 naming that probe: answers a notification, answers a batch with an array, echoes a string id as a number, writes two lines, exits 1 after a valid reply, omits jsonrpc, returns both result and error, serves a different document from discover, accepts rpc.foo.
+- [ ] AC-7: Conformance checker, the one command CI and module authors run: `bun packages/rex-codegen/src/conformance.ts --document <doc.json> [--calls <calls.json>] [--report <out.json>] -- <cli argv...>`. Its framing probes call only rpc.discover or method names absent from the document, so they never run a product method: discover with params omitted, [] and {} deep-equals --document; a string id and a numeric id are echoed equal; explicit id null -> -32600 with id null; id 1.5 -> -32600; a notification -> no stdout, exit 2; a batch [req] and an empty batch [] -> one -32600 object (not an array), id null; two frames -> one -32600 line; '{' and empty stdin -> -32700 with id null; jsonrpc "1.0" -> -32600; params "x" -> -32600; a frame over 1 MiB -> -32600; an absent method -> -32601; rpc.nope -> -32601; discover with params {"x":1} or [1] -> -32602. Every reply must be one newline-ended line, result XOR error, an integer code from the document or the pinned table, and exit 0. --calls runs listed product calls and validates each success as AC-8 states. The report is written before a failing exit. It passes on fixture-cli. Each FIXTURE_MISBEHAVE mode makes it exit 1 naming that probe: answers a notification, answers a batch with an array, echoes a string id as a number, writes two lines, exits 1 after a valid reply, omits jsonrpc, returns both result and error, serves a different document from discover, accepts rpc.foo.
+- [ ] AC-8: Result validation for --calls is JSON Schema Draft-07, by Ajv. packages/rex-codegen/package.json dependencies gain "ajv": "8.20.0" (exact; zod stays) and bun.lock is refreshed with bun install, so `bun install --frozen-lockfile` exits 0. conformance.ts makes one `new Ajv({ strict: false, validateFormats: false, allErrors: true })` per run, from the Draft-07 class that `ajv` exports (not ajv/dist/2019 or ajv/dist/2020), and compiles each method's result schema once, as the root `{ allOf: [<result schema>], components: { schemas: <the document's components.schemas, or {}> } }`, so every `#/components/schemas/<name>` ref resolves as written, RFC 6901 escapes and recursion included. compileOpenRpcSchemaToZod, rewriteSchemaNodeForZod and escapeJsonPointerSegment are deleted, with their index.ts export. Every assertion keyword T1's reader admits is enforced as Draft-07 defines it, including dependencies (array and schema forms), if/then/else, not, a schema with no type, required naming a member absent from properties, patternProperties beside an additionalProperties schema, const and enum holding objects or arrays, and pattern with the u flag. Annotations never change a result: default never stands in for a missing required member, and format is not asserted. A failing call's detail lists each Ajv error as its instancePath (<root> when empty) and message, and copies no value from the reply. Compilation runs inside the per-call handling: if Ajv throws, that call's row gets ok=false, outcome "schema_error" and a detail naming the method, every probe and every other call is still recorded, the report is written and the exit is 1. T1's reader refuses every schema Ajv refused to compile in the 2026-12-03 probe, so this guard needs no fixture-cli case. fixture-cli shows the rest through --calls, each case with its own --report: a health result declaring dependencies {"ok":["extra"]} fails the reply {"ok":true} with exit 1 and a detail naming dependencies; one declaring if {"required":["ok"]} then {"required":["ok"]} passes it with exit 0 and all 21 probes in the report; {"type":"object","not":{"required":["ok"]}} and {"properties":{"ok":{"type":"string"}},"required":["ok"]} each fail it with exit 1; a canary echoed back by preflight.check in a member whose schema it fails appears in 0 bytes of the report, stdout and stderr; and the existing draft-07 tuple, integer, null-union, literal $schema/$ref member and Health~1Reply cases keep their outcomes.
 
 ## Test Criteria
 
@@ -45,6 +46,7 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 | 5 | Lua 5.1 preflight refuses these before rex.exec (fixture-cli's call-count file stays at 0): missing required args, enum/const violations, additionalProperties=false, float-as-int, NaN and +/-Inf, string and number bounds, nested object/arra… | AC-5 | `REX_AUTOSTART=0 bun test packages/rex-codegen/test/lua-rex.e2e.test.ts -t "AC-5"` | [ ] TRUE [ ] FALSE |
 | 6 | Argv runner for direct CLIs (unchanged from the Bun plan): argv table, no shell; --k=v, --k v, repeated, --no-k, count and bool-only flags; -- before positionals when the spec allows it; a '-'-leading positional refused when double_dash is … | AC-6 | `REX_AUTOSTART=0 bun test packages/rex-codegen/test/lua-rex.e2e.test.ts -t "AC-6"` | [ ] TRUE [ ] FALSE |
 | 7 | Conformance checker, the one command CI and module authors run: `bun packages/rex-codegen/src/conformance.ts --document <doc.json> [--calls <calls.json>] [--report <out.json>] -- <cli argv...>`. | AC-7 | `bun packages/rex-codegen/src/conformance.ts --document openrpc/fixtures/identity.openrpc.json -- bun packages/rex-codegen/test/fixtures/fixture-cli.ts` | [ ] TRUE [ ] FALSE |
+| 8 | Result validation for --calls is JSON Schema Draft-07, by Ajv. | AC-8 | `bun test packages/rex-codegen/test/conformance.test.ts -t "AC-8"` | [ ] TRUE [ ] FALSE |
 
 <!-- REQUIREMENT-CONTRACT v1 -->
 <!--
@@ -63,6 +65,16 @@ For full reproduction evidence, considered alternatives, challenger notes and th
     "`openrpc-linter lint openrpc/fixtures/identity.openrpc.json -r openrpc/rules.yml --format json` exits 0",
     "`rex version` prints rex 1.0.0-preview.1 as its first line"
    ]
+  },
+  "draft07-gap": {
+   "description": "The TASK-02 branch at e1dbe96301ed76880cf8625952144fcd40d91605, where review cycle 3 passed AC-1 to AC-6 and AC-7's framing: conformance.ts validates --calls results with z.fromJSONSchema from zod 4.6.7, and packages/rex-codegen/package.json has no ajv dependency. Reproduced by the planner on 2026-12-03 with fixture-cli serving a one-method health document through FIXTURE_DOC and the calls file {\"calls\":[{\"name\":\"health-check\",\"method\":\"health\",\"params\":{},\"expect\":\"ok\"}]}; fixture-cli's health reply is {\"ok\":true}.",
+   "seed_method": "cli",
+   "records": [
+    "`grep -c 'z.fromJSONSchema' packages/rex-codegen/src/conformance.ts` prints 2",
+    "`grep -c '\"ajv\"' packages/rex-codegen/package.json` prints 0",
+    "health result {\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"},\"extra\":{\"type\":\"integer\"}},\"dependencies\":{\"ok\":[\"extra\"]}}: conformance.ts --calls exits 0 and prints `probes=21/21 calls=1/1 undeclared=0 ok=true`",
+    "health result {\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}},\"if\":{\"required\":[\"ok\"]},\"then\":{\"required\":[\"ok\"]}}: conformance.ts --calls exits 1, prints `Conditional schemas (if/then/else) are not supported` and writes a report with probes [] and calls []"
+   ]
   }
  },
  "guardrails": {
@@ -77,7 +89,9 @@ For full reproduction evidence, considered alternatives, challenger notes and th
    "packages/rex-codegen/test/helpers.ts",
    "packages/rex-codegen/test/fixtures/fixture-cli.ts",
    "packages/rex-codegen/test/lua-rex.e2e.test.ts",
-   "packages/rex-codegen/test/conformance.test.ts"
+   "packages/rex-codegen/test/conformance.test.ts",
+   "packages/rex-codegen/package.json",
+   "bun.lock"
   ]
  },
  "requirements": [
@@ -424,7 +438,61 @@ For full reproduction evidence, considered alternatives, challenger notes and th
      }
     ]
    },
-   "text": "Conformance checker, the one command CI and module authors run: `bun packages/rex-codegen/src/conformance.ts --document <doc.json> [--calls <calls.json>] [--report <out.json>] -- <cli argv...>`. Its framing probes call only rpc.discover or method names absent from the document, so they never run a product method: discover with params omitted, [] and {} deep-equals --document; a string id and a numeric id are echoed equal; explicit id null -> -32600 with id null; id 1.5 -> -32600; a notification -> no stdout, exit 2; a batch [req] and an empty batch [] -> one -32600 object (not an array), id null; two frames -> one -32600 line; '{' and empty stdin -> -32700 with id null; jsonrpc \"1.0\" -> -32600; params \"x\" -> -32600; a frame over 1 MiB -> -32600; an absent method -> -32601; rpc.nope -> -32601; discover with params {\"x\":1} or [1] -> -32602. Every reply must be one newline-ended line, result XOR error, an integer code from the document or the pinned table, and exit 0. --calls runs listed product calls and validates successes with z.fromJSONSchema (zod is already a dependency; verified on 4.6.7 for draft-07 tuples, integers and null unions). The report is written before a failing exit. It passes on fixture-cli. Each FIXTURE_MISBEHAVE mode makes it exit 1 naming that probe: answers a notification, answers a batch with an array, echoes a string id as a number, writes two lines, exits 1 after a valid reply, omits jsonrpc, returns both result and error, serves a different document from discover, accepts rpc.foo."
+   "text": "Conformance checker, the one command CI and module authors run: `bun packages/rex-codegen/src/conformance.ts --document <doc.json> [--calls <calls.json>] [--report <out.json>] -- <cli argv...>`. Its framing probes call only rpc.discover or method names absent from the document, so they never run a product method: discover with params omitted, [] and {} deep-equals --document; a string id and a numeric id are echoed equal; explicit id null -> -32600 with id null; id 1.5 -> -32600; a notification -> no stdout, exit 2; a batch [req] and an empty batch [] -> one -32600 object (not an array), id null; two frames -> one -32600 line; '{' and empty stdin -> -32700 with id null; jsonrpc \"1.0\" -> -32600; params \"x\" -> -32600; a frame over 1 MiB -> -32600; an absent method -> -32601; rpc.nope -> -32601; discover with params {\"x\":1} or [1] -> -32602. Every reply must be one newline-ended line, result XOR error, an integer code from the document or the pinned table, and exit 0. --calls runs listed product calls and validates each success as AC-8 states. The report is written before a failing exit. It passes on fixture-cli. Each FIXTURE_MISBEHAVE mode makes it exit 1 naming that probe: answers a notification, answers a batch with an array, echoes a string id as a number, writes two lines, exits 1 after a valid reply, omits jsonrpc, returns both result and error, serves a different document from discover, accepts rpc.foo."
+  },
+  {
+   "id": "AC-8",
+   "verify": "bun test packages/rex-codegen/test/conformance.test.ts -t \"AC-8\"",
+   "test_tier": "integration",
+   "verification_service": "fixture-cli.ts as a real child process, driven by conformance.ts --calls with Ajv 8.20.0 validating its replies",
+   "scenario": {
+    "id": "TASK-02.AC-8",
+    "test_tier": "integration",
+    "verification_service": "fixture-cli.ts as a real child process, driven by conformance.ts --calls with Ajv 8.20.0 validating its replies",
+    "negative_control": {
+     "would_fail_if": [
+      "the result validator is reverted to z.fromJSONSchema (the dependencies reply passes with exit 0 and the conditional schema throws)",
+      "the CLI under test is a stub that answers canned replies instead of running (mock/stub)",
+      "the named verification service is absent or disconnected (connection refused)"
+     ]
+    },
+    "evidence": {
+     "forms": [
+      "stdout",
+      "file_artifact"
+     ]
+    },
+    "cases": [
+     {
+      "start_ref": "draft07-gap",
+      "action": {
+       "steps": [
+        "write the criterion's failing check first and run it to watch it fail for this criterion's own reason (on e1dbe96 the dependencies case exits 0 and the conditional case throws)",
+        "implement the criterion in the task's named files, then run `bun test packages/rex-codegen/test/conformance.test.ts -t \"AC-8\"` against fixture-cli.ts as a real child process, driven by conformance.ts --calls with Ajv 8.20.0 validating its replies",
+        "run the same command a second time and confirm the output is unchanged (deterministic)"
+       ]
+      },
+      "end_state": {
+       "must_observe": [
+        "A --calls run whose health result declares dependencies {\"ok\":[\"extra\"]} exits 1 on the reply {\"ok\":true}, and that call's report row reads ok=false with a detail naming `dependencies`.",
+        "A --calls run whose health result declares if {\"required\":[\"ok\"]} then {\"required\":[\"ok\"]} exits 0 on the same reply, with 21 probes and 1 passing call in its report.",
+        "{\"type\":\"object\",\"not\":{\"required\":[\"ok\"]}} and {\"properties\":{\"ok\":{\"type\":\"string\"}},\"required\":[\"ok\"]} each fail the reply {\"ok\":true} with exit 1.",
+        "A canary echoed back by preflight.check in a member whose schema it fails appears in 0 bytes of the report, stdout and stderr.",
+        "packages/rex-codegen/package.json lists \"ajv\": \"8.20.0\", and `bun install --frozen-lockfile` exits 0.",
+        "`bun test packages/rex-codegen/test/conformance.test.ts -t \"AC-8\"` exits 0 (written first as a failing check)"
+       ],
+       "must_not_observe": [
+        "the start state is unchanged: the probe records of fixture draft07-gap still read as listed (the dependencies reply still exits 0)",
+        "a call row with ok=true for a reply that breaks a Draft-07 keyword T1's reader admits",
+        "a report with probes [] and calls [] for a document T1's reader accepts (an uncaught validator exception)",
+        "the string `z.fromJSONSchema` in packages/rex-codegen/src/conformance.ts",
+        "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)"
+       ]
+      }
+     }
+    ]
+   },
+   "text": "Result validation for --calls is JSON Schema Draft-07, by Ajv. packages/rex-codegen/package.json dependencies gain \"ajv\": \"8.20.0\" (exact; zod stays) and bun.lock is refreshed with bun install, so `bun install --frozen-lockfile` exits 0. conformance.ts makes one `new Ajv({ strict: false, validateFormats: false, allErrors: true })` per run, from the Draft-07 class that `ajv` exports (not ajv/dist/2019 or ajv/dist/2020), and compiles each method's result schema once, as the root `{ allOf: [<result schema>], components: { schemas: <the document's components.schemas, or {}> } }`, so every `#/components/schemas/<name>` ref resolves as written, RFC 6901 escapes and recursion included. compileOpenRpcSchemaToZod, rewriteSchemaNodeForZod and escapeJsonPointerSegment are deleted, with their index.ts export. Every assertion keyword T1's reader admits is enforced as Draft-07 defines it, including dependencies (array and schema forms), if/then/else, not, a schema with no type, required naming a member absent from properties, patternProperties beside an additionalProperties schema, const and enum holding objects or arrays, and pattern with the u flag. Annotations never change a result: default never stands in for a missing required member, and format is not asserted. A failing call's detail lists each Ajv error as its instancePath (<root> when empty) and message, and copies no value from the reply. Compilation runs inside the per-call handling: if Ajv throws, that call's row gets ok=false, outcome \"schema_error\" and a detail naming the method, every probe and every other call is still recorded, the report is written and the exit is 1. T1's reader refuses every schema Ajv refused to compile in the 2026-12-03 probe, so this guard needs no fixture-cli case. fixture-cli shows the rest through --calls, each case with its own --report: a health result declaring dependencies {\"ok\":[\"extra\"]} fails the reply {\"ok\":true} with exit 1 and a detail naming dependencies; one declaring if {\"required\":[\"ok\"]} then {\"required\":[\"ok\"]} passes it with exit 0 and all 21 probes in the report; {\"type\":\"object\",\"not\":{\"required\":[\"ok\"]}} and {\"properties\":{\"ok\":{\"type\":\"string\"}},\"required\":[\"ok\"]} each fail it with exit 1; a canary echoed back by preflight.check in a member whose schema it fails appears in 0 bytes of the report, stdout and stderr; and the existing draft-07 tuple, integer, null-union, literal $schema/$ref member and Health~1Reply cases keep their outcomes."
   }
  ]
 }
@@ -471,3 +539,42 @@ Not changed: the objective, the text of AC-1 to AC-7, every verify command, the 
 What the owner accepted: no check in this sprint proves the generated actions on 0.1.0-preview.27. The pin can move back, but proving on .27 would need that build from the owner.
 
 For the next agent: each AC-1 to AC-6 receipt names rex 1.0.0-preview.1 as its service and records the first line of `rex version`. Do not install, replace or reconfigure the installed Rex.
+
+### 2026-12-03: --calls result validation moves from z.fromJSONSchema to Ajv (ask-12, refine)
+
+Authorized by ask ask-12 (kind revise, split or refine), source item `attempts_due:TASK-02:2026-12-03T20:48:08.502551Z`: three attempts since the ask-7 replan did not land this task (implementer 0fe55a83-c4b0-4655-a69b-7121393424e5, then review cycles 2 and 3), and triage routed the cause to the contract, target AC-7 (`.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-02/triage-1.json`).
+
+**Choice: refine, not split.** The attempts proved AC-1 to AC-6 and AC-7's framing, report and FIXTURE_MISBEHAVE parts: review cycle 3 passed them on e1dbe96 and killed all 7 mutation controls. What failed is the validator AC-7 itself named. A split would land a conformance gate that is known to pass invalid replies, and the remainder would only replace one validator call. So the contract changes once, here: the validator is swapped and the swap gets its own check.
+
+**What failed.** Cycle 3 finding F-TASK-02-8: `--calls` passed a reply missing a Draft-07 `dependencies` member and threw on a document with `if`/`then`. The planner reproduced both on e1dbe96 with fixture-cli: the `dependencies` document exited 0 with `calls=1/1 ok=true`, and the `if`/`then` document exited 1 with `Conditional schemas (if/then/else) are not supported` and a report holding `probes []` and `calls []`.
+
+**Why.** `z.fromJSONSchema` in zod 4.6.7 is not a Draft-07 validator, and its own JSDoc calls it semi-experimental. T1's reader admits every Draft-07 assertion keyword (openrpc.ts `ALLOWED_DRAFT07_SCHEMA_KEYWORDS`). The planner ran 32 Draft-07 cases through e1dbe96's `compileOpenRpcSchemaToZod`. It got 15 wrong:
+
+- 6 false passes: `dependencies` (array and schema forms), a schema with no `type`, `default` standing in for a missing required member, `required` naming a member absent from `properties`, and `patternProperties` beside an `additionalProperties` schema.
+- 4 throws: `if`/`then`/`else` and `not`.
+- 5 false failures: a `\p{L}` pattern (no `u` flag), `const` and `enum` holding objects, and `format` values `uri-reference` and `email`.
+
+Each fix cycle found the next gap, so a fourth attempt on the same contract would find another. Ajv 8.20.0 under Bun 1.4.2, configured as AC-8 states, gave the Draft-07 answer on all 32 cases with no schema rewriting, compiled all 12 result schemas in the three fixtures, and type-checked under TypeScript 7.0.2 with this package's tsconfig.
+
+**What changed.**
+
+- **Write scope.** `packages/rex-codegen/package.json` and `bun.lock` join `> Files:` and `write_allowed`. TASK-01 (landed) created them. No pending or in-flight task writes them.
+- **AC-7.** Its `--calls` clause now reads "validates each success as AC-8 states". Its verify command, framing probes, report rule and FIXTURE_MISBEHAVE list are unchanged.
+- **AC-8 (new).** The Draft-07 result validator, its verify command `bun test packages/rex-codegen/test/conformance.test.ts -t "AC-8"`, test criterion row 8, and the start-state fixture `draft07-gap`.
+- **Bound text.** T2's bound sub-criterion named `z.fromJSONSchema` because zod was already a dependency. No pinned decision names the validator. The binding scope keeps the original words, and this entry records the change.
+
+**Not changed:** the objective, AC-1 to AC-6 and their verify commands, ask-7's Rex 1.0.0-preview.1 pin, the AGENT line, the dependency on TASK-01, and the original 11 write paths.
+
+**For the next agent.**
+
+- Start from the task branch at e1dbe96 and keep everything else it holds. The only code that changes is the result validator in conformance.ts, its index.ts export, the --calls tests and the package files.
+- Add the dependency with `bun add ajv@8.20.0 --exact` run in packages/rex-codegen. Then run `bun install --frozen-lockfile` from the repo root.
+- `ConformanceCallSpecSchema` and the other zod schemas stay. Only the result-schema path moves to Ajv.
+- Put every --calls result-validation test, old and new, under a `describe` whose name starts with `AC-8:`, so the verify command runs all of them. The old tests are the tuple, integer and null-union test and the F-TASK-02-6 and F-TASK-02-7 tests. Keep the AC-7 framing, misbehave and missing-executable tests where they are.
+- For the canary case, call `preflight.check`: fixture-cli echoes its params back as `result.received`.
+- Reading list:
+  - packages/rex-codegen/src/conformance.ts: the Zod rewriter at lines 130-240 and the --calls loop at lines 670-846 on e1dbe96.
+  - packages/rex-codegen/test/conformance.test.ts on e1dbe96.
+  - packages/rex-codegen/src/openrpc.ts `ALLOWED_DRAFT07_SCHEMA_KEYWORDS`, and `validateDraft07Pattern`, which compiles patterns with the `u` flag.
+  - Review cycle 3's draft07-control.log (`.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-02/evidence/reviewer-cycle-3-r0/`).
+- Coding standards: delete the Zod rewriter rather than keeping it beside Ajv, and add no other dependency.
