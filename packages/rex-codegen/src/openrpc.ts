@@ -808,7 +808,7 @@ function canonicalJsonKey(value: unknown): string {
 }
 
 const RE2_MAX_REPEAT = 1000;
-const RE2_MAX_GROUP_DEPTH = 999;
+const RE2_MAX_PATTERN_LENGTH = 1000;
 const RE2_NAMED_GROUP_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
@@ -863,6 +863,15 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
       pointer,
       code: "invalid_schema_pattern",
       message: `Invalid regular expression "${pattern}": ${error instanceof Error ? error.message : String(error)}`,
+    });
+    return;
+  }
+
+  if (pattern.length > RE2_MAX_PATTERN_LENGTH) {
+    issues.push({
+      pointer,
+      code: "invalid_schema_pattern",
+      message: `Pattern length ${pattern.length} exceeds maximum of ${RE2_MAX_PATTERN_LENGTH} UTF-16 code units`,
     });
     return;
   }
@@ -964,14 +973,6 @@ function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRp
     }
 
     if (ch === "(") {
-      if (groupStack.length > RE2_MAX_GROUP_DEPTH) {
-        issues.push({
-          pointer,
-          code: "invalid_schema_pattern",
-          message: `Group nesting depth in pattern "${pattern}" exceeds RE2 maximum of ${RE2_MAX_GROUP_DEPTH}`,
-        });
-        return;
-      }
       if (pattern[i + 1] === "?") {
         const third = pattern[i + 2];
         if (third === "=" || third === "!") {
