@@ -27,12 +27,12 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 ## Acceptance Criteria
 
 - [ ] AC-1: Translation goldens. `emit-openrpc` and emitOpenRpc() turn identity.openapi.json, the Hono app and the tRPC router in loopback-services.ts into documents that equal openrpc/fixtures/{identity,hono,trpc-router}.openrpc.json byte for byte on two runs, and T1's reader and negative cases still pass on the regenerated goldens. openrpc-emitter.test.ts also pins one small golden or one refusal per rule in AC2-AC4: a 204, a 3.0 nullable, a 2020-12 tuple, a recursive Zod type, a schema shared by two methods, a body with minProperties, a path/query clash, a body-property clash, a cookie param, a text/plain body, an `rpc.`-prefixed operationId, an @trpc/openapi operation with no summary, and an unevaluatedProperties schema.
-- [ ] AC-2: Document shape. openrpc "1.4.1"; methods sorted by name; NO servers[] (the URL lives in module config, so one document serves every environment and rpc.discover equality holds everywhere); paramStructure by-name; params ordered path, query, header, body; result.description always set; x-http {method, path, protocol: rest|trpc} on methods and x-http-in path|query|header|body on params (both pass validate: verified); x-rex-auth holds scheme names only. Methods: one per GET/POST/PUT/PATCH/DELETE operation (HEAD/OPTIONS/TRACE skipped) and one per tRPC query or mutation (subscriptions skipped). Name = operationId matching ^[A-Za-z][A-Za-z0-9_]*$ or the tRPC path. A name starting with `rpc.` fails translation. x-rex-mutating: false for GET and tRPC queries, true for POST/PUT/PATCH/DELETE and mutations; an OpenAPI operation's own boolean x-rex-mutating overrides; a non-boolean one fails translation.
+- [ ] AC-2: Document shape. openrpc "1.4.1"; methods sorted by name; NO servers[] (the URL lives in module config, so one document serves every environment and rpc.discover equality holds everywhere); paramStructure by-name; params ordered path, query, header, body; result.description always set; x-http {method, path, protocol: rest|trpc} on methods and x-http-in path|query|header|body on params (both pass validate: verified); protocol is trpc for every method of a tRPC router and of an OpenAPI source translated with the tRPC option (AC-5), and rest for every method of any other OpenAPI source, whatever its shape; x-rex-auth holds scheme names only. Methods: one per GET/POST/PUT/PATCH/DELETE operation (HEAD/OPTIONS/TRACE skipped) and one per tRPC query or mutation (subscriptions skipped). Name = operationId matching ^[A-Za-z][A-Za-z0-9_]*$ or the tRPC path. A name starting with `rpc.` fails translation. x-rex-mutating: false for GET and tRPC queries, true for POST/PUT/PATCH/DELETE and mutations; an OpenAPI operation's own boolean x-rex-mutating overrides; a non-boolean one fails translation.
 - [ ] AC-3: Draft-07 and $ref scope. Schemas come from z.toJSONSchema target draft-07 or from OpenAPI conversion. Every definitions/$defs entry is hoisted into components.schemas as `<method with '.' as '_'>__<name>` (must match ^[A-Za-z0-9_]+$), and every ref is rewritten to `#/components/schemas/<that name>`. A hoisted name already holding a different schema fails translation, naming both. No `#/definitions` or `#/$defs` ref survives: Zod emits `#/definitions/__schema0` for recursive and shared types (verified), which would resolve against the closed OpenRPC root, and the linter does not flag that. OpenAPI #/components/schemas/X refs keep their pointer with X copied in converted form. prefixItems -> items[] + additionalItems; 3.0 nullable:true -> type [T,"null"] (anyOf [S, {type:"null"}] when S has no type, or has enum or $ref); boolean exclusiveMinimum/Maximum -> numeric; $schema, discriminator, xml, externalDocs and example are stripped; unevaluatedProperties, $dynamicRef, $anchor and $id fail translation. Result object schemas are opened (additionalProperties:false removed at every level) so a field the server adds is not an error.
 - [ ] AC-4: Params, results and errors. A JSON body becomes one param per property only when its schema uses no object-level keyword other than type, properties, required, additionalProperties:false, title and description. Otherwise it becomes one `body` param keeping the whole schema, so object-level constraints such as minProperties, dependencies and patternProperties survive. A path/query/header name clash fails translation, naming both locations. A body property that clashes with another param keeps the body whole as `body`. Authorization, Accept, Content-Type and module-managed headers are stripped in any letter case before reading schemas. Cookie params and non-JSON media fail translation. Results: 2xx responses in ascending order; 204 or no content -> {type:"null"}; several distinct schemas -> anyOf; tRPC .output() -> result; no .output() -> {}, the empty schema (any JSON value), and that document lints with zero diagnostics because openrpc/rules.yml admits {} (AC-7). Errors: one closed ErrorObject {code: status, message: response description} per explicit 4xx/5xx; default, 4XX and 5XX give none (those statuses still pass through at runtime and conformance reports them as undeclared). tRPC methods always list 400, 404 and 500, list 401 when the service has auth, and add meta.errors code names as their statuses. The source's rejected excerpts are sanitized.
-- [ ] AC-5: Metadata. summary <- OpenAPI summary / tRPC meta.title; description <- description / meta.description; x-rex-keywords <- operation x-rex-keywords / meta.keywords split on whitespace. trpc mode keeps every .meta() field and every Zod bound (integer, minLength, minimum, maximum) on the Agent-Content-shaped router. In openapi mode, @trpc/openapi 3.1.1 documents are unwrapped ({result:{data}} -> the data schema; GET ?input= -> the input's properties). An operation with no summary or description fails translation, naming the operation; nothing is invented, because @trpc/openapi drops .meta() and Zod bounds (round-5 probe).
+- [ ] AC-5: Metadata. summary <- OpenAPI summary / tRPC meta.title; description <- description / meta.description; x-rex-keywords <- operation x-rex-keywords / meta.keywords split on whitespace. trpc mode keeps every .meta() field and every Zod bound (integer, minLength, minimum, maximum) on the Agent-Content-shaped router. An OpenAPI document is read as @trpc/openapi 3.1.1 output only when the caller says so: the option `trpcOpenApi: true` of emitOpenRpc() and emitOpenRpcFromFile(), or `emit-openrpc --kind openapi --trpc-openapi`. Without the option every OpenAPI operation is REST: nothing is unwrapped and every method's x-http.protocol is rest, whatever the document's version, response or error shapes, response descriptions, component names or x- extensions; no code infers tRPC from a document. With the option every operation is tRPC: x-http.protocol is trpc; each 2xx JSON schema {result:{data:S}} becomes S and {result:{}} becomes {type:"null"}; a GET's `input` query parameter becomes its object's properties, one query param each, when that object is plain under AC-4's flattening rule, else it stays one `input` param. Under the option a PUT, PATCH or DELETE operation fails translation with code trpc_openapi_verb, and a 2xx response with no JSON media entry, or with a JSON schema that is not one of those two envelopes, fails with trpc_openapi_envelope; both name the operation. The option applies to OpenAPI sources only: with a tRPC router it fails translation with invalid_option, and `emit-openrpc` refuses `--trpc-openapi` unless the kind is openapi, given or inferred from a .json/.yaml/.yml input (exit 1, nothing written). An operation with no summary or description fails translation, naming the operation; nothing is invented, because @trpc/openapi drops .meta() and Zod bounds (round-5 probe).
 - [ ] AC-6: identity.openapi.json matches home-one 15c1580f8 apps/identity/src/contracts.ts and src/http.ts: health (GET), bind (POST, BindOutputSchema.instanceId required, jobKey in the contract), refresh, close (DELETE /bind -> 204 -> result {type:"null"}), errors 400/401/404/409/429/500. Proven live against local Identity in T7. Because jobKey is in the contract, bind in openrpc/fixtures/identity.openrpc.json has 7 params: role, roleVersion, harness, parent, project, repo, jobKey. TASK-01 pinned its placeholder's 6 at four lines in two files, and each of those lines moves to 7 and changes in no other way: the param-count-limit reason comment in openrpc/rules.yml (`Identity's bind has 7.`), and in packages/rex-codegen/test/openrpc-contract.test.ts the rules-text regex (`Identity's bind has 7`), the comment above the count, and the count (`.toBe(7)`). openrpc-contract.test.ts changes nowhere else; openrpc/rules.yml changes only there and in AC-7's schema-type block.
-- [ ] AC-7: Every emitted document passes openrpc-linter validate and lint -r openrpc/rules.yml with zero diagnostics, and T1's reader. openrpc/rules.yml overrides recommended's schema-type rule (given $..schema) so the empty schema {} passes, because AC-4 emits {} (any JSON value) for a tRPC procedure with no .output(); every other schema with none of type, oneOf, anyOf, allOf, enum, const or $ref still gets a schema-type warn, and the AC-7 test lints one document whose result schema is non-empty and untyped and sees exactly that one warn. schema-type is never set to ignore, and no test filters or tolerates a diagnostic. AGENTS.md's lint-policy bullet names the override. The linter runs as ./node_modules/.bin/openrpc-linter: it is a root devDependency and is not on PATH. All existing action-network-client-generator tests pass unchanged; outside this package, the only existing test that changes is TASK-01's Identity bind count (AC-6). index.ts exports only grow. src/*.ts contains no 'home-one', 'identity', 'badge' or 'refresh' string in code, and the four src files this task writes (trpc-openapi.ts, openrpc-emitter.ts, cli.ts, index.ts) contain none anywhere, comments included. Two older JSDoc comments outside this task's files (src/config.ts:1164, src/trpc.ts:34) use the word identity and stay as they are.
+- [ ] AC-7: Every emitted document passes openrpc-linter validate and T1's reader, and lint -r openrpc/rules.yml reports no error-severity diagnostic. Zero diagnostics of any severity (lint prints null) is required of the three committed goldens and of the well-typed contracts this task pins: identity.openapi.json, the Hono app and the tRPC router in loopback-services.ts, trpc-openapi-3.1.1.json translated with the tRPC option, and every inline source the AC-1 to AC-6 tests translate (the untyped tRPC procedure whose result is {} included, AC-4); the tests check each with toEqual([]). For any other source a warn-severity diagnostic is the linter's to report, not an emitter defect: the emitter writes the source's schemas as AC-3 converts them, adds no type the source did not declare, and is not required to refuse or rewrite a source to avoid a warning. The AC-7 test translates one such source, F-TASK-05-7's input (an OpenAPI 3.1.1 GET whose 200 schema is {minLength: 1}), and sees validate exit 0, T1's reader accept it, result.schema equal {minLength: 1}, and lint report exactly [["schema-type", "warn"]]. openrpc/rules.yml overrides recommended's schema-type rule (given $..schema) so the empty schema {} passes, because AC-4 emits {} (any JSON value) for a tRPC procedure with no .output(); every other schema with none of type, oneOf, anyOf, allOf, enum, const or $ref still gets a schema-type warn, and the AC-7 test lints one document whose result schema is non-empty and untyped and sees exactly that one warn. schema-type is never set to ignore, and no test filters a diagnostic: every lint check compares the complete list of [ruleId, severity] pairs. AGENTS.md's lint-policy bullet names the override. The linter runs as ./node_modules/.bin/openrpc-linter: it is a root devDependency and is not on PATH. All existing action-network-client-generator tests pass unchanged; outside this package, the only existing test that changes is TASK-01's Identity bind count (AC-6). index.ts exports only grow. src/*.ts contains no 'home-one', 'identity', 'badge' or 'refresh' string in code, and the four src files this task writes (trpc-openapi.ts, openrpc-emitter.ts, cli.ts, index.ts) contain none anywhere, comments included. Two older JSDoc comments outside this task's files (src/config.ts:1164, src/trpc.ts:34) use the word identity and stay as they are.
 
 ## Test Criteria
 
@@ -42,9 +42,9 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 | 2 | Document shape. | AC-2 | `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-2"` | [ ] TRUE [ ] FALSE |
 | 3 | Draft-07 and $ref scope. | AC-3 | `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-3"` | [ ] TRUE [ ] FALSE |
 | 4 | Params, results and errors. | AC-4 | `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-4"` | [ ] TRUE [ ] FALSE |
-| 5 | Metadata. | AC-5 | `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-5"` | [ ] TRUE [ ] FALSE |
+| 5 | Metadata; OpenAPI input is unwrapped as tRPC only under the caller's explicit option, and is REST otherwise. | AC-5 | `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-5"` | [ ] TRUE [ ] FALSE |
 | 6 | identity.openapi.json matches home-one 15c1580f8 Identity, bind has 7 params with jobKey, and TASK-01's count pins read 7. | AC-6 | `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-6" && bun test packages/rex-codegen/test/openrpc-contract.test.ts -t "AC-2"` | [ ] TRUE [ ] FALSE |
-| 7 | Every emitted document passes openrpc-linter validate and lint -r openrpc/rules.yml with zero diagnostics, and T1's reader; rules.yml lets only the empty schema {} past schema-type; the package's existing tests pass unchanged. | AC-7 | `./node_modules/.bin/openrpc-linter lint openrpc/fixtures/hono.openrpc.json -r openrpc/rules.yml --format json && bun test packages/action-network-client-generator/test/` | [ ] TRUE [ ] FALSE |
+| 7 | Every emitted document passes validate and T1's reader with no error-severity lint diagnostic; the goldens and the well-typed contracts lint with zero diagnostics; rules.yml lets only the empty schema {} past schema-type; the package's existing tests pass unchanged. | AC-7 | `./node_modules/.bin/openrpc-linter lint openrpc/fixtures/hono.openrpc.json -r openrpc/rules.yml --format json && bun test packages/action-network-client-generator/test/` | [ ] TRUE [ ] FALSE |
 
 <!-- REQUIREMENT-CONTRACT v1 -->
 <!--
@@ -168,17 +168,19 @@ For full reproduction evidence, considered alternatives, challenger notes and th
         "openrpc \"1.4.1\"; methods sorted by name; NO servers[] (the URL lives in module config, so one document serves every environment and rpc.discover equality holds everywhere); paramStructure by-name; params ordered path, qu",
         "Name = operationId matching ^[A-Za-z][A-Za-z0-9_]*$ or the tRPC path.",
         "A name starting with `rpc.` fails translation.",
+        "an OpenAPI source translated without the tRPC option emits protocol rest on every method: F-TASK-05-6's input (GET /widgets whose 200 is {result:{data: string[]}} and whose 400 is {error:{code: string, message: string, data: object}}) emits protocol rest with result.schema equal to the whole 200 object, and lints with 0 diagnostics",
         "`bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t \"AC-2\"` exits 0 (written first as a failing check)"
        ],
        "must_not_observe": [
         "the start state is unchanged: the probe files of fixture reproduction still read as listed (nothing ran)",
-        "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)"
+        "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)",
+        "a method of an OpenAPI source translated without the tRPC option labeled trpc, or its 2xx envelope unwrapped"
        ]
       }
      }
     ]
    },
-   "text": "Document shape. openrpc \"1.4.1\"; methods sorted by name; NO servers[] (the URL lives in module config, so one document serves every environment and rpc.discover equality holds everywhere); paramStructure by-name; params ordered path, query, header, body; result.description always set; x-http {method, path, protocol: rest|trpc} on methods and x-http-in path|query|header|body on params (both pass validate: verified); x-rex-auth holds scheme names only. Methods: one per GET/POST/PUT/PATCH/DELETE operation (HEAD/OPTIONS/TRACE skipped) and one per tRPC query or mutation (subscriptions skipped). Name = operationId matching ^[A-Za-z][A-Za-z0-9_]*$ or the tRPC path. A name starting with `rpc.` fails translation. x-rex-mutating: false for GET and tRPC queries, true for POST/PUT/PATCH/DELETE and mutations; an OpenAPI operation's own boolean x-rex-mutating overrides; a non-boolean one fails translation."
+   "text": "Document shape. openrpc \"1.4.1\"; methods sorted by name; NO servers[] (the URL lives in module config, so one document serves every environment and rpc.discover equality holds everywhere); paramStructure by-name; params ordered path, query, header, body; result.description always set; x-http {method, path, protocol: rest|trpc} on methods and x-http-in path|query|header|body on params (both pass validate: verified); protocol is trpc for every method of a tRPC router and of an OpenAPI source translated with the tRPC option (AC-5), and rest for every method of any other OpenAPI source, whatever its shape; x-rex-auth holds scheme names only. Methods: one per GET/POST/PUT/PATCH/DELETE operation (HEAD/OPTIONS/TRACE skipped) and one per tRPC query or mutation (subscriptions skipped). Name = operationId matching ^[A-Za-z][A-Za-z0-9_]*$ or the tRPC path. A name starting with `rpc.` fails translation. x-rex-mutating: false for GET and tRPC queries, true for POST/PUT/PATCH/DELETE and mutations; an OpenAPI operation's own boolean x-rex-mutating overrides; a non-boolean one fails translation."
   },
   {
    "id": "AC-3",
@@ -314,19 +316,22 @@ For full reproduction evidence, considered alternatives, challenger notes and th
       },
       "end_state": {
        "must_observe": [
-        "In openapi mode, @trpc/openapi 3.1.1 documents are unwrapped ({result:{data}} -> the data schema; GET ?input= -> the input's properties).",
+        "Without the tRPC option an OpenAPI document is REST whatever its shape: the committed trpc-openapi-3.1.1.json fails translation with invalid_method_name naming notes.create (a dotted name is not a REST name), and a copy without /notes.create, given x-trpc: true at its root and x-trpc: true plus x-http {protocol: \"trpc\"} on GET /get_agent, emits protocol rest on both methods, exactly one `input` query param on each, and each 200 schema's whole {result:{data}} object, with 0 diagnostics",
+        "With trpcOpenApi: true, trpc-openapi-3.1.1.json is unwrapped ({result:{data}} -> the data schema; GET ?input= -> the input's properties) with protocol trpc on get_agent, list_agents and notes.create, and `emit-openrpc --kind openapi --trpc-openapi --input <that file>` prints the same bytes as emitOpenRpc() with the option; F-TASK-05-6's input with the option emits protocol trpc and result {type: \"array\", items: {type: \"string\"}}",
+        "Under the option a PUT operation fails with trpc_openapi_verb and a GET whose 200 schema is {type: \"array\"} fails with trpc_openapi_envelope, each message naming the operation; trpcOpenApi: true with a tRPC router fails with invalid_option; `emit-openrpc --kind trpc --trpc-openapi` exits 1, its stderr says --trpc-openapi requires --kind openapi, and it writes no --out file",
         "An operation with no summary or description fails translation, naming the operation; nothing is invented, because @trpc/openapi drops .meta() and Zod bounds (round-5 probe).",
         "`bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t \"AC-5\"` exits 0 (written first as a failing check)"
        ],
        "must_not_observe": [
         "the start state is unchanged: the probe files of fixture reproduction still read as listed (nothing ran)",
-        "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)"
+        "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)",
+        "an OpenAPI operation labeled trpc or unwrapped without the caller's option, or code that decides tRPC from a document's content: `grep -cE 'detectTrpcOpenApiDocument|hasExplicitTrpcMarker|inspectTrpcErrorResponses' packages/action-network-client-generator/src/trpc-openapi.ts` printing a count above 0"
        ]
       }
      }
     ]
    },
-   "text": "Metadata. summary <- OpenAPI summary / tRPC meta.title; description <- description / meta.description; x-rex-keywords <- operation x-rex-keywords / meta.keywords split on whitespace. trpc mode keeps every .meta() field and every Zod bound (integer, minLength, minimum, maximum) on the Agent-Content-shaped router. In openapi mode, @trpc/openapi 3.1.1 documents are unwrapped ({result:{data}} -> the data schema; GET ?input= -> the input's properties). An operation with no summary or description fails translation, naming the operation; nothing is invented, because @trpc/openapi drops .meta() and Zod bounds (round-5 probe)."
+   "text": "Metadata. summary <- OpenAPI summary / tRPC meta.title; description <- description / meta.description; x-rex-keywords <- operation x-rex-keywords / meta.keywords split on whitespace. trpc mode keeps every .meta() field and every Zod bound (integer, minLength, minimum, maximum) on the Agent-Content-shaped router. An OpenAPI document is read as @trpc/openapi 3.1.1 output only when the caller says so: the option `trpcOpenApi: true` of emitOpenRpc() and emitOpenRpcFromFile(), or `emit-openrpc --kind openapi --trpc-openapi`. Without the option every OpenAPI operation is REST: nothing is unwrapped and every method's x-http.protocol is rest, whatever the document's version, response or error shapes, response descriptions, component names or x- extensions; no code infers tRPC from a document. With the option every operation is tRPC: x-http.protocol is trpc; each 2xx JSON schema {result:{data:S}} becomes S and {result:{}} becomes {type:\"null\"}; a GET's `input` query parameter becomes its object's properties, one query param each, when that object is plain under AC-4's flattening rule, else it stays one `input` param. Under the option a PUT, PATCH or DELETE operation fails translation with code trpc_openapi_verb, and a 2xx response with no JSON media entry, or with a JSON schema that is not one of those two envelopes, fails with trpc_openapi_envelope; both name the operation. The option applies to OpenAPI sources only: with a tRPC router it fails translation with invalid_option, and `emit-openrpc` refuses `--trpc-openapi` unless the kind is openapi, given or inferred from a .json/.yaml/.yml input (exit 1, nothing written). An operation with no summary or description fails translation, naming the operation; nothing is invented, because @trpc/openapi drops .meta() and Zod bounds (round-5 probe)."
   },
   {
    "id": "AC-6",
@@ -412,9 +417,10 @@ For full reproduction evidence, considered alternatives, challenger notes and th
       },
       "end_state": {
        "must_observe": [
-        "Every emitted document passes openrpc-linter validate and lint -r openrpc/rules.yml with zero diagnostics, and T1's reader.",
+        "Every emitted document passes validate and T1's reader with no error-severity lint diagnostic, and the three goldens and every well-typed contract the tests translate lint with 0 diagnostics (toEqual([]))",
         "the AC-7 test in openrpc-emitter.test.ts runs validate and lint on all three goldens through ./node_modules/.bin/openrpc-linter and counts 0 diagnostics",
         "openrpc/rules.yml's schema-type override admits only the empty schema: the untyped tRPC document lints with 0 diagnostics, and a document whose result schema is { properties: { a: { type: \"string\" } } } gets exactly one diagnostic, schema-type at warn",
+        "F-TASK-05-7's input (OpenAPI 3.1.1 GET /widgets whose 200 schema is {minLength: 1} and whose 400 has only a description) translates without refusal: validate exits 0, T1's reader accepts it, result.schema equals {minLength: 1}, and lint reports exactly [[\"schema-type\", \"warn\"]]",
         "`grep -c 'schema-type' AGENTS.md` prints `1` where 9918508 prints `0`: line 13, the OpenRPC lint-policy bullet, names the `schema-type` override, and `git diff --numstat 9918508 -- AGENTS.md` reports 1 line added and 1 deleted",
         "src/*.ts contains no 'home-one', 'identity', 'badge' or 'refresh' string in code, and the four src files this task writes contain none anywhere, comments included",
         "`./node_modules/.bin/openrpc-linter lint openrpc/fixtures/hono.openrpc.json -r openrpc/rules.yml --format json && bun test packages/action-network-client-generator/test/` exits 0 (written first as a failing check)"
@@ -423,13 +429,14 @@ For full reproduction evidence, considered alternatives, challenger notes and th
         "the start state is unchanged: the probe files of fixture reproduction still read as listed (nothing ran)",
         "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)",
         "`openrpc-linter` resolved from PATH (exit 127), or a linter test skipped because the binary is missing",
-        "schema-type set to severity: ignore or removed, or a test that filters or tolerates any lint diagnostic"
+        "schema-type set to severity: ignore or removed, or a test that filters a lint diagnostic or accepts any list but the complete expected one ([] for a golden or a well-typed contract)",
+        "an emitted schema carrying a type its source did not declare (for example {type: \"string\", minLength: 1} for {minLength: 1})"
        ]
       }
      }
     ]
    },
-   "text": "Every emitted document passes openrpc-linter validate and lint -r openrpc/rules.yml with zero diagnostics, and T1's reader. openrpc/rules.yml overrides recommended's schema-type rule (given $..schema) so the empty schema {} passes, because AC-4 emits {} (any JSON value) for a tRPC procedure with no .output(); every other schema with none of type, oneOf, anyOf, allOf, enum, const or $ref still gets a schema-type warn, and the AC-7 test lints one document whose result schema is non-empty and untyped and sees exactly that one warn. schema-type is never set to ignore, and no test filters or tolerates a diagnostic. AGENTS.md's lint-policy bullet names the override. The linter runs as ./node_modules/.bin/openrpc-linter: it is a root devDependency and is not on PATH. All existing action-network-client-generator tests pass unchanged; outside this package, the only existing test that changes is TASK-01's Identity bind count (AC-6). index.ts exports only grow. src/*.ts contains no 'home-one', 'identity', 'badge' or 'refresh' string in code, and the four src files this task writes (trpc-openapi.ts, openrpc-emitter.ts, cli.ts, index.ts) contain none anywhere, comments included. Two older JSDoc comments outside this task's files (src/config.ts:1164, src/trpc.ts:34) use the word identity and stay as they are."
+   "text": "Every emitted document passes openrpc-linter validate and T1's reader, and lint -r openrpc/rules.yml reports no error-severity diagnostic. Zero diagnostics of any severity (lint prints null) is required of the three committed goldens and of the well-typed contracts this task pins: identity.openapi.json, the Hono app and the tRPC router in loopback-services.ts, trpc-openapi-3.1.1.json translated with the tRPC option, and every inline source the AC-1 to AC-6 tests translate (the untyped tRPC procedure whose result is {} included, AC-4); the tests check each with toEqual([]). For any other source a warn-severity diagnostic is the linter's to report, not an emitter defect: the emitter writes the source's schemas as AC-3 converts them, adds no type the source did not declare, and is not required to refuse or rewrite a source to avoid a warning. The AC-7 test translates one such source, F-TASK-05-7's input (an OpenAPI 3.1.1 GET whose 200 schema is {minLength: 1}), and sees validate exit 0, T1's reader accept it, result.schema equal {minLength: 1}, and lint report exactly [[\"schema-type\", \"warn\"]]. openrpc/rules.yml overrides recommended's schema-type rule (given $..schema) so the empty schema {} passes, because AC-4 emits {} (any JSON value) for a tRPC procedure with no .output(); every other schema with none of type, oneOf, anyOf, allOf, enum, const or $ref still gets a schema-type warn, and the AC-7 test lints one document whose result schema is non-empty and untyped and sees exactly that one warn. schema-type is never set to ignore, and no test filters a diagnostic: every lint check compares the complete list of [ruleId, severity] pairs. AGENTS.md's lint-policy bullet names the override. The linter runs as ./node_modules/.bin/openrpc-linter: it is a root devDependency and is not on PATH. All existing action-network-client-generator tests pass unchanged; outside this package, the only existing test that changes is TASK-01's Identity bind count (AC-6). index.ts exports only grow. src/*.ts contains no 'home-one', 'identity', 'badge' or 'refresh' string in code, and the four src files this task writes (trpc-openapi.ts, openrpc-emitter.ts, cli.ts, index.ts) contain none anywhere, comments included. Two older JSDoc comments outside this task's files (src/config.ts:1164, src/trpc.ts:34) use the word identity and stay as they are."
   }
  ]
 }
@@ -453,6 +460,7 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 - T7 is heavy: a shared clone plus bun install of home-one, three wrangler dev processes (Agent Content, Identity, enroll-worker) with local R2 and D1, and port collisions. Expect minutes per run and port flakiness; probe for free ports and kill process groups on exit.
 - --watch knows a module's inputs only through the watch_paths the module returns (plus [watch] extras). A module that under-reports misses changes; the network module must list the router or document file, and the guide must say so.
 - openrpc/rules.yml now replaces recommended's schema-type rule with a copy that also admits {}. A linter upgrade that changes recommended's schema-type is not picked up; diff the override against the new recommended rule on any linter bump.
+- An OpenAPI document generated by @trpc/openapi now translates as REST unless its module passes `--trpc-openapi` (API: `trpcOpenApi: true`); as REST it usually fails at its first dotted operationId. Nothing detects it any more, by the owner's choice (q-01-04), so the docs (TASK-08) must say when to pass the option.
 - Emitted CLI and JSON must be Biome-clean under both clever-girl's Biome 2.6.9 and home-one's 2.6.8. Round 4 showed 2.6.8 passing on equivalent files; T6 checks 2.6.9 and T7 checks 2.6.8.
 
 ## Verification posture
@@ -461,76 +469,99 @@ Per the Supreme Rule: this task is complete only when every AC is verified again
 
 ## Agent instructions
 
-1. Start from the blocked checkpoint 9918508 (cycle 3). If `git cat-file -t 9918508eb7ca72416a3f7b068021c1c97ad46983` prints `commit`, check out every `> Files:` path from it. It sits on the trunk at c00c02a and differs from it only in this task's files. Its AC-1 to AC-6 checks and all five AGENTS.md gates passed there (root `bun test`: 87 pass, 0 fail), and its fixes for F-TASK-05-1, F-TASK-05-2 and U-TASK-05-1 stay exactly as they are. Only F-TASK-05-3 is open, and this amendment resolves it. If 9918508 is not reachable, implement the whole contract and say so under `deviations`.
-2. Do not change the emitter. `openrpc-emitter.ts` already writes `{}` for a tRPC procedure with no `.output()`. The three goldens have no untyped procedure, so `emit-openrpc` must still reproduce them byte for byte.
-3. In `openrpc/rules.yml`, keep line 20 as 9918508 has it (`Identity's bind has 7.`). Insert the lines below right after line 22 (the `    severity: ignore` under `param-count-limit:`), before the blank line that precedes `rex-method-contract:`. Each line starts with two spaces, as written. Change no other line, and never ignore or delete `schema-type` or any other recommended rule. The block is recommended's own `schema-type` rule from the 0.0.30 binary, with one added branch, `maxProperties: 0`.
+1. Start from the cycle-4 candidate dde2575. If `git cat-file -t dde2575bbaa6ba8777e77503411877571de44ab7` prints `commit`, check out every `> Files:` path from it. All seven verifies and all five AGENTS.md gates passed there (root `bun test`: 87 pass, 0 fail). Its fixes for F-TASK-05-1 to F-TASK-05-5, U-TASK-05-1 and U-TASK-05-4 stay as they are; F-TASK-05-6 and F-TASK-05-7 are the two this amendment resolves. These files stay byte-identical to dde2575: openrpc/rules.yml, AGENTS.md, packages/rex-codegen/test/openrpc-contract.test.ts, the three goldens, index.ts, and everything under packages/action-network-client-generator/test/fixtures/. Check before you hand off: `git diff --stat dde2575 -- openrpc AGENTS.md packages/rex-codegen packages/action-network-client-generator/test/fixtures packages/action-network-client-generator/src/index.ts` prints nothing. If dde2575 is not reachable, implement the whole contract and say so under `deviations`.
+2. `src/trpc-openapi.ts`: delete `hasExplicitTrpcMarker`, `isTrpcErrorInnerShape`, `isTrpcErrorEnvelopeSchema`, `inspectTrpcErrorResponses`, `hasPathParam`, `detectTrpcOpenApiDocument` and the two constants only they use (`TRPC_COMPATIBLE_VERBS`, `NON_TRPC_OPENAPI_VERBS`). Keep `unwrapTrpcOpenApiDocument()` with its name, signature and export; it now runs only when the caller passes the option, and it treats every operation as tRPC:
+   - A PUT, PATCH or DELETE operation throws `new OpenRpcTranslationError("trpc_openapi_verb", …)` whose message names `<VERB> <path>`.
+   - Every 2xx response must resolve to `content` with at least one JSON media entry, and each JSON media entry's schema must match `unwrapTrpcResultEnvelope()`. Otherwise it throws `new OpenRpcTranslationError("trpc_openapi_envelope", …)` naming `<VERB> <path>` and the status. Non-JSON entries beside a matching JSON entry are left for AC-4's `unsupported_media_type` refusal.
+   - A GET's `input` query parameter is unpacked whenever `extractQueryInputParamSchema()` returns a schema: drop the `extracted.fromJsonContent || matchedEnvelope` condition.
+   - Every operation is added to `trpcOperations`. Update the function's JSDoc to say all of this.
+   Probed: about 230 lines out and 20 in.
+3. `src/openrpc-emitter.ts`: add `readonly trpcOpenApi?: boolean;` to `EmitOpenRpcOptions`, with a JSDoc line: true only for a document generated by @trpc/openapi; absent or false means REST. In `translateOpenApiDocument()`, call `unwrapTrpcOpenApiDocument(rawDoc)` only when `options.trpcOpenApi === true`; otherwise use `rawDoc` and an empty set. In `emitOpenRpc()`, the `"trpc"` case throws `new OpenRpcTranslationError("invalid_option", …)` when `options.trpcOpenApi === true`. Change nothing else in the emitter: `assertUniqueMethodSummaries()` and every other refusal stay.
+4. `src/cli.ts`: add the boolean `--trpc-openapi` flag to `emit-openrpc` only. `parseGenerateArgs()` has the same `--check` case, so add the new case only to `parseEmitOpenRpcArgs()`; `generate --trpc-openapi` must stay an unknown flag. After the kind is resolved (given or inferred), throw `--trpc-openapi requires --kind openapi` when the flag is set and the kind is not `openapi`; the existing handler exits 1 and nothing is written. Pass `trpcOpenApi: true` to `emitOpenRpcFromFile()` when the flag is set. Add `[--trpc-openapi]` to `USAGE` and to the header comment.
+5. `test/openrpc-emitter.test.ts`, starting from dde2575:
+   - AC-1 pin 12 (an @trpc/openapi operation with no summary) passes `{ trpcOpenApi: true }`.
+   - AC-2: add F-TASK-05-6's input (below), translated with no option. Assert `x-http` `{method: "GET", path: "/widgets", protocol: "rest"}`, and assert `result.schema` equals the whole 200 schema. It goes through `assertPassesLinterAndStrictReader` (0 diagnostics; probed).
+   - AC-5, section 2 (the committed fixture), section 3 (missing description) and section 5 (the POST-only document) pass `{ trpcOpenApi: true }` to `emitOpenRpc()`. Section 4 keeps its emit assertions and drops the two `unwrapTrpcOpenApiDocument(plainRestDoc)` lines, because unwrapping no longer detects anything.
+   - AC-5, new cases:
+     - (a) The committed fixture with no option fails with code `invalid_method_name`, and the message contains `notes.create`.
+     - (b) A copy of the fixture without `/notes.create`, with `"x-trpc": true` at its root and `"x-trpc": true` plus `"x-http": {"protocol": "trpc"}` on GET /get_agent, is translated with no option. Both methods are `rest`. Each has exactly one param, `input` in `query`. Each `result.schema.required` equals `["result"]`. The document passes `assertPassesLinterAndStrictReader`.
+     - (c) F-TASK-05-6's input with the option is `trpc` with `result.schema` `{type: "array", items: {type: "string"}}`.
+     - (d) Under the option, adding a `put` to F-TASK-05-6's input fails with `trpc_openapi_verb`, and the message contains `PUT /widgets`. Changing its 200 schema to `{type: "array", items: {type: "string"}}` fails with `trpc_openapi_envelope`, and the message contains `GET /widgets`.
+     - (e) `emitOpenRpc({ kind: "trpc", … }, { trpcOpenApi: true })` fails with `invalid_option`.
+     - (f) CLI checks, run as real processes:
+       - `bun <cli.ts> emit-openrpc --kind openapi --trpc-openapi --input <trpc-openapi-3.1.1.json>` exits 0, and its stdout equals the option's `emitOpenRpc(...).json` byte for byte.
+       - `bun <cli.ts> emit-openrpc --kind trpc --trpc-openapi --input <loopback-services.ts> --out <tmp>/x.json` exits 1, its stderr contains `--trpc-openapi requires --kind openapi`, and `<tmp>/x.json` does not exist.
+   - AC-7: add F-TASK-05-7's input. This is F-TASK-05-6's input with the 200 schema replaced by `{ minLength: 1 }` and the 400 reduced to `{ description: "Bad request" }`, translated with no option.
+     - Assert `parseOpenRpcJson` accepts it, validate exits 0, lint exits 0, and its `[ruleId, severity]` pairs equal exactly `[["schema-type", "warn"]]`.
+     - Assert `result.schema` `toEqual({ minLength: 1 })`.
+     - Write this check beside `assertPassesLinterAndStrictReader`, for example a helper that returns the complete pair list. Do not give `assertPassesLinterAndStrictReader` an allowance option: every other call still expects `toEqual([])`. Keep the direct non-empty untyped control, the duplicate-summary refusals and the pinned `unique-method-summary` check as they are.
 
-```yaml
-  # {} is the empty schema: any JSON value. A module emits it when its source declares no
-  # result type (a tRPC procedure without .output()). Any other schema still needs a type or a
-  # composition keyword, as in recommended.
-  schema-type:
-    description: Schema should have a type (or a composition keyword like oneOf/anyOf/allOf/enum/const/$ref), or be the empty schema {}.
-    given: $..schema
-    severity: warn
-    then:
-      function: schema
-      functionOptions:
-        anyOf:
-          - required: [type]
-          - required: [oneOf]
-          - required: [anyOf]
-          - required: [allOf]
-          - required: [enum]
-          - required: [const]
-          - required: [$ref]
-          - maxProperties: 0
+   F-TASK-05-6's input, from `evidence/reviewer-cycle-4-r0/reproducer-inputs.json`:
+
+```json
+{
+  "openapi": "3.1.1",
+  "info": {"title": "Widgets", "version": "1.0.0"},
+  "paths": {"/widgets": {"get": {
+    "operationId": "getWidgets", "summary": "Get widgets", "description": "Read widgets from the REST endpoint",
+    "responses": {
+      "200": {"description": "Widgets", "content": {"application/json": {"schema": {
+        "type": "object",
+        "properties": {"result": {"type": "object", "properties": {"data": {"type": "array", "items": {"type": "string"}}}, "required": ["data"]}},
+        "required": ["result"]}}}},
+      "400": {"description": "Bad request", "content": {"application/json": {"schema": {
+        "type": "object",
+        "properties": {"error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "data": {"type": "object"}}}}}}}}
+    }
+  }}}
+}
 ```
 
-4. In `AGENTS.md`, line 13 (the `openrpc/rules.yml` bullet under `## OpenRPC contract and lint policy`), replace the bullet's ending
-
-```text
-) and enforces `rex-method-contract` with RE2-safe patterns.
-```
-
-with
-
-```text
-), overrides `schema-type` so the empty schema `{}` passes (it means any JSON value; the network module emits it for a tRPC procedure with no `.output()`) while any other schema with no `type` or composition keyword still warns, and enforces `rex-method-contract` with RE2-safe patterns.
-```
-
-   Change no other line.
-5. In `packages/action-network-client-generator/test/openrpc-emitter.test.ts`, as 9918508 has it:
-   - Remove the `allowSchemaTypeWarn` option from `assertPassesLinterAndStrictReader` (line 80 and the branch at lines 121-126), so every call expects `toEqual([])`.
-   - Drop the `{ allowSchemaTypeWarn: true }` argument at line 1737. The untyped regression then asserts 0 diagnostics and still asserts that `result.schema` is `toEqual({})`.
-   - In the AC-7 test, after the three-golden loop, read `openrpc/fixtures/hono.openrpc.json`, set `methods[0].result.schema` to `{ properties: { a: { type: "string" } } }`, write it to a temporary file, and run `./node_modules/.bin/openrpc-linter lint <file> -r openrpc/rules.yml --format json`. Expect exit 0 and, as `[ruleId, severity]` pairs, exactly `[["schema-type", "warn"]]`. Type the parsed golden loosely, for example `{ methods: Array<{ result: { schema: unknown } }> }`: `OpenRpcDocument`'s fields are readonly, and assigning to `schema` fails typecheck with TS2540 (probed).
-6. `packages/rex-codegen/test/openrpc-contract.test.ts` stays as 9918508 has it: lines 236, 256 and 264 already read 7. Its AC-2 test matches rules.yml by regex, and the new block keeps it passing (probed).
-7. RED logs. AC-1 to AC-5 keep `implementer-cycle-1/red/ac-{1..5}.log`. AC-6 and AC-7 keep `implementer-cycle-2/red/ac-6.log` and `implementer-cycle-2/red/ac-7.log`. This amendment adds two RED logs in this cycle's `red/` directory, both taken on 9918508 plus step 5's test edits:
-   - `ac-4-schema-type.log`: with openrpc/rules.yml as 9918508 has it, `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-4"` fails on a `schema-type` `warn` diagnostic for `ac4-trpc-untyped`.
-   - `ac-7-schema-type-ignore.log`: with step 3's block replaced by `schema-type:` and `severity: ignore`, `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-7"` fails because the non-empty untyped document gets no warning. Restore the block afterwards.
-
-   Every GREEN log is fresh, on the clean commit under review, with the identity lines from `## Verification posture`.
-8. Regenerate the three goldens with `emit-openrpc` and never edit them by hand. Run each linter command as `./node_modules/.bin/openrpc-linter`. Never rely on PATH, and never skip a linter test when the binary is missing: fail it.
-9. Before you hand off, run the five gates in AGENTS.md (`bun install --frozen-lockfile`, `bun run lint`, `bun run typecheck`, `bun test`, `bash scripts/check-workflows.sh`) on the clean commit. TASK-02 is withdrawn, and its files are not on your base. If they are, and one of its tests fails on a regenerated golden, report `blocked` with the test name and line under `scope_impact`. Do not edit TASK-02's files.
-10. Do not edit any task file, SPRINT.md, or any file outside `> Files:`.
+6. RED logs.
+   - Each AC keeps its earlier RED log: AC-1 to AC-5 keep `implementer-cycle-1/red/ac-{1..5}.log`; AC-6 and AC-7 keep `implementer-cycle-2/red/ac-{6,7}.log`.
+   - This amendment adds three logs in this cycle's `red/` directory, each taken on dde2575 plus step 5's test edits only:
+     - `ac-2-rest-default.log`: `bun test packages/action-network-client-generator/test/openrpc-emitter.test.ts -t "AC-2"` fails, because dde2575 labels F-TASK-05-6's input `trpc`.
+     - `ac-5-explicit-option.log`: `-t "AC-5"` fails, because dde2575 accepts the fixture with no option (no `invalid_method_name`), labels the marked copy `trpc`, and ignores the option.
+     - `ac-7-invented-type.log`: the F-TASK-05-7 check pins current behavior and passes on dde2575 (probed), so its log is a negative control instead. Make the emitter temporarily add `type: "string"` to a result schema that has `minLength` and no `type`. `-t "AC-7"` then fails. Restore the emitter afterwards.
+   - Every GREEN log is fresh, on the clean commit under review, with the identity lines from `## Verification posture`.
+7. Regenerate the three goldens with `emit-openrpc` and never edit them by hand; none uses the option, so they come out byte-identical to dde2575. Run each linter command as `./node_modules/.bin/openrpc-linter`. Never rely on PATH, and never skip a linter test when the binary is missing: fail it.
+8. Before you hand off, run the five gates in AGENTS.md (`bun install --frozen-lockfile`, `bun run lint`, `bun run typecheck`, `bun test`, `bash scripts/check-workflows.sh`) on the clean commit. TASK-02 is withdrawn, and its files are not on your base. If they are, and one of its tests fails on a regenerated golden, report `blocked` with the test name and line under `scope_impact`. Do not edit TASK-02's files.
+9. Do not edit any task file, SPRINT.md, or any file outside `> Files:`.
 
 ## Reading list
 
-1. `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/cycle-3.blocked.json`, `scope_impact[0]`, and `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/evidence/implementer-cycle-3/red/ac-7-f-task-05-3.log` (lines 7-32: `{}` passes validate, then gets one `schema-type` warn from lint under the old rules).
-2. `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/cycle-2.verdict.json`, finding F-TASK-05-3: "Reconcile the linter policy with the required empty result schema and require zero diagnostics for the untyped regression. Preserve AC-4's empty-schema behavior."
-3. `packages/action-network-client-generator/test/openrpc-emitter.test.ts` at 9918508 [PRIMARY PATTERN]: `assertPassesLinterAndStrictReader` (lines 77-130), the untyped regression (lines 1720-1739), and the AC-7 block (lines 1939-2000).
-4. `openrpc/rules.yml` at 9918508 (lines 1-22), and `packages/rex-codegen/test/openrpc-contract.test.ts` lines 214-265 (TASK-01's AC-2 checks on the rules text).
-5. `AGENTS.md` line 13.
-6. The binding scope's T5 (path on the `> Scope:` line), read together with `## Amendments`.
+1. `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/cycle-4.verdict.json`, findings F-TASK-05-6 and F-TASK-05-7. Also read `evidence/reviewer-cycle-4-r0/reproducer-inputs.json` and `evidence/reviewer-cycle-4-r0/adversarial.log` (lines 9-37: the error-envelope input relabeled `trpc`, and `{minLength:1}` getting one `schema-type` warn).
+2. `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-05/triage-1.json` (route `contract`) and `owner-answer-q-01-04.json` (option 1: tRPC becomes an explicit option, and zero diagnostics applies to the goldens and well-typed contracts).
+3. `packages/action-network-client-generator/src/trpc-openapi.ts` at dde2575 [PRIMARY PATTERN]:
+   - lines 419-480: `unwrapTrpcResultEnvelope`, kept.
+   - lines 489-706: the two verb constants and the detection helpers to delete (`isJsonMediaType` at line 492 stays).
+   - lines 708-858: `unwrapTrpcOpenApiDocument` and its JSDoc, made unconditional.
+4. `packages/action-network-client-generator/src/openrpc-emitter.ts` at dde2575:
+   - `EmitOpenRpcOptions` (lines 239-245).
+   - the unwrap call in `translateOpenApiDocument` (line 1399).
+   - protocol and name selection (lines 1436-1468): a `trpc` method may keep a dotted name, and a `rest` method may not.
+   - the `emitOpenRpc` switch (lines 2240-2277).
+5. `packages/action-network-client-generator/src/cli.ts` at dde2575: `parseEmitOpenRpcArgs` and `runEmitOpenRpc`.
+6. `packages/action-network-client-generator/test/openrpc-emitter.test.ts` at dde2575:
+   - `assertPassesLinterAndStrictReader` (lines 77-130).
+   - AC-1 pin 12 (lines 765-780).
+   - the AC-5 block (lines 1821-2099).
+   - the AC-7 block (lines 2168 onward).
+7. The binding scope's T5 (path on the `> Scope:` line), read together with `## Amendments`.
 
 ## Coding standards
 
 - Tests run the real linter binary by path and read real files; no mocked linter output.
-- Zero diagnostics means `toEqual([])` for every emitted document. The `{}` exemption lives in openrpc/rules.yml, never in a test filter.
+- No code infers tRPC from an OpenAPI document. Only the caller's option (`trpcOpenApi: true`, `--trpc-openapi`) selects it.
+- For the goldens and every well-typed contract, "zero diagnostics" means `toEqual([])`. A test accepts a non-empty list only for a named control, and then only the exact expected list:
+  - `[["schema-type", "warn"]]` for the non-empty untyped schema and for F-TASK-05-7's input.
+  - `[["unique-method-summary", "warn"]]` for the pinned duplicate-summary check.
+  The `{}` exemption lives in openrpc/rules.yml, never in a test filter.
+- The emitter adds no type a source did not declare.
 - Goldens are `emit-openrpc` output, byte for byte; no hand edits.
 - The emitter's src files name no service: no 'home-one', 'identity', 'badge' or 'refresh', in code or comments.
-- openrpc/rules.yml changes only at line 20 (7) and in the schema-type block. openrpc-contract.test.ts changes only at its three count lines. AGENTS.md changes only in the line 13 sentence.
-- Minimum diff over 9918508; Biome 2.6.9 clean.
+- openrpc/rules.yml, AGENTS.md, openrpc-contract.test.ts, index.ts, the goldens and the test fixtures stay byte-identical to dde2575.
+- Keep the diff over dde2575 to the minimum; Biome 2.6.9 clean.
 
 ## Amendments
 
@@ -585,3 +616,63 @@ ask-5's proposal carried this same revision and was refused at publication: AC-7
 Not changed: the objective, AC-1, AC-2, AC-3 and AC-5, all seven verify commands, the emitter source, the goldens, the dependency on TASK-01, and gate step 5.
 
 Notes for the orchestrator: TASK-08 rewrites the root AGENTS.md later, and its OpenRPC lint-policy text must keep the `schema-type` override. The ask-4 notes still stand: TASK-01.md and the binding scope still say "Identity's bind has 6", and SPRINT.md gate step 1 runs bare `openrpc-linter`, which is not on PATH.
+
+### 2026-12-03: refine after three attempts, with the owner's authorization (ask-11)
+
+Authorized by ask ask-11 (kind revise). It replaces ask-10, which was recorded but never dispatched. Its source item is `attempts_due:TASK-05:2026-12-03T19:43:23.815077Z`. Since ask-6, three attempts did not land the task:
+
+- implementer 8a8dc4fc (commit 1c62863)
+- review cycle 3 (NEEDS_FIXES), then a remediation (commit dde2575)
+- review cycle 4 (NEEDS_FIXES)
+
+Triage (`triage-1.json`) routed the problem to the contract, at AC-5 and AC-7. This is the task's third rewrite. The owner allowed it in q-01-04 with option 1: "Allow one more rewrite of the translator task's contract, making tRPC an explicit option".
+
+**Choice: refine, not split.** dde2575 passed all seven verifies and root `bun test` (87 pass, 0 fail). Both open findings are holes in the contract, not code that failed a check. A split would hand the same two open-ended rules to its remainder. Remainder of split: none.
+
+What was wrong:
+
+- **AC-5 asked for a guess.** It asked openapi mode to unwrap @trpc/openapi 3.1.1 documents but gave no way to tell them from REST documents, and real @trpc/openapi output carries no marker. So the code guessed from shapes, and each review found a REST input it misread:
+  - F-TASK-05-4: a `result.data` success body. dde2575 fixed it with a shape detector.
+  - F-TASK-05-6: the same endpoint with an ordinary `{error:{code,message,data}}` 400 is still called tRPC and loses its envelope.
+- **AC-7 had no limit.** It asked every emitted document to lint with zero diagnostics. Yet AC-3 accepts any valid Draft-07 schema, and recommended has nine active warn rules. F-TASK-05-5 (duplicate summaries) and F-TASK-05-7 (`{minLength: 1}` draws a schema-type warn) hit two of them. method-summary-length, tag-description and methods-non-empty were still open.
+
+What changed:
+
+- **AC-5.** OpenAPI input is unwrapped as tRPC only when the caller passes `trpcOpenApi: true` or `--trpc-openapi`. Plain OpenAPI is always REST, and no code infers tRPC from a document.
+  - Under the option the rule is closed: GET or POST only, and every 2xx is a `{result:{data}}` or `{result:{}}` envelope. Anything else is refused with a named code.
+  - The option with a tRPC router is refused.
+  - F-TASK-05-6's input is pinned in both directions, and the committed fixture is pinned without the option.
+- **AC-2.** One clause says which protocol each method gets. F-TASK-05-6's input joins AC-2 as a REST control.
+- **AC-7.** Error-severity diagnostics stay at zero for every emitted document. They are structural, and the emitter already guarantees each recommended error rule: it supplies the info description, refuses a missing description, always writes `errors[]`, keys error codes by status, and refuses name and param clashes.
+  - Zero diagnostics of every severity now applies to the goldens and the well-typed contracts the tests pin.
+  - For any other source, the linter reports style warnings itself. The emitter adds no undeclared type, and it need not refuse such a source.
+  - F-TASK-05-7's input is pinned as a check that its warning is reported, not hidden.
+  - The schema-type override, its negative control and the no-filter rule stay.
+- **Test Criteria rows 5 and 7** restate the changed AC-5 and AC-7. All seven verify commands are unchanged.
+- **Guidance.** The agent instructions, reading list and coding standards now start from dde2575. They name the deletions, the option, the tests and three new logs, and they inline F-TASK-05-6's input.
+- **Risks.** One bullet: module authors must pass the option.
+
+Probed 2026-12-03 on a scratch copy of dde2575 with the source changes in agent instructions 2-4, and with the AC-1 and AC-5 test edits that pass the option:
+
+- **Gates and verifies.** `bun run typecheck` and `bash scripts/check-workflows.sh` exit 0, and Biome reports 43 files with 0 fixes. Root `bun test` gives 87 pass, 0 fail. All seven verify commands exit 0, with AC-7's lint printing `null` and its package run giving 73 pass.
+- **Size.** trpc-openapi.ts loses about 230 lines and gains 19. openrpc-emitter.ts and cli.ts gain about 11 each.
+- **Without the option:**
+  - F-TASK-05-6's input gives `rest` and the whole object, with 0 diagnostics.
+  - trpc-openapi-3.1.1.json fails with `invalid_method_name` for notes.create.
+  - The copy without /notes.create, with x-trpc and x-http markers added, gives `rest` on both methods, one `input` param each and the envelopes kept, with 0 diagnostics.
+- **With the option:**
+  - trpc-openapi-3.1.1.json gives `trpc` on all three methods, and get_agent gets name, offset and limit, with 0 diagnostics.
+  - F-TASK-05-6's input gives `trpc` with an array result, with 0 diagnostics.
+  - A PUT fails with `trpc_openapi_verb`.
+  - A 200 with `{type: array}`, with no content, or with only text/plain fails with `trpc_openapi_envelope`.
+- **CLI.** The flag exits 0 and every method comes out `trpc`. `--kind trpc --trpc-openapi` exits 1 and writes no file. `generate --trpc-openapi` fails as an unknown flag.
+- **F-TASK-05-7's input** keeps result.schema `{minLength: 1}`: validate exits 0, the reader accepts it, and lint reports exactly `[["schema-type","warn"]]`. dde2575 gives the same.
+- **RED.** On dde2575 unchanged, the probes behave the old way: the fixture with no option is accepted as tRPC, the marked copy comes out `trpc`, and the option is ignored. So the new AC-2 and AC-5 assertions fail there. The TASK-05 worktree stayed clean.
+
+Not changed: the objective, AC-1, AC-3, AC-4 and AC-6, all seven verify commands, the write scope, the goldens, openrpc/rules.yml, AGENTS.md, the dependency on TASK-01, and gate step 5.
+
+Notes for the orchestrator:
+
+- TASK-08's docs (building-modules.md and the AGENTS.md rewrite) should document `--trpc-openapi` and state that plain OpenAPI is REST.
+- The binding scope's T5 says openapi mode "natively ingests" @trpc/openapi documents. Owner follow-up through /kb-improvement-plan: amend it to "with the explicit tRPC option", per q-01-04.
+- The ask-4 and ask-6 notes still stand.
