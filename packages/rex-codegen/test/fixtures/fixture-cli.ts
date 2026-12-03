@@ -742,6 +742,12 @@ async function handleDriveMode(id: string | number, mode: string, canary: string
               issues: [
                 { field: "mode", code: "invalid_value", value: msgCanary, message: msgCanary },
                 { field: msgCanary, code: "invalid_value" },
+                { field: `mode.${msgCanary}`, code: "invalid_value" },
+                { field: `mode[${msgCanary}]`, code: "invalid_value" },
+                { field: `params.${msgCanary}`, code: "invalid_value" },
+                { field: "nested.known", code: "invalid_type" },
+                { field: `nested.${msgCanary}`, code: "additional_property" },
+                { field: "mode", code: msgCanary.toLowerCase() },
               ],
             },
           },

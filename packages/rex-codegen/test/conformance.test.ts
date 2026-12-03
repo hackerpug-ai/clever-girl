@@ -396,4 +396,187 @@ describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MI
       `AC-7 missing-executable observation: conformance.ts exit=1 report-written=true failures=${report.failures.length}`,
     );
   }, 30_000);
+
+  test("preserves literal $schema and $ref property names in result schemas during --calls (F-TASK-02-6)", async () => {
+    const tmp = await createTempDir("rcg-conf-litprop-");
+    const callsPath = path.join(tmp, "health-calls.json");
+    await writeFile(
+      callsPath,
+      JSON.stringify({
+        calls: [{ name: "health-check", method: "health", params: {}, expect: "ok" }],
+      }),
+      "utf8",
+    );
+
+    for (const literalProp of ["$schema", "$ref"] as const) {
+      const docPath = path.join(tmp, `literal-${literalProp.slice(1)}.openrpc.json`);
+      const reportPath = path.join(tmp, `literal-${literalProp.slice(1)}-report.json`);
+      const doc = {
+        openrpc: "1.4.1",
+        info: {
+          title: "LiteralPropertyDoc",
+          description: `Requires literal ${literalProp} member.`,
+          version: "1.0.0",
+        },
+        methods: [
+          {
+            name: "health",
+            summary: "Health",
+            description: "Liveness check.",
+            paramStructure: "by-name",
+            "x-rex-mutating": false,
+            params: [],
+            result: {
+              name: "result",
+              description: "Reply requiring literal keyword-named property.",
+              schema: {
+                $schema: "http://json-schema.org/draft-07/schema#",
+                type: "object",
+                properties: {
+                  ok: { type: "boolean" },
+                  [literalProp]: { type: "string" },
+                },
+                required: ["ok", literalProp],
+              },
+            },
+          },
+        ],
+      };
+      await writeFile(docPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+
+      const res = await runCmd(
+        [
+          "bun",
+          CONFORMANCE_BIN,
+          "--document",
+          docPath,
+          "--calls",
+          callsPath,
+          "--report",
+          reportPath,
+          "--",
+          "bun",
+          FIXTURE_CLI_PATH,
+        ],
+        {
+          env: { ...process.env, FIXTURE_DOC: docPath },
+        },
+      );
+
+      expect(res.exitCode).toBe(1);
+      expect(await Bun.file(reportPath).exists()).toBe(true);
+      const report = (await Bun.file(reportPath).json()) as {
+        ok: boolean;
+        calls: Array<{ name: string; ok: boolean; detail?: string }>;
+        failures: string[];
+      };
+      expect(report.ok).toBe(false);
+      expect(report.calls.length).toBe(1);
+      expect(report.calls[0]?.ok).toBe(false);
+      expect(report.calls[0]?.detail).toContain(literalProp);
+    }
+
+    console.log(
+      "AC-7 literal-property observation: missing required $schema and $ref result properties rejected (exit=1)",
+    );
+  }, 30_000);
+
+  test("preserves RFC 6901 escaping in rewritten component $ref pointers during --calls (F-TASK-02-7)", async () => {
+    const tmp = await createTempDir("rcg-conf-escref-");
+    const callsPath = path.join(tmp, "health-calls.json");
+    await writeFile(
+      callsPath,
+      JSON.stringify({
+        calls: [{ name: "health-escaped-ref", method: "health", params: {}, expect: "ok" }],
+      }),
+      "utf8",
+    );
+
+    const cases: Array<{ schemaName: string; refPointer: string; label: string }> = [
+      {
+        schemaName: "Health/Reply",
+        refPointer: "#/components/schemas/Health~1Reply",
+        label: "slash",
+      },
+      {
+        schemaName: "Health~1/Reply~0",
+        refPointer: "#/components/schemas/Health~01~1Reply~00",
+        label: "tilde-and-slash",
+      },
+    ];
+
+    for (const tc of cases) {
+      const docPath = path.join(tmp, `escaped-${tc.label}.openrpc.json`);
+      const reportPath = path.join(tmp, `escaped-${tc.label}-report.json`);
+      const doc = {
+        openrpc: "1.4.1",
+        info: {
+          title: "EscapedRefDoc",
+          description: `References ${tc.refPointer}.`,
+          version: "1.0.0",
+        },
+        methods: [
+          {
+            name: "health",
+            summary: "Health",
+            description: "Liveness check.",
+            paramStructure: "by-name",
+            "x-rex-mutating": false,
+            params: [],
+            result: {
+              name: "result",
+              description: "Escaped component ref reply.",
+              schema: {
+                $ref: tc.refPointer,
+              },
+            },
+          },
+        ],
+        components: {
+          schemas: {
+            [tc.schemaName]: {
+              type: "object",
+              properties: { ok: { type: "boolean" } },
+              required: ["ok"],
+            },
+          },
+        },
+      };
+      await writeFile(docPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+
+      const res = await runCmd(
+        [
+          "bun",
+          CONFORMANCE_BIN,
+          "--document",
+          docPath,
+          "--calls",
+          callsPath,
+          "--report",
+          reportPath,
+          "--",
+          "bun",
+          FIXTURE_CLI_PATH,
+        ],
+        {
+          env: { ...process.env, FIXTURE_DOC: docPath },
+        },
+      );
+
+      expect(res.exitCode).toBe(0);
+      expect(await Bun.file(reportPath).exists()).toBe(true);
+      const report = (await Bun.file(reportPath).json()) as {
+        ok: boolean;
+        calls: Array<{ name: string; ok: boolean }>;
+      };
+      expect(report.ok).toBe(true);
+      expect(report.calls).toEqual([
+        expect.objectContaining({ name: "health-escaped-ref", ok: true }),
+      ]);
+    }
+
+    console.log(
+      "AC-7 escaped-ref observation: #/components/schemas/Health~1Reply and Health~01~1Reply~00 validated through real child (exit=0)",
+    );
+  }, 30_000);
 });

@@ -11,7 +11,7 @@ import {
 import {
   type JsonSchema,
   parseComponentRef,
-  parseOpenRpcDocument,
+  parseOpenRpcJson,
   type ResolvedMethodObject,
   type ResolvedOpenRpcDocument,
 } from "./openrpc.ts";
@@ -127,24 +127,91 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
-function rewriteRefsForZod(node: unknown): unknown {
-  if (Array.isArray(node)) {
-    return node.map((item) => rewriteRefsForZod(item));
-  }
-  if (!isPlainObject(node)) {
-    return node;
+const SINGLE_SCHEMA_KEYWORDS = new Set([
+  "additionalItems",
+  "contains",
+  "additionalProperties",
+  "propertyNames",
+  "if",
+  "then",
+  "else",
+  "not",
+]);
+
+const SCHEMA_ARRAY_KEYWORDS = new Set(["allOf", "anyOf", "oneOf"]);
+
+const SCHEMA_MAP_KEYWORDS = new Set(["properties", "patternProperties"]);
+
+function defineOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function escapeJsonPointerSegment(segment: string): string {
+  return segment.replace(/~/g, "~0").replace(/\//g, "~1");
+}
+
+function rewriteSchemaNodeForZod(schema: unknown): unknown {
+  if (!isPlainObject(schema)) {
+    return schema;
   }
   const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(node)) {
+  for (const [key, val] of Object.entries(schema)) {
     if (key === "$schema") continue;
     if (key === "$ref" && typeof val === "string") {
       const parsed = parseComponentRef(val);
       if (parsed !== null && parsed.kind === "schemas") {
-        out.$ref = `#/$defs/${parsed.name}`;
+        defineOwnProperty(out, "$ref", `#/$defs/${escapeJsonPointerSegment(parsed.name)}`);
         continue;
       }
     }
-    out[key] = rewriteRefsForZod(val);
+    if (SINGLE_SCHEMA_KEYWORDS.has(key)) {
+      defineOwnProperty(out, key, rewriteSchemaNodeForZod(val));
+      continue;
+    }
+    if (SCHEMA_ARRAY_KEYWORDS.has(key) && Array.isArray(val)) {
+      defineOwnProperty(
+        out,
+        key,
+        val.map((entry) => rewriteSchemaNodeForZod(entry)),
+      );
+      continue;
+    }
+    if (key === "items") {
+      defineOwnProperty(
+        out,
+        key,
+        Array.isArray(val)
+          ? val.map((entry) => rewriteSchemaNodeForZod(entry))
+          : rewriteSchemaNodeForZod(val),
+      );
+      continue;
+    }
+    if (SCHEMA_MAP_KEYWORDS.has(key) && isPlainObject(val)) {
+      const mapOut: Record<string, unknown> = {};
+      for (const [propKey, propSchema] of Object.entries(val)) {
+        defineOwnProperty(mapOut, propKey, rewriteSchemaNodeForZod(propSchema));
+      }
+      defineOwnProperty(out, key, mapOut);
+      continue;
+    }
+    if (key === "dependencies" && isPlainObject(val)) {
+      const depsOut: Record<string, unknown> = {};
+      for (const [depKey, depVal] of Object.entries(val)) {
+        defineOwnProperty(
+          depsOut,
+          depKey,
+          Array.isArray(depVal) ? [...depVal] : rewriteSchemaNodeForZod(depVal),
+        );
+      }
+      defineOwnProperty(out, key, depsOut);
+      continue;
+    }
+    defineOwnProperty(out, key, val);
   }
   return out;
 }
@@ -160,14 +227,14 @@ export function compileOpenRpcSchemaToZod(
   if (typeof schema === "boolean") {
     return schema ? z.any() : z.never();
   }
-  const rewritten = rewriteRefsForZod(schema) as Record<string, unknown>;
+  const rewritten = rewriteSchemaNodeForZod(schema) as Record<string, unknown>;
   const defsEntries = Object.entries(componentsSchemas);
   if (defsEntries.length > 0) {
     const defs: Record<string, unknown> = {};
     for (const [name, defSchema] of defsEntries) {
-      defs[name] = typeof defSchema === "boolean" ? defSchema : rewriteRefsForZod(defSchema);
+      defineOwnProperty(defs, name, rewriteSchemaNodeForZod(defSchema));
     }
-    rewritten.$defs = defs;
+    defineOwnProperty(rewritten, "$defs", defs);
   }
   return z.fromJSONSchema(rewritten as Parameters<typeof z.fromJSONSchema>[0]);
 }
@@ -363,8 +430,9 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
   const timeoutMs = options.timeoutMs ?? 30_000;
   const baseEnv = buildCleanEnv(options.env);
 
-  const rawDocument: unknown = await Bun.file(options.documentPath).json();
-  const resolvedDocument = parseOpenRpcDocument(rawDocument);
+  const docText = await Bun.file(options.documentPath).text();
+  const rawDocument: unknown = JSON.parse(docText);
+  const resolvedDocument = parseOpenRpcJson(docText);
   const absentMethod = pickAbsentMethodName(resolvedDocument);
 
   const probes: ConformanceProbeResult[] = [];

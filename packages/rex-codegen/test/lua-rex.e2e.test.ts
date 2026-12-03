@@ -244,6 +244,18 @@ function buildRichFixtureOpenRpcDoc(): Record<string, unknown> {
             required: false,
             schema: { type: "string" },
           },
+          {
+            name: "nested",
+            description: "Optional nested object for schema-validated issue path checks.",
+            required: false,
+            schema: {
+              type: "object",
+              properties: {
+                known: { type: "string" },
+              },
+              additionalProperties: false,
+            },
+          },
         ],
         result: {
           name: "result",
@@ -975,15 +987,25 @@ describe("AC-4: Allowlisted error shape and zero canary leaks in Lua errors and 
       expect(res.exitCode).not.toBe(0);
       errorCount += 1;
 
-      // Raw Lua error string must contain 0 occurrences of canary.
+      // Raw Lua error string must contain 0 occurrences of canary (exact or lowercased).
       expect(res.stdout).not.toContain(canary);
       expect(res.stderr).not.toContain(canary);
+      expect(res.stdout.toLowerCase()).not.toContain(canary.toLowerCase());
+      expect(res.stderr.toLowerCase()).not.toContain(canary.toLowerCase());
 
       // Must strictly match allowlisted keys only.
       const parsed = parseLuaActionError(res.stderr);
       expect(parsed.ok).toBe(false);
       if (mode === "canary-32602") {
-        expect(parsed.issues).toEqual([{ field: "mode", code: "invalid_value" }]);
+        expect(parsed.issues).toEqual([
+          { field: "mode", code: "invalid_value" },
+          { field: "mode.<unknown>", code: "invalid_value" },
+          { field: "mode[<unknown>]", code: "invalid_value" },
+          { field: "params.<unknown>", code: "invalid_value" },
+          { field: "nested.known", code: "invalid_type" },
+          { field: "nested.<unknown>", code: "additional_property" },
+          { field: "mode", code: "invalid_value" },
+        ]);
       }
     }
 
@@ -1218,6 +1240,7 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
     const patBadErr = parseLuaActionError(patBadRes.stderr);
     expect(patBadErr.error).toBe("rpc_error");
     expect(patBadErr.rpc_code).toBe(-32602);
+    expect(patBadErr.issues).toEqual([{ field: "patVal", code: "pattern_mismatch" }]);
     expect(await readCallCount(countFile)).toBe(0);
 
     // Recursive $ref past first repeat (depth 2): Lua allows, CLI refuses -32602, count STILL 0!
@@ -1229,6 +1252,7 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
     const deepBadErr = parseLuaActionError(deepBadRes.stderr);
     expect(deepBadErr.error).toBe("rpc_error");
     expect(deepBadErr.rpc_code).toBe(-32602);
+    expect(deepBadErr.issues).toEqual([{ field: "tree.next.next.label", code: "invalid_type" }]);
     expect(await readCallCount(countFile)).toBe(0);
 
     // Part E: Valid full call passes BOTH Lua preflight and CLI validation -> count becomes 1!
