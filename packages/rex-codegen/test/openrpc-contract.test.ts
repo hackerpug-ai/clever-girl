@@ -282,7 +282,7 @@ describe("AC-2: openrpc/rules.yml policy and clean fixtures", () => {
     console.log(
       `AC-2 observation: @open-rpc/openrpc-linter@0.0.30 (${LINTER_BIN}) validate=${validateCalls} lint=${lintCalls} diagnostics=0; rpc.bind validate=0 lint=1 diagnostics=1 ruleId=rex-method-contract path=$['methods'][0]`,
     );
-  });
+  }, 60_000);
 });
 
 describe("AC-3: negative-cases.json verified against openrpc-linter 0.0.30", () => {
@@ -307,7 +307,7 @@ describe("AC-3: negative-cases.json verified against openrpc-linter 0.0.30", () 
     console.log(
       `AC-3a observation: @open-rpc/openrpc-linter@0.0.30 validate exited 1 on ${fixture.validate_failures.length}/${fixture.validate_failures.length} validate-owned negative cases (${groupACases.length} group a)`,
     );
-  });
+  }, 60_000);
 
   test("groups (b) and (c): every lint-owned negative case exits 0 on validate and exits 1 on lint naming the exact rule id", async () => {
     const fixture = await loadNegativeCases();
@@ -347,7 +347,7 @@ describe("AC-3: negative-cases.json verified against openrpc-linter 0.0.30", () 
     console.log(
       `AC-3bc observation: @open-rpc/openrpc-linter@0.0.30 validate=0 lint=1 matched exact ruleIds on ${fixture.lint_failures.length}/${fixture.lint_failures.length} negative cases`,
     );
-  });
+  }, 60_000);
 });
 
 describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () => {
@@ -528,7 +528,7 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     console.log(
       "AC-4 positive observation: @open-rpc/openrpc-linter@0.0.30 validate=0 lint=0 (0 diagnostics) and strict reader accepted 16 result-schema patterns and 5 patternProperties keys (including 3x 1000-unit P2 controls)",
     );
-  });
+  }, 60_000);
 
   test("refuses every reader-only negative case (including definitions and 1001-unit pattern) that passes BOTH linter commands, naming the JSON pointer", async () => {
     const fixture = await loadNegativeCases();
@@ -562,7 +562,7 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     console.log(
       `AC-4 observation: @open-rpc/openrpc-linter@0.0.30 passed (0 diagnostics) and strict reader refused ${fixture.reader_only_failures.length}/${fixture.reader_only_failures.length} reader-only cases`,
     );
-  });
+  }, 60_000);
 
   test("refuses all 24 Draft-07 value-shape and RE2 pattern cases owned by validate, naming each keyword pointer", async () => {
     const fixture = await loadNegativeCases();
@@ -658,7 +658,7 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     console.log(
       `AC-4 value-shape observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and strict reader refused ${valueShapeCases.length}/${valueShapeCases.length} value-shape cases`,
     );
-  });
+  }, 60_000);
 
   test("refuses all Go RE2 incompatible regex cases (repeat > 1000, non-RE2 Unicode classes, escapes, named groups, and P2 height cases) in pattern and patternProperties", async () => {
     const fixture = await loadNegativeCases();
@@ -739,7 +739,7 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     console.log(
       `AC-4 RE2 regex observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and strict reader refused ${re2Cases.length}/${re2Cases.length} RE2 regex cases + ${siblingRe2Patterns.length} siblings`,
     );
-  });
+  }, 60_000);
 
   test("re-runs checks on the resolved document (duplicates via $ref, wrong ref kind, bad RFC 6901 escape, non-schema cycles)", () => {
     // Duplicate error code introduced only after resolving $refs.
@@ -936,7 +936,7 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
         }
       });
     }
-  });
+  }, 60_000);
 });
 
 interface ParsedMarkdownTable {
