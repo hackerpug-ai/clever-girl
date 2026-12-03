@@ -1279,8 +1279,207 @@ describe("AC-3: Draft-07 conversion, definitions/$defs hoisting, collision detec
     const parsedYaml = await assertPassesLinterAndStrictReader(yamlRes.json, "ac3-yaml");
     expect(parsedYaml.methods[0]?.name).toBe("ping");
 
+    // F-TASK-05-1: Closed OpenAPI components shared between a request body and a 200 result
+    // must keep the input component closed while the result resolves to an opened representation.
+    const sharedClosedDoc = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc(
+        {
+          "/shared-closed": {
+            post: {
+              operationId: "echoSharedClosed",
+              summary: "Echo shared closed payload",
+              description: "Uses the same closed component in request body and 200 result.",
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: { $ref: "#/components/schemas/ClosedPayload" },
+                  },
+                },
+              },
+              responses: {
+                "200": {
+                  description: "Echoed payload.",
+                  content: {
+                    "application/json": {
+                      schema: { $ref: "#/components/schemas/ClosedPayload" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "/shared-recursive": {
+            post: {
+              operationId: "echoSharedTree",
+              summary: "Echo shared recursive tree",
+              description: "Uses the same closed recursive component in request and result.",
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: { $ref: "#/components/schemas/ClosedTree" },
+                  },
+                },
+              },
+              responses: {
+                "200": {
+                  description: "Echoed tree.",
+                  content: {
+                    "application/json": {
+                      schema: { $ref: "#/components/schemas/ClosedTree" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "/result-only": {
+            get: {
+              operationId: "getResultOnly",
+              summary: "Get result-only component",
+              description: "References a result-only component that keeps its exact pointer.",
+              responses: {
+                "200": {
+                  description: "Result-only payload.",
+                  content: {
+                    "application/json": {
+                      schema: { $ref: "#/components/schemas/ResultOnlyWrapper" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        {
+          components: {
+            schemas: {
+              ClosedChild: {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  code: { type: "string" },
+                },
+                required: ["code"],
+              },
+              ClosedPayload: {
+                type: "object",
+                minProperties: 1,
+                additionalProperties: false,
+                properties: {
+                  name: { type: "string" },
+                  meta: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                      tag: { type: "string" },
+                    },
+                  },
+                  child: { $ref: "#/components/schemas/ClosedChild" },
+                },
+              },
+              ClosedTree: {
+                type: "object",
+                minProperties: 1,
+                additionalProperties: false,
+                properties: {
+                  label: { type: "string" },
+                  next: { $ref: "#/components/schemas/ClosedTree" },
+                },
+              },
+              ResultOnlyWrapper: {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  ok: { type: "boolean" },
+                  child: { $ref: "#/components/schemas/ClosedChild" },
+                },
+                required: ["ok"],
+              },
+            },
+          },
+        },
+      ),
+    });
+    const parsedSharedClosed = await assertPassesLinterAndStrictReader(
+      sharedClosedDoc.json,
+      "ac3-shared-closed",
+    );
+    const sharedSchemas = parsedSharedClosed.components?.schemas ?? {};
+    const resolveComponentRef = (
+      schema: Record<string, unknown> | boolean | undefined,
+    ): Record<string, unknown> => {
+      expect(typeof schema === "object" && schema !== null && typeof schema.$ref === "string").toBe(
+        true,
+      );
+      const ref = (schema as { $ref: string }).$ref;
+      expect(ref.startsWith("#/components/schemas/")).toBe(true);
+      const name = ref.slice("#/components/schemas/".length);
+      const target = sharedSchemas[name];
+      expect(typeof target === "object" && target !== null).toBe(true);
+      return target as Record<string, unknown>;
+    };
+
+    const echoShared = parsedSharedClosed.methods.find((m) => m.name === "echoSharedClosed");
+    expect(echoShared?.params.map((p) => p.name)).toEqual(["body"]);
+    expect(echoShared?.params[0]?.schema).toEqual({
+      $ref: "#/components/schemas/ClosedPayload",
+    });
+    const inputPayload = resolveComponentRef(echoShared?.params[0]?.schema);
+    expect(inputPayload.minProperties).toBe(1);
+    expect(inputPayload.additionalProperties).toBe(false);
+    expect(
+      (inputPayload.properties as Record<string, Record<string, unknown>>).meta
+        ?.additionalProperties,
+    ).toBe(false);
+    const inputChild = resolveComponentRef(
+      (inputPayload.properties as Record<string, Record<string, unknown>>).child,
+    );
+    expect(inputChild.additionalProperties).toBe(false);
+
+    const outputPayload = resolveComponentRef(echoShared?.result.schema);
+    expect(outputPayload.minProperties).toBe(1);
+    expect(outputPayload.additionalProperties).toBeUndefined();
+    expect(
+      (outputPayload.properties as Record<string, Record<string, unknown>>).meta
+        ?.additionalProperties,
+    ).toBeUndefined();
+    const outputChild = resolveComponentRef(
+      (outputPayload.properties as Record<string, Record<string, unknown>>).child,
+    );
+    expect(outputChild.additionalProperties).toBeUndefined();
+    expect(echoShared?.result.schema).not.toEqual(echoShared?.params[0]?.schema);
+
+    const echoTree = parsedSharedClosed.methods.find((m) => m.name === "echoSharedTree");
+    expect(echoTree?.params[0]?.schema).toEqual({ $ref: "#/components/schemas/ClosedTree" });
+    const inputTree = resolveComponentRef(echoTree?.params[0]?.schema);
+    expect(inputTree.additionalProperties).toBe(false);
+    expect((inputTree.properties as Record<string, Record<string, unknown>>).next).toEqual({
+      $ref: "#/components/schemas/ClosedTree",
+    });
+
+    const outputTree = resolveComponentRef(echoTree?.result.schema);
+    expect(outputTree.additionalProperties).toBeUndefined();
+    expect((outputTree.properties as Record<string, unknown>).next).toEqual(
+      echoTree?.result.schema,
+    );
+
+    const resultOnlyMethod = parsedSharedClosed.methods.find((m) => m.name === "getResultOnly");
+    expect(resultOnlyMethod?.result.schema).toEqual({
+      $ref: "#/components/schemas/ResultOnlyWrapper",
+    });
+    const resultOnlyObj = resolveComponentRef(resultOnlyMethod?.result.schema);
+    expect(resultOnlyObj.additionalProperties).toBeUndefined();
+    const resultOnlyChild = resolveComponentRef(
+      (resultOnlyObj.properties as Record<string, Record<string, unknown>>).child,
+    );
+    expect(resultOnlyChild.additionalProperties).toBeUndefined();
+    expect((sharedSchemas.ClosedChild as Record<string, unknown>).additionalProperties).toBe(false);
+
     console.log(
-      "AC-3 observation: verified Draft-07 conversion, hoisting, collision refusal, forbidden keywords, result opening, and YAML parsing against T1 strict reader + openrpc-linter",
+      "AC-3 observation: verified Draft-07 conversion, hoisting, collision refusal, forbidden keywords, result opening (preserving closed shared input components), and YAML parsing against T1 strict reader + openrpc-linter",
     );
   }, 60_000);
 });
@@ -1394,6 +1593,22 @@ describe("AC-4: Params, body flattening, reserved headers, results, errors, and 
               responses: { "204": { description: "Accepted." } },
             },
           },
+          "/accepted": {
+            post: {
+              operationId: "acceptWork",
+              summary: "Accept work without response content",
+              description: "Non-204 success response omitting content yields null result.",
+              responses: { "202": { description: "Queued with no body." } },
+            },
+          },
+          "/empty-content": {
+            post: {
+              operationId: "emptyContent",
+              summary: "Success response with empty content map",
+              description: "200 response with empty content object yields null result.",
+              responses: { "200": { description: "No media declared.", content: {} } },
+            },
+          },
         }),
       },
       { reservedHeaderNames: ["X-Tenant"] },
@@ -1420,6 +1635,48 @@ describe("AC-4: Params, body flattening, reserved headers, results, errors, and 
 
     const postPattern = parsed.methods.find((m) => m.name === "postPattern");
     expect(postPattern?.params.map((p) => p.name)).toEqual(["body"]);
+    // U-TASK-05-1: focused AC-4 assertions for 204 and non-204 no-content success responses.
+    expect(postPattern?.result.schema).toEqual({ type: "null" });
+
+    const acceptWork = parsed.methods.find((m) => m.name === "acceptWork");
+    expect(acceptWork?.result.schema).toEqual({ type: "null" });
+
+    const emptyContent = parsed.methods.find((m) => m.name === "emptyContent");
+    expect(emptyContent?.result.schema).toEqual({ type: "null" });
+
+    // F-TASK-05-2: A 2xx response mixing JSON and non-JSON media (e.g. text/plain) fails translation.
+    const mixedMediaErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/mixed-media": {
+            get: {
+              operationId: "getMixedMedia",
+              summary: "Get mixed media",
+              description: "Declares application/json alongside text/plain on 200.",
+              responses: {
+                "200": {
+                  description: "Mixed response.",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        properties: { ok: { type: "boolean" } },
+                      },
+                    },
+                    "text/plain": {
+                      schema: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }),
+      }),
+    );
+    expect(mixedMediaErr.code).toBe("unsupported_media_type");
+    expect(mixedMediaErr.message).toContain("text/plain");
 
     // tRPC methods: always 400, 404, 500; 401 when service has auth; meta.errors added; no .output() -> {}.
     const t = initTRPC
@@ -1504,7 +1761,7 @@ describe("AC-4: Params, body flattening, reserved headers, results, errors, and 
     expect(sanitizedErr.message.length).toBeLessThan(260);
 
     console.log(
-      "AC-4 observation: verified body flattening rules, header stripping, ascending 2xx merging, closed ErrorObjects, tRPC meta.errors, and sanitized excerpts",
+      "AC-4 observation: verified body flattening rules, header stripping, ascending 2xx merging, 204/202/empty-content null results, mixed JSON+text/plain response refusal, closed ErrorObjects, tRPC meta.errors, and sanitized excerpts",
     );
   }, 60_000);
 });

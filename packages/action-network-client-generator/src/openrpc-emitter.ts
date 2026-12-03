@@ -407,6 +407,146 @@ function openSchemaObjects(value: unknown): Record<string, unknown> | boolean {
   return out;
 }
 
+function schemaContainsClosedObject(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  if (value.additionalProperties === false) return true;
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    if (key === "properties" || key === "patternProperties") {
+      if (isPlainObject(entry)) {
+        for (const propKey of Object.keys(entry)) {
+          if (schemaContainsClosedObject(entry[propKey])) return true;
+        }
+      }
+      continue;
+    }
+    if (key === "dependencies" && isPlainObject(entry)) {
+      for (const depKey of Object.keys(entry)) {
+        const depVal = entry[depKey];
+        if (!Array.isArray(depVal) && schemaContainsClosedObject(depVal)) return true;
+      }
+      continue;
+    }
+    if (key === "allOf" || key === "anyOf" || key === "oneOf") {
+      if (Array.isArray(entry) && entry.some((item) => schemaContainsClosedObject(item))) {
+        return true;
+      }
+      continue;
+    }
+    if (key === "items") {
+      if (Array.isArray(entry)) {
+        if (entry.some((item) => schemaContainsClosedObject(item))) return true;
+      } else if (schemaContainsClosedObject(entry)) {
+        return true;
+      }
+      continue;
+    }
+    if (
+      key === "additionalItems" ||
+      key === "additionalProperties" ||
+      key === "contains" ||
+      key === "propertyNames" ||
+      key === "not" ||
+      key === "if" ||
+      key === "then" ||
+      key === "else"
+    ) {
+      if (schemaContainsClosedObject(entry)) return true;
+    }
+  }
+  return false;
+}
+
+function rewriteComponentRefs(
+  value: unknown,
+  renameMap: ReadonlyMap<string, string>,
+): Record<string, unknown> | boolean {
+  if (typeof value === "boolean") return value;
+  if (!isPlainObject(value)) return {};
+  if (renameMap.size === 0) return value;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    if (key === "$ref" && typeof entry === "string" && entry.startsWith(COMPONENT_SCHEMA_PREFIX)) {
+      const token = entry.slice(COMPONENT_SCHEMA_PREFIX.length);
+      if (!token.includes("/")) {
+        const name = unescapePointerSegment(token);
+        const renamed = renameMap.get(name);
+        if (renamed !== undefined) {
+          defineOwn(out, "$ref", `${COMPONENT_SCHEMA_PREFIX}${escapePointerSegment(renamed)}`);
+          continue;
+        }
+      }
+      defineOwn(out, "$ref", entry);
+      continue;
+    }
+    if (key === "properties" || key === "patternProperties") {
+      if (isPlainObject(entry)) {
+        const nextMap: Record<string, unknown> = {};
+        for (const propKey of Object.keys(entry)) {
+          defineOwn(nextMap, propKey, rewriteComponentRefs(entry[propKey], renameMap));
+        }
+        defineOwn(out, key, nextMap);
+      } else {
+        defineOwn(out, key, entry);
+      }
+      continue;
+    }
+    if (key === "dependencies" && isPlainObject(entry)) {
+      const nextDeps: Record<string, unknown> = {};
+      for (const depKey of Object.keys(entry)) {
+        const depVal = entry[depKey];
+        defineOwn(
+          nextDeps,
+          depKey,
+          Array.isArray(depVal) ? [...depVal] : rewriteComponentRefs(depVal, renameMap),
+        );
+      }
+      defineOwn(out, key, nextDeps);
+      continue;
+    }
+    if (key === "allOf" || key === "anyOf" || key === "oneOf") {
+      if (Array.isArray(entry)) {
+        defineOwn(
+          out,
+          key,
+          entry.map((item) => rewriteComponentRefs(item, renameMap)),
+        );
+      } else {
+        defineOwn(out, key, entry);
+      }
+      continue;
+    }
+    if (key === "items") {
+      if (Array.isArray(entry)) {
+        defineOwn(
+          out,
+          key,
+          entry.map((item) => rewriteComponentRefs(item, renameMap)),
+        );
+      } else {
+        defineOwn(out, key, rewriteComponentRefs(entry, renameMap));
+      }
+      continue;
+    }
+    if (
+      key === "additionalItems" ||
+      key === "additionalProperties" ||
+      key === "contains" ||
+      key === "propertyNames" ||
+      key === "not" ||
+      key === "if" ||
+      key === "then" ||
+      key === "else"
+    ) {
+      defineOwn(out, key, rewriteComponentRefs(entry, renameMap));
+      continue;
+    }
+    defineOwn(out, key, structuredClone(entry));
+  }
+  return out;
+}
+
 function collectReferencedComponentSchemas(value: unknown, into: Set<string>): void {
   if (Array.isArray(value)) {
     for (const item of value) collectReferencedComponentSchemas(item, into);
@@ -614,14 +754,13 @@ function hoistLocalDefinitions(
     }
   }
 
-  const childCtx: ConvertContext = { ...ctx, localRefMap: nextMap };
+  const childCtx: ConvertContext = { ...ctx, openObjects: false, localRefMap: nextMap };
   for (const entry of entriesToHoist) {
     const converted = convertSchemaNode(entry.rawSchema, childCtx);
-    const finalized = ctx.openObjects ? openSchemaObjects(converted) : converted;
     registerComponentSchema(
       ctx.registry,
       entry.hoistedName,
-      finalized,
+      converted,
       `hoisted from method "${sanitizeSourceExcerpt(ctx.methodName)}" (${entry.sourceKey}.${sanitizeSourceExcerpt(entry.defName)})`,
     );
   }
@@ -1090,36 +1229,131 @@ function validateInputServers(doc: Record<string, unknown>): void {
   }
 }
 
-function openResultReferencedComponents(
-  methods: readonly OpenRpcMethod[],
+function collectTransitiveComponentSchemas(
+  initialRefs: Iterable<string>,
   registry: SchemaRegistry,
-): void {
+): Set<string> {
   const reachable = new Set<string>();
   const queue: string[] = [];
-
-  for (const method of methods) {
-    const refs = new Set<string>();
-    collectReferencedComponentSchemas(method.result.schema, refs);
-    for (const refName of refs) {
-      if (!reachable.has(refName)) {
-        reachable.add(refName);
-        queue.push(refName);
-      }
+  for (const refName of initialRefs) {
+    if (!reachable.has(refName)) {
+      reachable.add(refName);
+      queue.push(refName);
     }
   }
-
   while (queue.length > 0) {
     const name = queue.shift() as string;
     if (!Object.hasOwn(registry.outputSchemas, name)) continue;
-    const opened = openSchemaObjects(registry.outputSchemas[name]);
-    defineOwn(registry.outputSchemas, name, opened);
     const nested = new Set<string>();
-    collectReferencedComponentSchemas(opened, nested);
+    collectReferencedComponentSchemas(registry.outputSchemas[name], nested);
     for (const nextName of nested) {
       if (!reachable.has(nextName)) {
         reachable.add(nextName);
         queue.push(nextName);
       }
+    }
+  }
+  return reachable;
+}
+
+function allocateOpenedSchemaName(
+  baseName: string,
+  registry: SchemaRegistry,
+  reserved: ReadonlySet<string>,
+): string {
+  let candidate = `${baseName}__result_open`;
+  let suffix = 2;
+  while (Object.hasOwn(registry.outputSchemas, candidate) || reserved.has(candidate)) {
+    candidate = `${baseName}__result_open_${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+function openResultReferencedComponents(methods: OpenRpcMethod[], registry: SchemaRegistry): void {
+  const inputRoots = new Set<string>();
+  const resultRoots = new Set<string>();
+
+  for (const method of methods) {
+    for (const param of method.params) {
+      collectReferencedComponentSchemas(param.schema, inputRoots);
+    }
+    collectReferencedComponentSchemas(method.result.schema, resultRoots);
+  }
+
+  const inputReachable = collectTransitiveComponentSchemas(inputRoots, registry);
+  const resultReachable = collectTransitiveComponentSchemas(resultRoots, registry);
+
+  // Determine which result-reachable schemas actually contain or transitively reference
+  // a closed object (additionalProperties: false).
+  const directDeps = new Map<string, Set<string>>();
+  const needsOpen = new Set<string>();
+  for (const name of resultReachable) {
+    if (!Object.hasOwn(registry.outputSchemas, name)) continue;
+    const schema = registry.outputSchemas[name];
+    const deps = new Set<string>();
+    collectReferencedComponentSchemas(schema, deps);
+    directDeps.set(name, deps);
+    if (schemaContainsClosedObject(schema)) {
+      needsOpen.add(name);
+    }
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [name, deps] of directDeps) {
+      if (needsOpen.has(name)) continue;
+      for (const dep of deps) {
+        if (needsOpen.has(dep)) {
+          needsOpen.add(name);
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Any component shared with inputs that needs opening stays closed at its original name
+  // and receives a deterministic opened result-side copy.
+  const renameMap = new Map<string, string>();
+  const reservedNames = new Set<string>();
+  const sharedToClone = [...resultReachable]
+    .filter((name) => inputReachable.has(name) && needsOpen.has(name))
+    .sort(compareAscii);
+
+  for (const name of sharedToClone) {
+    const openName = allocateOpenedSchemaName(name, registry, reservedNames);
+    reservedNames.add(openName);
+    renameMap.set(name, openName);
+  }
+
+  for (const name of sharedToClone) {
+    const openName = renameMap.get(name) as string;
+    const opened = rewriteComponentRefs(openSchemaObjects(registry.outputSchemas[name]), renameMap);
+    defineOwn(registry.outputSchemas, openName, opened);
+    registry.schemaOrigins.set(openName, `opened result copy of ${name}`);
+  }
+
+  // Result-only components keep their original name, opened in place and pointing to any
+  // opened result-side copies of shared child components.
+  for (const name of [...resultReachable].sort(compareAscii)) {
+    if (inputReachable.has(name)) continue;
+    if (!Object.hasOwn(registry.outputSchemas, name)) continue;
+    const opened = rewriteComponentRefs(openSchemaObjects(registry.outputSchemas[name]), renameMap);
+    defineOwn(registry.outputSchemas, name, opened);
+  }
+
+  if (renameMap.size > 0) {
+    for (let i = 0; i < methods.length; i += 1) {
+      const method = methods[i] as OpenRpcMethod;
+      methods[i] = {
+        ...method,
+        result: {
+          ...method.result,
+          schema: rewriteComponentRefs(method.result.schema, renameMap),
+        },
+      };
     }
   }
 }
@@ -1590,37 +1824,35 @@ function translateOpenApiDocument(
         }
 
         const content = resolvedResp.content;
-        let schemaForStatus: Record<string, unknown> | boolean;
         if (status === "204" || !isPlainObject(content) || Object.keys(content).length === 0) {
-          schemaForStatus = { type: "null" };
+          const schemaForStatus: Record<string, unknown> | boolean = { type: "null" };
+          const key = canonicalJsonKey(schemaForStatus);
+          if (!seenResultKeys.has(key)) {
+            seenResultKeys.add(key);
+            resultSchemas.push(schemaForStatus);
+          }
         } else {
-          const mediaTypes = Object.keys(content);
-          const jsonMediaKey = mediaTypes.find((mt) => isJsonMediaType(mt));
-          if (jsonMediaKey === undefined) {
+          const mediaTypes = Object.keys(content).sort(compareAscii);
+          const nonJsonMedia = mediaTypes.find((mt) => !isJsonMediaType(mt));
+          if (nonJsonMedia !== undefined) {
             throw new OpenRpcTranslationError(
               "unsupported_media_type",
-              `Response ${status} in operation "${sanitizeSourceExcerpt(methodName)}" has non-JSON media type "${sanitizeSourceExcerpt(mediaTypes[0])}"`,
+              `Response ${status} in operation "${sanitizeSourceExcerpt(methodName)}" has non-JSON media type "${sanitizeSourceExcerpt(nonJsonMedia)}"`,
               { operation: methodName },
             );
           }
-          const media = content[jsonMediaKey];
-          if (!isPlainObject(media) || media.schema === undefined) {
-            schemaForStatus = {};
-          } else {
-            schemaForStatus = convertRootSchema(
-              media.schema,
-              registry,
-              methodName,
-              `result_${status}`,
-              true,
-            );
+          for (const jsonMediaKey of mediaTypes) {
+            const media = content[jsonMediaKey];
+            const schemaForMedia: Record<string, unknown> | boolean =
+              !isPlainObject(media) || media.schema === undefined
+                ? {}
+                : convertRootSchema(media.schema, registry, methodName, `result_${status}`, true);
+            const key = canonicalJsonKey(schemaForMedia);
+            if (!seenResultKeys.has(key)) {
+              seenResultKeys.add(key);
+              resultSchemas.push(schemaForMedia);
+            }
           }
-        }
-
-        const key = canonicalJsonKey(schemaForStatus);
-        if (!seenResultKeys.has(key)) {
-          seenResultKeys.add(key);
-          resultSchemas.push(schemaForStatus);
         }
       }
 
