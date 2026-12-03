@@ -73,7 +73,8 @@
           "schema": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 201
+            "maxLength": 201,
+            "pattern": "^(?:[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}|[A-Za-z0-9][A-Za-z0-9._-]{0,99})$"
           }
         },
         {
@@ -84,7 +85,20 @@
           "schema": {
             "type": "string",
             "minLength": 3,
-            "maxLength": 201
+            "maxLength": 201,
+            "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
+          }
+        },
+        {
+          "name": "jobKey",
+          "description": "Optional launcher job key stored with the minted badge.",
+          "required": false,
+          "x-http-in": "body",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
           }
         }
       ],
@@ -96,12 +110,30 @@
         }
       },
       "errors": [
-        { "code": 400, "message": "Validation or transport error" },
-        { "code": 401, "message": "Invalid or missing device secret" },
-        { "code": 404, "message": "Unknown project or repository" },
-        { "code": 409, "message": "Badge bind conflict" },
-        { "code": 429, "message": "Rate limit exceeded" },
-        { "code": 500, "message": "Internal Identity error" }
+        {
+          "code": 400,
+          "message": "Validation or transport error"
+        },
+        {
+          "code": 401,
+          "message": "Invalid or missing device secret"
+        },
+        {
+          "code": 404,
+          "message": "Unknown project or repository"
+        },
+        {
+          "code": 409,
+          "message": "Badge bind conflict"
+        },
+        {
+          "code": 429,
+          "message": "Rate limit exceeded"
+        },
+        {
+          "code": 500,
+          "message": "Internal Identity error"
+        }
       ]
     },
     {
@@ -126,12 +158,30 @@
         }
       },
       "errors": [
-        { "code": 400, "message": "Validation or transport error" },
-        { "code": 401, "message": "Invalid or missing badge" },
-        { "code": 404, "message": "Badge not found" },
-        { "code": 409, "message": "Badge close conflict" },
-        { "code": 429, "message": "Rate limit exceeded" },
-        { "code": 500, "message": "Internal Identity error" }
+        {
+          "code": 400,
+          "message": "Validation or transport error"
+        },
+        {
+          "code": 401,
+          "message": "Invalid or missing badge"
+        },
+        {
+          "code": 404,
+          "message": "Badge not found"
+        },
+        {
+          "code": 409,
+          "message": "Badge close conflict"
+        },
+        {
+          "code": 429,
+          "message": "Rate limit exceeded"
+        },
+        {
+          "code": 500,
+          "message": "Internal Identity error"
+        }
       ]
     },
     {
@@ -161,8 +211,14 @@
         }
       },
       "errors": [
-        { "code": 429, "message": "Rate limit exceeded" },
-        { "code": 500, "message": "Internal Identity error" }
+        {
+          "code": 429,
+          "message": "Rate limit exceeded"
+        },
+        {
+          "code": 500,
+          "message": "Internal Identity error"
+        }
       ]
     },
     {
@@ -187,12 +243,30 @@
         }
       },
       "errors": [
-        { "code": 400, "message": "Validation or transport error" },
-        { "code": 401, "message": "Invalid or expired renewal credential" },
-        { "code": 404, "message": "Badge not found" },
-        { "code": 409, "message": "Badge refresh conflict" },
-        { "code": 429, "message": "Rate limit exceeded" },
-        { "code": 500, "message": "Internal Identity error" }
+        {
+          "code": 400,
+          "message": "Validation or transport error"
+        },
+        {
+          "code": 401,
+          "message": "Invalid or expired renewal credential"
+        },
+        {
+          "code": 404,
+          "message": "Badge not found"
+        },
+        {
+          "code": 409,
+          "message": "Badge refresh conflict"
+        },
+        {
+          "code": 429,
+          "message": "Rate limit exceeded"
+        },
+        {
+          "code": 500,
+          "message": "Internal Identity error"
+        }
       ]
     }
   ],

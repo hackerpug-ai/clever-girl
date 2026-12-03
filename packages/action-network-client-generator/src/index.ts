@@ -72,6 +72,28 @@ export {
   luaString,
 } from "./lua-generator.ts";
 export {
+  type EmitOpenRpcFromFileOptions,
+  type EmitOpenRpcOptions,
+  type EmitOpenRpcResult,
+  type EmitOpenRpcSource,
+  emitOpenRpc,
+  emitOpenRpcFromFile,
+  formatOpenRpcJson,
+  type OpenApiDocumentProducer,
+  type OpenRpcContentDescriptor,
+  type OpenRpcDocument,
+  type OpenRpcErrorObject,
+  type OpenRpcHttpBinding,
+  type OpenRpcInfo,
+  type OpenRpcInfoInput,
+  type OpenRpcMethod,
+  type OpenRpcParamLocation,
+  type OpenRpcResultDescriptor,
+  type OpenRpcTagObject,
+  OpenRpcTranslationError,
+  sanitizeSourceExcerpt,
+} from "./openrpc-emitter.ts";
+export {
   createRuntimeRegistry,
   type RuntimeFailureJson,
   type RuntimeOperationSpec,
@@ -85,3 +107,13 @@ export {
   inspectTrpcRouter,
   type TrpcRouterLike,
 } from "./trpc.ts";
+export {
+  isKnownTrpcErrorCode,
+  readTrpcRouterForOpenRpc,
+  TRPC_ERROR_CODE_HTTP_STATUS,
+  type TrpcMetaErrorSpec,
+  type TrpcOpenRpcProcedure,
+  trpcErrorCodeToHttpStatus,
+  type UnwrappedTrpcOpenApiResult,
+  unwrapTrpcOpenApiDocument,
+} from "./trpc-openapi.ts";

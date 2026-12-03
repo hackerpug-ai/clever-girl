@@ -50,9 +50,18 @@
         }
       },
       "errors": [
-        { "code": 400, "message": "Invalid item payload" },
-        { "code": 409, "message": "Item already exists" },
-        { "code": 500, "message": "Internal server error" }
+        {
+          "code": 400,
+          "message": "Invalid item payload"
+        },
+        {
+          "code": 409,
+          "message": "Item already exists"
+        },
+        {
+          "code": 500,
+          "message": "Internal server error"
+        }
       ]
     },
     {
@@ -88,8 +97,14 @@
         }
       },
       "errors": [
-        { "code": 404, "message": "Item not found" },
-        { "code": 500, "message": "Internal server error" }
+        {
+          "code": 404,
+          "message": "Item not found"
+        },
+        {
+          "code": 500,
+          "message": "Internal server error"
+        }
       ]
     },
     {
@@ -134,9 +149,18 @@
         }
       },
       "errors": [
-        { "code": 400, "message": "Invalid item identifier" },
-        { "code": 404, "message": "Item not found" },
-        { "code": 500, "message": "Internal server error" }
+        {
+          "code": 400,
+          "message": "Invalid item identifier"
+        },
+        {
+          "code": 404,
+          "message": "Item not found"
+        },
+        {
+          "code": 500,
+          "message": "Internal server error"
+        }
       ]
     },
     {
@@ -175,8 +199,14 @@
         }
       },
       "errors": [
-        { "code": 400, "message": "Invalid query parameters" },
-        { "code": 500, "message": "Internal server error" }
+        {
+          "code": 400,
+          "message": "Invalid query parameters"
+        },
+        {
+          "code": 500,
+          "message": "Internal server error"
+        }
       ]
     }
   ],
@@ -184,7 +214,6 @@
     "schemas": {
       "Item": {
         "type": "object",
-        "required": ["id", "name"],
         "properties": {
           "id": {
             "type": "string",
@@ -198,7 +227,8 @@
             "type": "integer",
             "minimum": 0
           }
-        }
+        },
+        "required": ["id", "name"]
       }
     }
   }

@@ -33,12 +33,24 @@
         },
         {
           "name": "offset",
-          "description": "Zero-based byte offset into the prompt text.",
+          "description": "Zero-based character offset into the prompt text.",
           "required": false,
           "x-http-in": "query",
           "schema": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        {
+          "name": "limit",
+          "description": "Maximum characters per page.",
+          "required": false,
+          "x-http-in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 40000
           }
         }
       ],
@@ -46,14 +58,26 @@
         "name": "result",
         "description": "One page of the requested agent prompt.",
         "schema": {
-          "$ref": "#/components/schemas/ContentPage"
+          "$ref": "#/components/schemas/get_agent__ContentPage"
         }
       },
       "errors": [
-        { "code": 400, "message": "Invalid input" },
-        { "code": 401, "message": "Unauthorized" },
-        { "code": 404, "message": "Agent prompt not found" },
-        { "code": 500, "message": "Internal server error" }
+        {
+          "code": 400,
+          "message": "BAD_REQUEST"
+        },
+        {
+          "code": 401,
+          "message": "UNAUTHORIZED"
+        },
+        {
+          "code": 404,
+          "message": "NOT_FOUND"
+        },
+        {
+          "code": 500,
+          "message": "INTERNAL_SERVER_ERROR"
+        }
       ]
     },
     {
@@ -93,12 +117,24 @@
         },
         {
           "name": "offset",
-          "description": "Zero-based byte offset into the graph slice.",
+          "description": "Zero-based character offset into the graph slice.",
           "required": false,
           "x-http-in": "query",
           "schema": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        {
+          "name": "limit",
+          "description": "Maximum characters per page.",
+          "required": false,
+          "x-http-in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 40000
           }
         }
       ],
@@ -106,14 +142,26 @@
         "name": "result",
         "description": "One page of the requested knowledge base.",
         "schema": {
-          "$ref": "#/components/schemas/ContentPage"
+          "$ref": "#/components/schemas/get_kb__ContentPage"
         }
       },
       "errors": [
-        { "code": 400, "message": "Invalid input" },
-        { "code": 401, "message": "Unauthorized" },
-        { "code": 404, "message": "Knowledge base not found" },
-        { "code": 500, "message": "Internal server error" }
+        {
+          "code": 400,
+          "message": "BAD_REQUEST"
+        },
+        {
+          "code": 401,
+          "message": "UNAUTHORIZED"
+        },
+        {
+          "code": 404,
+          "message": "NOT_FOUND"
+        },
+        {
+          "code": 500,
+          "message": "INTERNAL_SERVER_ERROR"
+        }
       ]
     },
     {
@@ -135,27 +183,140 @@
         "description": "Snapshot list of available agent prompts.",
         "schema": {
           "type": "object",
-          "required": ["agents"],
           "properties": {
+            "snapshot_id": {
+              "type": ["string", "null"]
+            },
+            "published_at": {
+              "type": ["string", "null"]
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
             "agents": {
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["name", "description"],
                 "properties": {
-                  "name": { "type": "string", "minLength": 1 },
-                  "description": { "type": "string" }
-                }
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": {
+                    "type": ["string", "null"]
+                  },
+                  "model": {
+                    "type": ["string", "null"]
+                  }
+                },
+                "required": ["name", "description", "model"]
               }
             }
-          }
+          },
+          "required": ["snapshot_id", "published_at", "count", "agents"]
         }
       },
       "errors": [
-        { "code": 400, "message": "Invalid input" },
-        { "code": 401, "message": "Unauthorized" },
-        { "code": 404, "message": "Snapshot not found" },
-        { "code": 500, "message": "Internal server error" }
+        {
+          "code": 400,
+          "message": "BAD_REQUEST"
+        },
+        {
+          "code": 401,
+          "message": "UNAUTHORIZED"
+        },
+        {
+          "code": 404,
+          "message": "NOT_FOUND"
+        },
+        {
+          "code": 500,
+          "message": "INTERNAL_SERVER_ERROR"
+        }
+      ]
+    },
+    {
+      "name": "list_kbs",
+      "summary": "List knowledge bases",
+      "description": "List every knowledge-base graph in the published snapshot.",
+      "paramStructure": "by-name",
+      "x-rex-mutating": false,
+      "x-rex-keywords": ["agent-content", "list", "kbs"],
+      "x-rex-auth": ["bearer"],
+      "x-http": {
+        "method": "GET",
+        "path": "/list_kbs",
+        "protocol": "trpc"
+      },
+      "params": [],
+      "result": {
+        "name": "result",
+        "description": "Snapshot list of available knowledge bases.",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "snapshot_id": {
+              "type": ["string", "null"]
+            },
+            "published_at": {
+              "type": ["string", "null"]
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "kbs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "slug": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kb_version": {
+                    "type": ["string", "null"]
+                  },
+                  "bytes": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["slug", "kb_version", "bytes"]
+              }
+            }
+          },
+          "required": ["snapshot_id", "published_at", "count", "kbs"]
+        }
+      },
+      "errors": [
+        {
+          "code": 400,
+          "message": "BAD_REQUEST"
+        },
+        {
+          "code": 401,
+          "message": "UNAUTHORIZED"
+        },
+        {
+          "code": 404,
+          "message": "NOT_FOUND"
+        },
+        {
+          "code": 500,
+          "message": "INTERNAL_SERVER_ERROR"
+        }
       ]
     },
     {
@@ -189,37 +350,108 @@
         "description": "Created note identifier.",
         "schema": {
           "type": "object",
-          "required": ["id"],
           "properties": {
             "id": {
               "type": "string",
               "minLength": 1
             }
-          }
+          },
+          "required": ["id"]
         }
       },
       "errors": [
-        { "code": 400, "message": "Invalid input" },
-        { "code": 401, "message": "Unauthorized" },
-        { "code": 404, "message": "Namespace not found" },
-        { "code": 500, "message": "Internal server error" }
+        {
+          "code": 400,
+          "message": "BAD_REQUEST"
+        },
+        {
+          "code": 401,
+          "message": "UNAUTHORIZED"
+        },
+        {
+          "code": 404,
+          "message": "NOT_FOUND"
+        },
+        {
+          "code": 500,
+          "message": "INTERNAL_SERVER_ERROR"
+        }
       ]
     }
   ],
   "components": {
     "schemas": {
-      "ContentPage": {
+      "get_agent__ContentPage": {
         "type": "object",
-        "required": ["text", "next_offset"],
         "properties": {
           "text": {
             "type": "string"
           },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "next_offset": {
-            "type": ["integer", "null"],
-            "minimum": 0
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "page_chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "total_chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
-        }
+        },
+        "required": ["text", "offset", "next_offset", "page_chars", "total_chars"]
+      },
+      "get_kb__ContentPage": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "page_chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "total_chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["text", "offset", "next_offset", "page_chars", "total_chars"]
       }
     }
   }

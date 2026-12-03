@@ -1,0 +1,1742 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { initTRPC } from "@trpc/server";
+import { z } from "zod";
+import {
+  OpenRpcValidationError,
+  parseOpenRpcDocument,
+  parseOpenRpcJson,
+} from "../../rex-codegen/src/openrpc.ts";
+import * as pkgIndex from "../src/index.ts";
+import {
+  emitOpenRpc,
+  emitOpenRpcFromFile,
+  type OpenRpcDocument,
+  OpenRpcTranslationError,
+} from "../src/openrpc-emitter.ts";
+import {
+  readTrpcRouterForOpenRpc,
+  TRPC_ERROR_CODE_HTTP_STATUS,
+  unwrapTrpcOpenApiDocument,
+} from "../src/trpc-openapi.ts";
+import {
+  HONO_SERVICE_INFO,
+  honoApp,
+  startHonoLoopbackServer,
+  startTrpcLoopbackServer,
+  TRPC_SERVICE_AUTH_SCHEMES,
+  TRPC_SERVICE_INFO,
+  trpcRouter,
+} from "./fixtures/loopback-services.ts";
+
+const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
+const REPO_ROOT = path.resolve(PACKAGE_ROOT, "..", "..");
+const CLI_PATH = path.join(PACKAGE_ROOT, "src", "cli.ts");
+const LINTER_BIN = path.join(REPO_ROOT, "node_modules", ".bin", "openrpc-linter");
+const RULES_PATH = path.join(REPO_ROOT, "openrpc", "rules.yml");
+const OPENRPC_FIXTURES_DIR = path.join(REPO_ROOT, "openrpc", "fixtures");
+const TEST_FIXTURES_DIR = path.join(import.meta.dir, "fixtures");
+const IDENTITY_OPENAPI_PATH = path.join(TEST_FIXTURES_DIR, "identity.openapi.json");
+const TRPC_OPENAPI_PATH = path.join(TEST_FIXTURES_DIR, "trpc-openapi-3.1.1.json");
+const LOOPBACK_SERVICES_PATH = path.join(TEST_FIXTURES_DIR, "loopback-services.ts");
+
+type CmdResult = {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+
+async function runCmd(cmd: readonly string[], cwd = REPO_ROOT): Promise<CmdResult> {
+  const controller = new AbortController();
+  const proc = Bun.spawn([...cmd], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    signal: controller.signal,
+    timeout: 60_000,
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
+async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function assertPassesLinterAndStrictReader(
+  jsonText: string,
+  label: string,
+  options?: { readonly allowSchemaTypeWarn?: boolean },
+): Promise<OpenRpcDocument> {
+  const parsedStrict = parseOpenRpcJson(jsonText);
+  expect(parsedStrict.openrpc).toBe("1.4.1");
+
+  const exists = await Bun.file(LINTER_BIN).exists();
+  if (!exists) {
+    throw new Error(`Missing pinned openrpc-linter binary at ${LINTER_BIN}`);
+  }
+
+  await withTempDir(`openrpc-check-${label}-`, async (dir) => {
+    const filePath = path.join(dir, `${label}.openrpc.json`);
+    await Bun.write(filePath, jsonText);
+
+    const valRes = await runCmd([LINTER_BIN, "validate", filePath]);
+    expect({
+      label,
+      step: "validate",
+      exitCode: valRes.exitCode,
+      stderr: valRes.stderr,
+      stdout: valRes.stdout,
+    }).toMatchObject({ exitCode: 0 });
+
+    const lintRes = await runCmd([
+      LINTER_BIN,
+      "lint",
+      filePath,
+      "-r",
+      RULES_PATH,
+      "--format",
+      "json",
+    ]);
+    expect({
+      label,
+      step: "lint",
+      exitCode: lintRes.exitCode,
+      stderr: lintRes.stderr,
+    }).toMatchObject({ exitCode: 0 });
+
+    const diagnostics: unknown = JSON.parse(lintRes.stdout.trim()) ?? [];
+    expect(Array.isArray(diagnostics)).toBe(true);
+    if (options?.allowSchemaTypeWarn === true) {
+      const list = diagnostics as Array<{ ruleId?: string; severity?: string }>;
+      expect(list.every((d) => d.ruleId === "schema-type" && d.severity === "warn")).toBe(true);
+    } else {
+      expect(diagnostics).toEqual([]);
+    }
+  });
+
+  return JSON.parse(jsonText) as OpenRpcDocument;
+}
+
+function expectTranslationError(fn: () => unknown): OpenRpcTranslationError {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(OpenRpcTranslationError);
+    return error as OpenRpcTranslationError;
+  }
+  throw new Error("Expected OpenRpcTranslationError to be thrown, but translation succeeded");
+}
+
+function makeBaseOpenApiDoc(
+  paths: Record<string, unknown>,
+  extra?: {
+    readonly openapi?: string;
+    readonly components?: Record<string, unknown>;
+    readonly servers?: readonly Record<string, unknown>[];
+    readonly security?: readonly Record<string, readonly string[]>[];
+  },
+): Record<string, unknown> {
+  return {
+    openapi: extra?.openapi ?? "3.1.0",
+    info: {
+      title: "Rule Fixture",
+      description: "Minimal OpenAPI fixture for OpenRPC translation rules.",
+      version: "1.0.0",
+    },
+    ...(extra?.servers !== undefined ? { servers: extra.servers } : {}),
+    ...(extra?.security !== undefined ? { security: extra.security } : {}),
+    paths,
+    ...(extra?.components !== undefined ? { components: extra.components } : {}),
+  };
+}
+
+describe("AC-1: Translation goldens and per-rule pinned goldens/refusals", () => {
+  test("emit-openrpc CLI and emitOpenRpc() produce byte-identical goldens on two runs matching openrpc/fixtures/{identity,hono,trpc-router}.openrpc.json and pass T1 reader + negative cases", async () => {
+    const identityOpenApi = (await Bun.file(IDENTITY_OPENAPI_PATH).json()) as Record<
+      string,
+      unknown
+    >;
+
+    // Programmatic emitOpenRpc() on two consecutive runs for all three sources.
+    const idRun1 = emitOpenRpc({ kind: "openapi", document: identityOpenApi });
+    const idRun2 = emitOpenRpc({ kind: "openapi", document: identityOpenApi });
+    expect(idRun1.json).toBe(idRun2.json);
+
+    const honoRun1 = emitOpenRpc({
+      kind: "openapi-app",
+      app: honoApp,
+      info: HONO_SERVICE_INFO,
+    });
+    const honoRun2 = emitOpenRpc({
+      kind: "openapi-app",
+      app: honoApp,
+      info: HONO_SERVICE_INFO,
+    });
+    expect(honoRun1.json).toBe(honoRun2.json);
+
+    const trpcRun1 = emitOpenRpc(
+      {
+        kind: "trpc",
+        router: trpcRouter,
+        info: TRPC_SERVICE_INFO,
+      },
+      { authSchemes: TRPC_SERVICE_AUTH_SCHEMES },
+    );
+    const trpcRun2 = emitOpenRpc(
+      {
+        kind: "trpc",
+        router: trpcRouter,
+        info: TRPC_SERVICE_INFO,
+      },
+      { authSchemes: TRPC_SERVICE_AUTH_SCHEMES },
+    );
+    expect(trpcRun1.json).toBe(trpcRun2.json);
+
+    // Byte-for-byte equality with committed openrpc/fixtures/*.openrpc.json.
+    const goldenIdentity = await Bun.file(
+      path.join(OPENRPC_FIXTURES_DIR, "identity.openrpc.json"),
+    ).text();
+    const goldenHono = await Bun.file(path.join(OPENRPC_FIXTURES_DIR, "hono.openrpc.json")).text();
+    const goldenTrpc = await Bun.file(
+      path.join(OPENRPC_FIXTURES_DIR, "trpc-router.openrpc.json"),
+    ).text();
+
+    expect(idRun1.json).toBe(goldenIdentity);
+    expect(honoRun1.json).toBe(goldenHono);
+    expect(trpcRun1.json).toBe(goldenTrpc);
+
+    // CLI `emit-openrpc` produces byte-identical output on two runs (and passes `--check`).
+    await withTempDir("emit-openrpc-cli-", async (dir) => {
+      const idOut = path.join(dir, "identity.openrpc.json");
+      const honoOut = path.join(dir, "hono.openrpc.json");
+      const trpcOut = path.join(dir, "trpc-router.openrpc.json");
+
+      for (let run = 0; run < 2; run += 1) {
+        const cliId = await runCmd([
+          "bun",
+          CLI_PATH,
+          "emit-openrpc",
+          "--kind",
+          "openapi",
+          "--input",
+          IDENTITY_OPENAPI_PATH,
+          "--out",
+          idOut,
+        ]);
+        expect({ run, step: "identity", ...cliId }).toMatchObject({ exitCode: 0 });
+        expect(await Bun.file(idOut).text()).toBe(goldenIdentity);
+
+        const cliHono = await runCmd([
+          "bun",
+          CLI_PATH,
+          "emit-openrpc",
+          "--kind",
+          "openapi",
+          "--input",
+          LOOPBACK_SERVICES_PATH,
+          "--export",
+          "honoApp",
+          "--title",
+          HONO_SERVICE_INFO.title,
+          "--doc-version",
+          HONO_SERVICE_INFO.version,
+          "--description",
+          HONO_SERVICE_INFO.description,
+          "--out",
+          honoOut,
+        ]);
+        expect({ run, step: "hono", ...cliHono }).toMatchObject({ exitCode: 0 });
+        expect(await Bun.file(honoOut).text()).toBe(goldenHono);
+
+        const cliTrpc = await runCmd([
+          "bun",
+          CLI_PATH,
+          "emit-openrpc",
+          "--kind",
+          "trpc",
+          "--input",
+          LOOPBACK_SERVICES_PATH,
+          "--export",
+          "trpcRouter",
+          "--title",
+          TRPC_SERVICE_INFO.title,
+          "--doc-version",
+          TRPC_SERVICE_INFO.version,
+          "--description",
+          TRPC_SERVICE_INFO.description,
+          "--auth-scheme",
+          "bearer",
+          "--out",
+          trpcOut,
+        ]);
+        expect({ run, step: "trpc", ...cliTrpc }).toMatchObject({ exitCode: 0 });
+        expect(await Bun.file(trpcOut).text()).toBe(goldenTrpc);
+      }
+
+      // --check passes when up to date and fails on drift.
+      const checkOk = await runCmd([
+        "bun",
+        CLI_PATH,
+        "emit-openrpc",
+        "--kind",
+        "openapi",
+        "--input",
+        IDENTITY_OPENAPI_PATH,
+        "--out",
+        idOut,
+        "--check",
+      ]);
+      expect(checkOk.exitCode).toBe(0);
+
+      await Bun.write(idOut, "{}\n");
+      const checkDrift = await runCmd([
+        "bun",
+        CLI_PATH,
+        "emit-openrpc",
+        "--kind",
+        "openapi",
+        "--input",
+        IDENTITY_OPENAPI_PATH,
+        "--out",
+        idOut,
+        "--check",
+      ]);
+      expect(checkDrift.exitCode).toBe(1);
+    });
+
+    // All three regenerated goldens pass T1's strict reader and openrpc-linter validate + lint.
+    await assertPassesLinterAndStrictReader(goldenIdentity, "golden-identity");
+    await assertPassesLinterAndStrictReader(goldenHono, "golden-hono");
+    await assertPassesLinterAndStrictReader(goldenTrpc, "golden-trpc");
+
+    // T1 negative-cases.json still passes under T1's reader.
+    const negFixture = (await Bun.file(
+      path.join(OPENRPC_FIXTURES_DIR, "negative-cases.json"),
+    ).json()) as {
+      readonly validate_failures: readonly {
+        readonly id: string;
+        readonly readerExpects: string;
+        readonly document: unknown;
+      }[];
+      readonly lint_failures: readonly {
+        readonly id: string;
+        readonly readerExpects: string;
+        readonly document: unknown;
+      }[];
+      readonly reader_only_failures: readonly { readonly id: string; readonly document: unknown }[];
+    };
+    for (const item of negFixture.reader_only_failures) {
+      expect(() => parseOpenRpcDocument(item.document)).toThrow(OpenRpcValidationError);
+    }
+    for (const item of [...negFixture.validate_failures, ...negFixture.lint_failures]) {
+      if (item.readerExpects === "reject") {
+        expect(() => parseOpenRpcDocument(item.document)).toThrow(OpenRpcValidationError);
+      } else {
+        expect(parseOpenRpcDocument(item.document).methods.length).toBeGreaterThan(0);
+      }
+    }
+
+    // Confirm the real loopback Hono and tRPC fixture servers handle live requests matching the contracts.
+    const honoServer = startHonoLoopbackServer();
+    const trpcServer = startTrpcLoopbackServer();
+    try {
+      const listRes = await fetch(`${honoServer.url}/items`);
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as Array<{ id: string }>;
+      expect(listBody.length).toBeGreaterThan(0);
+
+      const delRes = await fetch(`${honoServer.url}/items/${listBody[0]?.id ?? "item-1"}`, {
+        method: "DELETE",
+      });
+      expect(delRes.status).toBe(204);
+      expect(honoServer.requestCount()).toBe(2);
+
+      const trpcListRes = await fetch(`${trpcServer.url}/list_agents`);
+      expect(trpcListRes.status).toBe(200);
+      const trpcListBody = (await trpcListRes.json()) as {
+        result?: { data?: { count?: number } };
+      };
+      expect(trpcListBody.result?.data?.count).toBe(1);
+
+      const trpcCreateRes = await fetch(`${trpcServer.url}/notes.create`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "loopback-smoke" }),
+      });
+      expect(trpcCreateRes.status).toBe(200);
+      const trpcCreateBody = (await trpcCreateRes.json()) as {
+        result?: { data?: { id?: string } };
+      };
+      expect(trpcCreateBody.result?.data?.id).toBe("note-1");
+      expect(trpcServer.requestCount()).toBe(2);
+
+      console.log(
+        `AC-1 observation: emit-openrpc CLI (${CLI_PATH}) + emitOpenRpc() matched openrpc/fixtures/{identity,hono,trpc-router}.openrpc.json byte-for-byte across 2 runs; loopback Hono (${honoServer.url}, requests=${honoServer.requestCount()}) + tRPC (${trpcServer.url}, requests=${trpcServer.requestCount()}) live; T1 reader + ${negFixture.reader_only_failures.length + negFixture.validate_failures.length + negFixture.lint_failures.length} negative cases verified`,
+      );
+    } finally {
+      honoServer.stop();
+      trpcServer.stop();
+    }
+  }, 60_000);
+
+  test("pins one small golden or one refusal for all 13 rules across AC2-AC4", async () => {
+    // 1. A 204 -> result schema { type: "null" }
+    const doc204 = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc({
+        "/widgets/{id}": {
+          delete: {
+            operationId: "deleteWidget",
+            summary: "Delete widget",
+            description: "Delete a widget with HTTP 204.",
+            parameters: [
+              {
+                name: "id",
+                in: "path",
+                required: true,
+                schema: { type: "string", minLength: 1 },
+              },
+            ],
+            responses: {
+              "204": { description: "Widget deleted." },
+              "404": { description: "Not found" },
+            },
+          },
+        },
+      }),
+    });
+    const checked204 = await assertPassesLinterAndStrictReader(doc204.json, "rule-204");
+    expect(checked204.methods[0]?.result.schema).toEqual({ type: "null" });
+
+    // 2. A 3.0 nullable (primitive, enum, $ref, no-type)
+    const docNullable = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc(
+        {
+          "/records": {
+            get: {
+              operationId: "getRecord",
+              summary: "Get nullable record",
+              description: "Exercises OpenAPI 3.0 nullable conversion.",
+              responses: {
+                "200": {
+                  description: "Record response.",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        properties: {
+                          label: { type: "string", nullable: true },
+                          state: { type: "string", enum: ["on", "off"], nullable: true },
+                          tag: { $ref: "#/components/schemas/Tag", nullable: true },
+                          raw: { allOf: [{ type: "object" }], nullable: true },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        {
+          openapi: "3.0.3",
+          components: {
+            schemas: {
+              Tag: { type: "string", minLength: 1 },
+            },
+          },
+        },
+      ),
+    });
+    const checkedNullable = await assertPassesLinterAndStrictReader(
+      docNullable.json,
+      "rule-nullable",
+    );
+    const nullableProps = (
+      checkedNullable.methods[0]?.result.schema as
+        | { properties?: Record<string, unknown> }
+        | undefined
+    )?.properties;
+    expect(nullableProps?.label).toEqual({ type: ["string", "null"] });
+    expect(nullableProps?.state).toEqual({
+      anyOf: [{ type: "string", enum: ["on", "off"] }, { type: "null" }],
+    });
+    expect(nullableProps?.tag).toEqual({
+      anyOf: [{ $ref: "#/components/schemas/Tag" }, { type: "null" }],
+    });
+    expect(nullableProps?.raw).toEqual({
+      anyOf: [{ allOf: [{ type: "object" }] }, { type: "null" }],
+    });
+
+    // 3. A 2020-12 tuple (prefixItems -> items[] + additionalItems)
+    const docTuple = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc({
+        "/coords": {
+          get: {
+            operationId: "getCoords",
+            summary: "Get coordinate tuple",
+            description: "Exercises Draft 2020-12 prefixItems conversion.",
+            responses: {
+              "200": {
+                description: "Coordinate pair.",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "array",
+                      prefixItems: [{ type: "number" }, { type: "number" }],
+                      items: false,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    });
+    const checkedTuple = await assertPassesLinterAndStrictReader(docTuple.json, "rule-tuple");
+    expect(checkedTuple.methods[0]?.result.schema).toEqual({
+      type: "array",
+      items: [{ type: "number" }, { type: "number" }],
+      additionalItems: false,
+    });
+
+    // 4. A recursive Zod type (wrapped recursive schema emits #/definitions/__schema0 -> hoisted!)
+    type TreeNode = { label: string; next?: TreeNode };
+    const treeNodeSchema: z.ZodType<TreeNode> = z.lazy(() =>
+      z.object({
+        label: z.string().min(1),
+        next: treeNodeSchema.optional(),
+      }),
+    );
+    const tRec = initTRPC.meta<{ title: string; description: string }>().create();
+    const recRouter = tRec.router({
+      "tree.get": tRec.procedure
+        .meta({ title: "Get tree", description: "Return a recursive tree structure." })
+        .output(z.object({ root: treeNodeSchema }))
+        .query(() => ({ root: { label: "root" } })),
+    });
+    const docRec = emitOpenRpc({
+      kind: "trpc",
+      router: recRouter,
+      info: { title: "Recursive", version: "1.0.0" },
+    });
+    expect(docRec.json).not.toContain("#/definitions");
+    expect(docRec.json).not.toContain("#/$defs");
+    expect(docRec.json).toContain("#/components/schemas/tree_get____schema0");
+    const checkedRec = await assertPassesLinterAndStrictReader(docRec.json, "rule-recursive-zod");
+    expect(checkedRec.components?.schemas?.tree_get____schema0).toBeDefined();
+
+    // 5. A schema shared by two methods
+    const docShared = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc(
+        {
+          "/alpha": {
+            get: {
+              operationId: "getAlpha",
+              summary: "Get alpha",
+              description: "Return shared DTO from alpha.",
+              responses: {
+                "200": {
+                  description: "Alpha DTO.",
+                  content: {
+                    "application/json": { schema: { $ref: "#/components/schemas/SharedDto" } },
+                  },
+                },
+              },
+            },
+          },
+          "/beta": {
+            get: {
+              operationId: "getBeta",
+              summary: "Get beta",
+              description: "Return shared DTO from beta.",
+              responses: {
+                "200": {
+                  description: "Beta DTO.",
+                  content: {
+                    "application/json": { schema: { $ref: "#/components/schemas/SharedDto" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        {
+          components: {
+            schemas: {
+              SharedDto: {
+                type: "object",
+                required: ["id"],
+                additionalProperties: false,
+                properties: { id: { type: "string" } },
+              },
+            },
+          },
+        },
+      ),
+    });
+    const checkedShared = await assertPassesLinterAndStrictReader(docShared.json, "rule-shared");
+    expect(checkedShared.methods.map((m) => m.name)).toEqual(["getAlpha", "getBeta"]);
+    expect(checkedShared.methods[0]?.result.schema).toEqual({
+      $ref: "#/components/schemas/SharedDto",
+    });
+    expect(checkedShared.methods[1]?.result.schema).toEqual({
+      $ref: "#/components/schemas/SharedDto",
+    });
+    expect(checkedShared.components?.schemas?.SharedDto).toEqual({
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+    });
+
+    // 6. A body with minProperties (not flattened -> single `body` param)
+    const docMinProps = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc({
+        "/widgets/{id}": {
+          patch: {
+            operationId: "patchWidget",
+            summary: "Patch widget",
+            description: "Patch at least one widget property.",
+            parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    minProperties: 1,
+                    properties: {
+                      name: { type: "string" },
+                      count: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "204": { description: "Patched." } },
+          },
+        },
+      }),
+    });
+    const checkedMinProps = await assertPassesLinterAndStrictReader(
+      docMinProps.json,
+      "rule-minprops",
+    );
+    expect(checkedMinProps.methods[0]?.params.map((p) => p.name)).toEqual(["id", "body"]);
+    expect(checkedMinProps.methods[0]?.params[1]?.["x-http-in"]).toBe("body");
+    expect(
+      (checkedMinProps.methods[0]?.params[1]?.schema as Record<string, unknown> | undefined)
+        ?.minProperties,
+    ).toBe(1);
+
+    // 7. A path/query clash -> refusal naming both locations
+    const clashErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/widgets/{id}": {
+            get: {
+              operationId: "getWidget",
+              summary: "Get widget",
+              description: "Clashes path and query id.",
+              parameters: [
+                { name: "id", in: "path", required: true, schema: { type: "string" } },
+                { name: "id", in: "query", required: false, schema: { type: "string" } },
+              ],
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      }),
+    );
+    expect(clashErr.message).toContain("path");
+    expect(clashErr.message).toContain("query");
+    expect(clashErr.message).toContain("id");
+
+    // 8. A body-property clash -> body kept whole as `body`
+    const docBodyClash = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc({
+        "/widgets/{id}": {
+          put: {
+            operationId: "replaceWidget",
+            summary: "Replace widget",
+            description: "Body has id property clashing with path param id.",
+            parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["id", "name"],
+                    properties: {
+                      id: { type: "string" },
+                      name: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "204": { description: "Replaced." } },
+          },
+        },
+      }),
+    });
+    const checkedBodyClash = await assertPassesLinterAndStrictReader(
+      docBodyClash.json,
+      "rule-body-clash",
+    );
+    expect(checkedBodyClash.methods[0]?.params.map((p) => p.name)).toEqual(["id", "body"]);
+    expect(checkedBodyClash.methods[0]?.params[1]?.["x-http-in"]).toBe("body");
+
+    // 9. A cookie param -> refusal
+    const cookieErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/session": {
+            get: {
+              operationId: "getSession",
+              summary: "Get session",
+              description: "Cookie param must be refused.",
+              parameters: [{ name: "sid", in: "cookie", schema: { type: "string" } }],
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      }),
+    );
+    expect(cookieErr.message.toLowerCase()).toContain("cookie");
+
+    // 10. A text/plain body -> refusal
+    const textPlainErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/notes": {
+            post: {
+              operationId: "postNote",
+              summary: "Post plain text note",
+              description: "Non-JSON body must be refused.",
+              requestBody: {
+                required: true,
+                content: {
+                  "text/plain": { schema: { type: "string" } },
+                },
+              },
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      }),
+    );
+    expect(textPlainErr.message).toContain("text/plain");
+
+    // 11. An `rpc.`-prefixed operationId -> refusal
+    const rpcPrefixErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/ping": {
+            get: {
+              operationId: "rpc.ping",
+              summary: "Ping",
+              description: "Reserved rpc. prefix must fail.",
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      }),
+    );
+    expect(rpcPrefixErr.message).toContain("rpc.");
+
+    // 12. An @trpc/openapi operation with no summary -> refusal naming the operation
+    const trpcOpenApiDoc = structuredClone(
+      (await Bun.file(TRPC_OPENAPI_PATH).json()) as Record<string, unknown>,
+    );
+    const getAgentOp = (
+      (trpcOpenApiDoc.paths as Record<string, Record<string, Record<string, unknown>>>)[
+        "/get_agent"
+      ] as Record<string, Record<string, unknown>>
+    ).get;
+    if (getAgentOp !== undefined) {
+      delete getAgentOp.summary;
+    }
+    const noSummaryErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: trpcOpenApiDoc }),
+    );
+    expect(noSummaryErr.message).toContain("get_agent");
+
+    // 13. An unevaluatedProperties schema -> refusal
+    const unevalErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/strict": {
+            get: {
+              operationId: "getStrict",
+              summary: "Get strict object",
+              description: "unevaluatedProperties must fail.",
+              responses: {
+                "200": {
+                  description: "Strict.",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        properties: { a: { type: "string" } },
+                        unevaluatedProperties: false,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }),
+      }),
+    );
+    expect(unevalErr.message).toContain("unevaluatedProperties");
+  }, 60_000);
+});
+
+describe("AC-2: Document shape, sorting, HTTP verbs, naming, x-http, x-rex-mutating, x-rex-auth", () => {
+  test("emits 1.4.1, sorted methods, no servers[], by-name, ordered path/query/header/body, skips HEAD/OPTIONS/TRACE and subscriptions, enforces x-rex-mutating override and rpc. refusal", async () => {
+    const doc = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc(
+        {
+          "/z/{orgId}": {
+            head: {
+              operationId: "headOrg",
+              summary: "Head org",
+              description: "Skipped HEAD.",
+              responses: { "204": { description: "OK." } },
+            },
+            options: {
+              operationId: "optionsOrg",
+              summary: "Options org",
+              description: "Skipped OPTIONS.",
+              responses: { "204": { description: "OK." } },
+            },
+            trace: {
+              operationId: "traceOrg",
+              summary: "Trace org",
+              description: "Skipped TRACE.",
+              responses: { "204": { description: "OK." } },
+            },
+            post: {
+              operationId: "zSearch",
+              summary: "Read-only POST search",
+              description: "Explicit x-rex-mutating false overrides POST default.",
+              "x-rex-mutating": false,
+              security: [{ api_key: [] }],
+              parameters: [
+                { name: "X-Custom", in: "header", required: false, schema: { type: "string" } },
+                { name: "q", in: "query", required: false, schema: { type: "string" } },
+                { name: "orgId", in: "path", required: true, schema: { type: "string" } },
+              ],
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["filter"],
+                      properties: { filter: { type: "string" } },
+                    },
+                  },
+                },
+              },
+              responses: {
+                "200": {
+                  description: "Search results.",
+                  content: {
+                    "application/json": { schema: { type: "array", items: { type: "string" } } },
+                  },
+                },
+              },
+            },
+          },
+          "/a": {
+            get: {
+              operationId: "aRead",
+              summary: "Read A",
+              description: "Default GET is non-mutating.",
+              responses: {
+                "200": {
+                  description: "Read payload.",
+                  content: { "application/json": { schema: { type: "string" } } },
+                },
+              },
+            },
+            patch: {
+              operationId: "mPatch",
+              summary: "Patch A",
+              description: "Default PATCH is mutating.",
+              responses: { "204": { description: "Patched." } },
+            },
+          },
+        },
+        {
+          servers: [{ url: "https://api.example.com" }],
+          components: {
+            securitySchemes: { api_key: { type: "http", scheme: "bearer" } },
+          },
+        },
+      ),
+    });
+
+    const parsed = await assertPassesLinterAndStrictReader(doc.json, "ac2-shape");
+    expect(parsed.openrpc).toBe("1.4.1");
+    expect("servers" in parsed).toBe(false);
+    expect(parsed.methods.map((m) => m.name)).toEqual(["aRead", "mPatch", "zSearch"]);
+
+    const zSearch = parsed.methods[2];
+    expect(zSearch?.paramStructure).toBe("by-name");
+    expect(zSearch?.["x-rex-mutating"]).toBe(false);
+    expect(zSearch?.["x-rex-auth"]).toEqual(["api_key"]);
+    expect(zSearch?.["x-http"]).toEqual({ method: "POST", path: "/z/{orgId}", protocol: "rest" });
+    expect(zSearch?.params.map((p) => [p.name, p["x-http-in"]])).toEqual([
+      ["orgId", "path"],
+      ["q", "query"],
+      ["X-Custom", "header"],
+      ["filter", "body"],
+    ]);
+    expect(zSearch?.result.description).toBe("Search results.");
+    expect(parsed.methods[0]?.["x-rex-mutating"]).toBe(false);
+    expect(parsed.methods[1]?.["x-rex-mutating"]).toBe(true);
+
+    // Non-boolean x-rex-mutating fails translation.
+    const badMutErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/bad": {
+            post: {
+              operationId: "badMut",
+              summary: "Bad mutating",
+              description: "Non-boolean x-rex-mutating must fail.",
+              "x-rex-mutating": "false",
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      }),
+    );
+    expect(badMutErr.message).toContain("x-rex-mutating");
+
+    // Invalid operationId (not matching ^[A-Za-z][A-Za-z0-9_]*$) fails translation.
+    expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/bad-id": {
+            get: {
+              operationId: "123-bad",
+              summary: "Bad id",
+              description: "Invalid operationId must fail.",
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      }),
+    );
+
+    // Credential-bearing OpenAPI servers[].url fails translation without leaking password.
+    const credSecret = "super-secret-url-pass-999";
+    const credUrlErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc(
+          {
+            "/ok": {
+              get: {
+                operationId: "okOp",
+                summary: "OK",
+                description: "OK op.",
+                responses: { "204": { description: "OK." } },
+              },
+            },
+          },
+          { servers: [{ url: `https://user:${credSecret}@api.example.com` }] },
+        ),
+      }),
+    );
+    expect(credUrlErr.message).not.toContain(credSecret);
+
+    // tRPC subscriptions are skipped; rpc.* procedure fails translation; query=false, mutation=true.
+    const t = initTRPC.meta<{ title: string; description: string }>().create();
+    const subRouter = t.router({
+      events: t.procedure
+        .meta({ title: "Events", description: "Subscription should be skipped." })
+        .subscription(async function* () {
+          yield "tick";
+        }),
+      ping: t.procedure
+        .meta({ title: "Ping", description: "Read-only query." })
+        .output(z.object({ ok: z.boolean() }))
+        .query(() => ({ ok: true })),
+      write: t.procedure
+        .meta({ title: "Write", description: "State-changing mutation." })
+        .input(z.object({ value: z.string() }))
+        .output(z.object({ saved: z.boolean() }))
+        .mutation(() => ({ saved: true })),
+    });
+    const trpcRes = emitOpenRpc({
+      kind: "trpc",
+      router: subRouter,
+      info: { title: "SubTest", version: "1.0.0" },
+    });
+    const parsedSub = await assertPassesLinterAndStrictReader(trpcRes.json, "ac2-trpc-sub");
+    expect(parsedSub.methods.map((m) => m.name)).toEqual(["ping", "write"]);
+    expect(parsedSub.methods[0]?.["x-rex-mutating"]).toBe(false);
+    expect(parsedSub.methods[0]?.["x-http"]).toEqual({
+      method: "GET",
+      path: "/ping",
+      protocol: "trpc",
+    });
+    expect(parsedSub.methods[1]?.["x-rex-mutating"]).toBe(true);
+    expect(parsedSub.methods[1]?.["x-http"]).toEqual({
+      method: "POST",
+      path: "/write",
+      protocol: "trpc",
+    });
+
+    const rpcTrpcRouter = t.router({
+      rpc: t.router({
+        bad: t.procedure
+          .meta({ title: "Bad", description: "Reserved rpc prefix." })
+          .query(() => "no"),
+      }),
+    });
+    const rpcTrpcErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "trpc",
+        router: rpcTrpcRouter,
+        info: { title: "RpcBad", version: "1.0.0" },
+      }),
+    );
+    expect(rpcTrpcErr.message).toContain("rpc.");
+
+    console.log(
+      "AC-2 observation: verified OpenAPI + tRPC document shape, sorting, param ordering, x-http, x-rex-mutating, x-rex-auth, verb/subscription skipping, and rpc. refusal",
+    );
+  }, 60_000);
+});
+
+describe("AC-3: Draft-07 conversion, definitions/$defs hoisting, collision detection, and open results", () => {
+  test("hoists definitions/$defs to <method>__<name>, rewrites all refs, rejects conflicting hoisted names, converts 3.0 bounds/nullable/tuples, strips non-Draft-07 annotations, refuses forbidden keywords, and opens result schemas at every depth", async () => {
+    // Hoisting + OpenAPI 3.0 boolean exclusiveMinimum/Maximum + stripping $schema/discriminator/xml/externalDocs/example + nested additionalProperties:false opening.
+    const doc = emitOpenRpc({
+      kind: "openapi",
+      document: makeBaseOpenApiDoc(
+        {
+          "/metrics": {
+            post: {
+              operationId: "recordMetric",
+              summary: "Record metric",
+              description: "Tests Draft-07 schema conversion and hoisting.",
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      $schema: "https://json-schema.org/draft/2020-12/schema",
+                      type: "object",
+                      required: ["score", "pair"],
+                      $defs: {
+                        Score: {
+                          type: "number",
+                          minimum: 0,
+                          exclusiveMinimum: true,
+                          maximum: 100,
+                          exclusiveMaximum: true,
+                          example: 42,
+                          xml: { name: "score" },
+                          externalDocs: { url: "https://example.com/score" },
+                        },
+                      },
+                      properties: {
+                        score: { $ref: "#/$defs/Score" },
+                        pair: {
+                          type: "array",
+                          prefixItems: [{ type: "string" }, { type: "integer" }],
+                          items: { type: "boolean" },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+              responses: {
+                "200": {
+                  description: "Recorded metric.",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        additionalProperties: false,
+                        discriminator: { propertyName: "kind" },
+                        example: { kind: "ok" },
+                        properties: {
+                          nested: {
+                            type: "object",
+                            additionalProperties: false,
+                            properties: {
+                              leaf: {
+                                type: "object",
+                                additionalProperties: false,
+                                properties: { value: { type: "string" } },
+                              },
+                            },
+                          },
+                          shared: { $ref: "#/components/schemas/Envelope" },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        {
+          components: {
+            schemas: {
+              Envelope: {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  inner: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: { ok: { type: "boolean" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ),
+    });
+
+    const parsed = await assertPassesLinterAndStrictReader(doc.json, "ac3-draft07");
+    expect(doc.json).not.toContain("#/$defs");
+    expect(doc.json).not.toContain("#/definitions");
+    expect(doc.json).not.toContain('"$schema"');
+    expect(doc.json).not.toContain('"discriminator"');
+    expect(doc.json).not.toContain('"xml"');
+    expect(doc.json).not.toContain('"externalDocs"');
+    expect(doc.json).not.toContain('"example"');
+    expect(doc.json).not.toContain('"additionalProperties": false');
+
+    expect(parsed.components?.schemas?.recordMetric__Score).toEqual({
+      type: "number",
+      exclusiveMinimum: 0,
+      exclusiveMaximum: 100,
+    });
+    expect(parsed.components?.schemas?.Envelope).toEqual({
+      type: "object",
+      properties: {
+        inner: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+        },
+      },
+    });
+    expect(parsed.methods[0]?.params[0]?.schema).toEqual({
+      $ref: "#/components/schemas/recordMetric__Score",
+    });
+    expect(parsed.methods[0]?.params[1]?.schema).toEqual({
+      type: "array",
+      items: [{ type: "string" }, { type: "integer" }],
+      additionalItems: { type: "boolean" },
+    });
+
+    // Hoisted name collision with a different schema fails translation naming both.
+    const collisionErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc(
+          {
+            "/collide": {
+              post: {
+                operationId: "collide",
+                summary: "Collide hoisted schema",
+                description: "Hoisted collide__Item conflicts with existing component schema.",
+                requestBody: {
+                  required: true,
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        $defs: {
+                          Item: { type: "integer" },
+                        },
+                        properties: {
+                          item: { $ref: "#/$defs/Item" },
+                        },
+                      },
+                    },
+                  },
+                },
+                responses: {
+                  "200": {
+                    description: "Conflicting component.",
+                    content: {
+                      "application/json": {
+                        schema: { $ref: "#/components/schemas/collide__Item" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          {
+            components: {
+              schemas: {
+                collide__Item: { type: "string" },
+              },
+            },
+          },
+        ),
+      }),
+    );
+    expect(collisionErr.message).toContain("collide__Item");
+    expect(collisionErr.message).toContain("collide");
+
+    // Forbidden keywords: unevaluatedProperties, $dynamicRef, $anchor, $id all fail translation.
+    for (const [kw, schema] of [
+      ["unevaluatedProperties", { type: "object", unevaluatedProperties: false }],
+      ["$dynamicRef", { $dynamicRef: "#meta" }],
+      ["$anchor", { type: "string", $anchor: "my_anchor" }],
+      ["$id", { type: "string", $id: "https://example.com/s.json" }],
+    ] as const) {
+      const err = expectTranslationError(() =>
+        emitOpenRpc({
+          kind: "openapi",
+          document: makeBaseOpenApiDoc({
+            "/forbid": {
+              get: {
+                operationId: "forbid",
+                summary: "Forbid keyword",
+                description: `Must fail on ${kw}.`,
+                responses: {
+                  "200": {
+                    description: "Forbidden.",
+                    content: { "application/json": { schema } },
+                  },
+                },
+              },
+            },
+          }),
+        }),
+      );
+      expect(err.message).toContain(kw);
+    }
+
+    // YAML input via Bun.YAML.parse works in openapi-text mode.
+    const yamlText = [
+      'openapi: "3.1.0"',
+      "info:",
+      '  title: "YAML Service"',
+      '  version: "1.0.0"',
+      "paths:",
+      "  /ping:",
+      "    get:",
+      '      operationId: "ping"',
+      '      summary: "Ping YAML"',
+      '      description: "Ping parsed from YAML."',
+      "      responses:",
+      '        "200":',
+      '          description: "Pong."',
+      "          content:",
+      "            application/json:",
+      "              schema:",
+      '                type: "string"',
+    ].join("\n");
+    const yamlRes = emitOpenRpc({ kind: "openapi-text", text: yamlText, format: "yaml" });
+    const parsedYaml = await assertPassesLinterAndStrictReader(yamlRes.json, "ac3-yaml");
+    expect(parsedYaml.methods[0]?.name).toBe("ping");
+
+    console.log(
+      "AC-3 observation: verified Draft-07 conversion, hoisting, collision refusal, forbidden keywords, result opening, and YAML parsing against T1 strict reader + openrpc-linter",
+    );
+  }, 60_000);
+});
+
+describe("AC-4: Params, body flattening, reserved headers, results, errors, and sanitized excerpts", () => {
+  test("preserves body on dependencies/patternProperties, strips reserved headers before schema read, merges 2xx in order, emits closed ErrorObjects, maps tRPC meta.errors, and sanitizes rejected excerpts", async () => {
+    // Reserved headers (Authorization, Accept, Content-Type, module-managed X-Tenant) stripped in any case BEFORE reading schema (even invalid schema on Authorization).
+    const doc = emitOpenRpc(
+      {
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/records": {
+            post: {
+              operationId: "upsertRecord",
+              summary: "Upsert record",
+              description:
+                "Tests header stripping, multi-2xx anyOf, and explicit vs wildcard errors.",
+              parameters: [
+                {
+                  name: "AuThOrIzAtIoN",
+                  in: "header",
+                  required: true,
+                  schema: { unevaluatedProperties: false },
+                },
+                {
+                  name: "ACCEPT",
+                  in: "header",
+                  required: false,
+                  schema: { $id: "should-never-be-read" },
+                },
+                {
+                  name: "content-type",
+                  in: "header",
+                  required: false,
+                  schema: { $anchor: "ignored" },
+                },
+                {
+                  name: "x-tenant",
+                  in: "header",
+                  required: true,
+                  schema: { $dynamicRef: "#ignored" },
+                },
+                {
+                  name: "X-Trace-Id",
+                  in: "header",
+                  required: false,
+                  schema: { type: "string", minLength: 1 },
+                },
+              ],
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: { a: { type: "string" }, b: { type: "string" } },
+                      dependencies: { a: ["b"] },
+                    },
+                  },
+                },
+              },
+              responses: {
+                "201": {
+                  description: "Created.",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        required: ["created"],
+                        properties: { created: { type: "boolean" } },
+                      },
+                    },
+                  },
+                },
+                "200": {
+                  description: "Updated.",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        required: ["updated"],
+                        properties: { updated: { type: "boolean" } },
+                      },
+                    },
+                  },
+                },
+                "400": { description: "Bad input" },
+                "409": { description: "Conflict" },
+                "4XX": { description: "Wildcard 4XX ignored" },
+                "5XX": { description: "Wildcard 5XX ignored" },
+                default: { description: "Default ignored" },
+              },
+            },
+          },
+          "/pattern": {
+            post: {
+              operationId: "postPattern",
+              summary: "Post pattern body",
+              description: "Body with patternProperties stays whole.",
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      patternProperties: { "^x_": { type: "string" } },
+                    },
+                  },
+                },
+              },
+              responses: { "204": { description: "Accepted." } },
+            },
+          },
+        }),
+      },
+      { reservedHeaderNames: ["X-Tenant"] },
+    );
+
+    const parsed = await assertPassesLinterAndStrictReader(doc.json, "ac4-params-errors");
+    const upsert = parsed.methods.find((m) => m.name === "upsertRecord");
+    expect(upsert?.params.map((p) => [p.name, p["x-http-in"]])).toEqual([
+      ["X-Trace-Id", "header"],
+      ["body", "body"],
+    ]);
+    // 2xx in ascending order: 200 before 201!
+    expect(upsert?.result.schema).toEqual({
+      anyOf: [
+        { type: "object", required: ["updated"], properties: { updated: { type: "boolean" } } },
+        { type: "object", required: ["created"], properties: { created: { type: "boolean" } } },
+      ],
+    });
+    // Only explicit 4xx/5xx become closed ErrorObjects; default, 4XX, 5XX produce none.
+    expect(upsert?.errors).toEqual([
+      { code: 400, message: "Bad input" },
+      { code: 409, message: "Conflict" },
+    ]);
+
+    const postPattern = parsed.methods.find((m) => m.name === "postPattern");
+    expect(postPattern?.params.map((p) => p.name)).toEqual(["body"]);
+
+    // tRPC methods: always 400, 404, 500; 401 when service has auth; meta.errors added; no .output() -> {}.
+    const t = initTRPC
+      .meta<{ title: string; description: string; errors?: readonly string[] }>()
+      .create();
+    const typedErrRouter = t.router({
+      typed: t.procedure
+        .meta({
+          title: "Typed proc",
+          description: "Typed procedure declaring meta.errors.",
+          errors: ["CONFLICT", "TOO_MANY_REQUESTS"],
+        })
+        .output(z.object({ ok: z.boolean() }))
+        .query(() => ({ ok: true })),
+    });
+    const noAuthDoc = emitOpenRpc({
+      kind: "trpc",
+      router: typedErrRouter,
+      info: { title: "NoAuth", version: "1.0.0" },
+    });
+    const parsedNoAuth = await assertPassesLinterAndStrictReader(noAuthDoc.json, "ac4-trpc-noauth");
+    expect(parsedNoAuth.methods[0]?.errors?.map((e) => e.code)).toEqual([400, 404, 409, 429, 500]);
+
+    const withAuthDoc = emitOpenRpc(
+      {
+        kind: "trpc",
+        router: typedErrRouter,
+        info: { title: "WithAuth", version: "1.0.0" },
+      },
+      { authSchemes: ["bearer"] },
+    );
+    const parsedWithAuth = await assertPassesLinterAndStrictReader(
+      withAuthDoc.json,
+      "ac4-trpc-auth",
+    );
+    expect(parsedWithAuth.methods[0]?.errors?.map((e) => e.code)).toEqual([
+      400, 401, 404, 409, 429, 500,
+    ]);
+    expect(TRPC_ERROR_CODE_HTTP_STATUS.CONFLICT).toBe(409);
+
+    const untypedRouter = t.router({
+      untyped: t.procedure
+        .meta({
+          title: "Untyped proc",
+          description: "No .output() yields empty schema {}.",
+        })
+        .query(() => ({ anything: true })),
+    });
+    const untypedDoc = emitOpenRpc({
+      kind: "trpc",
+      router: untypedRouter,
+      info: { title: "Untyped", version: "1.0.0" },
+    });
+    expect(untypedDoc.warnings.some((w) => w.includes("untyped"))).toBe(true);
+    const parsedUntyped = await assertPassesLinterAndStrictReader(
+      untypedDoc.json,
+      "ac4-trpc-untyped",
+      { allowSchemaTypeWarn: true },
+    );
+    expect(parsedUntyped.methods[0]?.result.schema).toEqual({});
+
+    // Rejected source excerpts are sanitized (control chars stripped, long values clamped).
+    const rawBadId = `bad\r\n\u0000\tinjected_${"x".repeat(200)}`;
+    const sanitizedErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "openapi",
+        document: makeBaseOpenApiDoc({
+          "/evil": {
+            get: {
+              operationId: rawBadId,
+              summary: "Evil",
+              description: "Invalid operationId with control chars.",
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      }),
+    );
+    expect(sanitizedErr.message).not.toContain("\r");
+    expect(sanitizedErr.message).not.toContain("\n");
+    expect(sanitizedErr.message).not.toContain("\u0000");
+    expect(sanitizedErr.message.length).toBeLessThan(260);
+
+    console.log(
+      "AC-4 observation: verified body flattening rules, header stripping, ascending 2xx merging, closed ErrorObjects, tRPC meta.errors, and sanitized excerpts",
+    );
+  }, 60_000);
+});
+
+describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwrapping", () => {
+  test("trpc mode keeps every .meta() field and Zod bound on the Agent-Content-shaped router, and openapi mode unwraps @trpc/openapi 3.1.1 documents while refusing missing summary/description", async () => {
+    // 1. Native trpc mode on Agent-Content-shaped router preserves .meta() and Zod bounds.
+    const procs = readTrpcRouterForOpenRpc(trpcRouter);
+    expect(procs.map((p) => p.name)).toContain("get_agent");
+    expect(procs.map((p) => p.name)).toContain("get_kb");
+    expect(procs.map((p) => p.name)).toContain("list_agents");
+    expect(procs.map((p) => p.name)).toContain("list_kbs");
+
+    const emittedTrpc = emitOpenRpc(
+      {
+        kind: "trpc",
+        router: trpcRouter,
+        info: TRPC_SERVICE_INFO,
+      },
+      { authSchemes: TRPC_SERVICE_AUTH_SCHEMES },
+    );
+    const parsedTrpc = await assertPassesLinterAndStrictReader(emittedTrpc.json, "ac5-trpc");
+    const getAgent = parsedTrpc.methods.find((m) => m.name === "get_agent");
+    expect(getAgent?.summary).toBe("Get an agent prompt");
+    expect(getAgent?.description).toBe("Return one page of an agent prompt by name.");
+    expect(getAgent?.["x-rex-keywords"]).toEqual(["agent-content", "get", "agent", "prompt"]);
+
+    const nameParam = getAgent?.params.find((p) => p.name === "name");
+    const offsetParam = getAgent?.params.find((p) => p.name === "offset");
+    const limitParam = getAgent?.params.find((p) => p.name === "limit");
+    expect(nameParam?.schema).toMatchObject({ type: "string", minLength: 1, maxLength: 128 });
+    expect(offsetParam?.schema).toMatchObject({ type: "integer", minimum: 0 });
+    expect(limitParam?.schema).toMatchObject({ type: "integer", minimum: 1, maximum: 40000 });
+
+    // 2. OpenAPI mode unwraps @trpc/openapi 3.1.1 ({result:{data}} -> data; GET ?input= -> properties).
+    const rawTrpcOpenApi = (await Bun.file(TRPC_OPENAPI_PATH).json()) as Record<string, unknown>;
+    const unwrapped = unwrapTrpcOpenApiDocument(rawTrpcOpenApi);
+    expect(unwrapped.trpcOperations.has("GET /get_agent")).toBe(true);
+    expect(unwrapped.trpcOperations.has("GET /list_agents")).toBe(true);
+    expect(unwrapped.trpcOperations.has("POST /notes.create")).toBe(true);
+
+    const emittedFromOpenApi = emitOpenRpc({ kind: "openapi", document: rawTrpcOpenApi });
+    const parsedFromOpenApi = await assertPassesLinterAndStrictReader(
+      emittedFromOpenApi.json,
+      "ac5-trpc-openapi",
+    );
+
+    const oaGetAgent = parsedFromOpenApi.methods.find((m) => m.name === "get_agent");
+    expect(oaGetAgent?.["x-http"]).toEqual({
+      method: "GET",
+      path: "/get_agent",
+      protocol: "trpc",
+    });
+    expect(oaGetAgent?.params.map((p) => [p.name, p.required, p["x-http-in"]])).toEqual([
+      ["name", true, "query"],
+      ["offset", false, "query"],
+      ["limit", false, "query"],
+    ]);
+    expect(oaGetAgent?.result.schema).toEqual({ $ref: "#/components/schemas/AgentPage" });
+
+    const oaListAgents = parsedFromOpenApi.methods.find((m) => m.name === "list_agents");
+    expect(oaListAgents?.params).toEqual([]);
+    expect(
+      (oaListAgents?.result.schema as { required?: readonly string[] } | undefined)?.required,
+    ).toEqual(["snapshot_id", "published_at", "count", "agents"]);
+
+    const oaNotesCreate = parsedFromOpenApi.methods.find((m) => m.name === "notes.create");
+    expect(oaNotesCreate?.["x-http"]).toEqual({
+      method: "POST",
+      path: "/notes.create",
+      protocol: "trpc",
+    });
+    expect(oaNotesCreate?.["x-rex-mutating"]).toBe(true);
+    expect(oaNotesCreate?.result.schema).toEqual({
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string", minLength: 1 } },
+    });
+
+    // 3. Missing summary OR missing description fails translation naming the operation (nothing invented).
+    const noDescDoc = structuredClone(rawTrpcOpenApi);
+    const listOp = (
+      (noDescDoc.paths as Record<string, Record<string, Record<string, unknown>>>)[
+        "/list_agents"
+      ] as Record<string, Record<string, unknown>>
+    ).get;
+    if (listOp !== undefined) delete listOp.description;
+    const noDescErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: noDescDoc }),
+    );
+    expect(noDescErr.message).toContain("list_agents");
+
+    const tBare = initTRPC.create();
+    const bareRouter = tBare.router({
+      noMetaOp: tBare.procedure.query(() => ({ ok: true })),
+    });
+    const noMetaErr = expectTranslationError(() =>
+      emitOpenRpc({
+        kind: "trpc",
+        router: bareRouter,
+        info: { title: "Bare", version: "1.0.0" },
+      }),
+    );
+    expect(noMetaErr.message).toContain("noMetaOp");
+
+    console.log(
+      `AC-5 observation: verified trpc metadata+bounds preservation and @trpc/openapi 3.1.1 (${TRPC_OPENAPI_PATH}) unwrapping + missing-metadata refusal`,
+    );
+  }, 60_000);
+});
+
+describe("AC-6: identity.openapi.json matches home-one 15c1580f8 contracts.ts and http.ts", () => {
+  test("identity.openapi.json and its emitted OpenRPC golden match health, bind (instanceId required, jobKey included), refresh, close (204 -> null), and errors 400/401/404/409/429/500", async () => {
+    const emitted = await emitOpenRpcFromFile(IDENTITY_OPENAPI_PATH, { kind: "openapi" });
+    const doc = await assertPassesLinterAndStrictReader(emitted.json, "ac6-identity");
+
+    expect(doc.methods.map((m) => m.name)).toEqual(["bind", "close", "health", "refresh"]);
+
+    const health = doc.methods.find((m) => m.name === "health");
+    expect(health?.["x-http"]).toEqual({ method: "GET", path: "/health", protocol: "rest" });
+    expect(health?.["x-rex-mutating"]).toBe(false);
+    expect(health?.["x-rex-auth"]).toBeUndefined();
+    expect(health?.errors?.map((e) => e.code)).toEqual([429, 500]);
+
+    const bind = doc.methods.find((m) => m.name === "bind");
+    expect(bind?.["x-http"]).toEqual({ method: "POST", path: "/bind", protocol: "rest" });
+    expect(bind?.["x-rex-mutating"]).toBe(true);
+    expect(bind?.["x-rex-auth"]).toEqual(["device_secret"]);
+    expect(bind?.params.map((p) => p.name)).toEqual([
+      "role",
+      "roleVersion",
+      "harness",
+      "parent",
+      "project",
+      "repo",
+      "jobKey",
+    ]);
+    const jobKeyParam = bind?.params.find((p) => p.name === "jobKey");
+    expect(jobKeyParam?.required).toBe(false);
+    expect(jobKeyParam?.["x-http-in"]).toBe("body");
+    expect(jobKeyParam?.schema).toMatchObject({
+      type: "string",
+      pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+    });
+    expect(bind?.result.schema).toEqual({ $ref: "#/components/schemas/BindOutput" });
+    expect(bind?.errors?.map((e) => e.code)).toEqual([400, 401, 404, 409, 429, 500]);
+
+    const bindOutput = doc.components?.schemas?.BindOutput as {
+      required?: readonly string[];
+      properties?: Record<string, unknown>;
+    };
+    expect(bindOutput.required).toContain("instanceId");
+    expect(bindOutput.properties?.instanceId).toBeDefined();
+
+    const close = doc.methods.find((m) => m.name === "close");
+    expect(close?.["x-http"]).toEqual({ method: "DELETE", path: "/bind", protocol: "rest" });
+    expect(close?.["x-rex-mutating"]).toBe(true);
+    expect(close?.["x-rex-auth"]).toEqual(["badge"]);
+    expect(close?.result.schema).toEqual({ type: "null" });
+    expect(close?.errors?.map((e) => e.code)).toEqual([400, 401, 404, 409, 429, 500]);
+
+    const refresh = doc.methods.find((m) => m.name === "refresh");
+    expect(refresh?.["x-http"]).toEqual({ method: "POST", path: "/refresh", protocol: "rest" });
+    expect(refresh?.["x-rex-mutating"]).toBe(true);
+    expect(refresh?.["x-rex-auth"]).toEqual(["refresh_token"]);
+    expect(refresh?.result.schema).toEqual({ $ref: "#/components/schemas/RefreshOutput" });
+    expect(refresh?.errors?.map((e) => e.code)).toEqual([400, 401, 404, 409, 429, 500]);
+
+    console.log(
+      `AC-6 observation: verified ${IDENTITY_OPENAPI_PATH} -> methods=${doc.methods.map((m) => m.name).join(",")} bind.params=${bind?.params.length ?? 0} (includes jobKey, BindOutput.instanceId required, close DELETE /bind 204->null, errors 400/401/404/409/429/500)`,
+    );
+  }, 60_000);
+});
+
+describe("AC-7: Linter zero diagnostics, strict reader, index.ts exports, and zero service-specific strings in emitter src", () => {
+  test("all three committed openrpc/fixtures goldens pass openrpc-linter validate & lint (0 diagnostics) + T1 reader; index.ts retains all prior exports and grows; new/edited src/*.ts contain no forbidden service strings", async () => {
+    for (const fixtureName of [
+      "identity.openrpc.json",
+      "hono.openrpc.json",
+      "trpc-router.openrpc.json",
+    ]) {
+      const text = await Bun.file(path.join(OPENRPC_FIXTURES_DIR, fixtureName)).text();
+      await assertPassesLinterAndStrictReader(text, `ac7-${fixtureName}`);
+    }
+
+    // Legacy exports in src/index.ts stay intact and new emitter exports are present.
+    for (const exportName of [
+      "buildClient",
+      "resolveCompileArgs",
+      "callServiceOperation",
+      "createClientRegistry",
+      "readBoundedStream",
+      "validateConfig",
+      "defineConfig",
+      "resolveServiceRequestConfig",
+      "fromLua",
+      "generateLua",
+      "generateServiceLua",
+      "actionArgsJsonSchema",
+      "luaString",
+      "runRuntimeProgram",
+      "createRuntimeRegistry",
+      "inspectTrpcRouter",
+      "actionNameSegment",
+      // New TASK-05 exports:
+      "emitOpenRpc",
+      "emitOpenRpcFromFile",
+      "OpenRpcTranslationError",
+      "formatOpenRpcJson",
+      "readTrpcRouterForOpenRpc",
+      "unwrapTrpcOpenApiDocument",
+    ]) {
+      expect(Object.hasOwn(pkgIndex, exportName)).toBe(true);
+    }
+
+    // Check every src/*.ts file: zero forbidden strings in code; zero anywhere in TASK-05's src files.
+    const srcDir = path.join(PACKAGE_ROOT, "src");
+    const srcFiles = (await readdir(srcDir)).filter((name) => name.endsWith(".ts")).sort();
+    const task05SrcFiles = new Set(["trpc-openapi.ts", "openrpc-emitter.ts", "cli.ts", "index.ts"]);
+    for (const fileName of srcFiles) {
+      const raw = await Bun.file(path.join(srcDir, fileName)).text();
+      const withoutComments = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+      for (const forbidden of ["home-one", "identity", "badge", "refresh"]) {
+        expect(withoutComments.toLowerCase()).not.toContain(forbidden);
+        if (task05SrcFiles.has(fileName)) {
+          expect(raw.toLowerCase()).not.toContain(forbidden);
+        }
+      }
+    }
+
+    console.log(
+      `AC-7 observation: verified 3/3 openrpc/fixtures goldens via ${LINTER_BIN} (0 diagnostics) + T1 reader, index.ts export growth, and zero forbidden strings across ${srcFiles.length} src/*.ts files`,
+    );
+  }, 60_000);
+});
