@@ -1,6 +1,6 @@
-import { z } from "zod";
 import type { ResolvedServiceConfig } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
+import { toProgramJsonSchema } from "./json-schema.ts";
 import { actionNameSegment } from "./trpc.ts";
 
 /**
@@ -52,19 +52,6 @@ export function luaString(value: string): string {
   return `${out}"`;
 }
 
-function stripJsonSchemaMeta(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => stripJsonSchemaMeta(item));
-  if (typeof value !== "object" || value === null) return value;
-  const record = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort()) {
-    if (key === "$schema") continue;
-    const entry = record[key];
-    if (entry !== undefined && entry !== null) out[key] = stripJsonSchemaMeta(entry);
-  }
-  return out;
-}
-
 function serializeLuaArray(items: readonly unknown[], indentLevel: number): string {
   if (items.length === 0) return "{}";
   const childIndent = "  ".repeat(indentLevel + 1);
@@ -103,12 +90,7 @@ export function actionArgsJsonSchema(
   operation: NormalizedOperation,
   io: "input" | "output" = "input",
 ): Record<string, unknown> {
-  const raw: unknown = z.toJSONSchema(operation.inputSchema, { io });
-  const stripped = stripJsonSchemaMeta(raw);
-  if (typeof stripped !== "object" || stripped === null || Array.isArray(stripped)) {
-    return { type: "object", properties: {} };
-  }
-  return stripped as Record<string, unknown>;
+  return toProgramJsonSchema(operation.inputSchema, io);
 }
 
 function serviceActionPrefix(service: ResolvedServiceConfig): string {

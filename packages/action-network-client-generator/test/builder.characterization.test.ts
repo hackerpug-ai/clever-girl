@@ -10,6 +10,7 @@ import {
   type NormalizedOperation,
   resolveCompileArgs,
 } from "../src/index.ts";
+import { fromProgramJsonSchema, toProgramJsonSchema } from "../src/json-schema.ts";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const RUNTIME_CLI_PATH = path.resolve(PACKAGE_ROOT, "src", "runtime-cli.ts");
@@ -897,5 +898,87 @@ describe("builder characterization", () => {
     const outputResult = actionArgsJsonSchema(outputOnlyOperation, "output");
     expect(outputResult).toEqual(expectedOutputSchema);
     expect(JSON.stringify(outputResult)).toBe(JSON.stringify(expectedOutputSchema));
+  });
+});
+
+describe("program json-schema round trip", () => {
+  test("toProgramJsonSchema strips $schema, sorts keys, and distinguishes input vs output io", () => {
+    const schema = z.object({
+      id: z.string(),
+      count: z.number().int().default(3),
+      note: z.string().nullable(),
+      tags: z.array(z.string()).optional(),
+    });
+
+    const inputJson = toProgramJsonSchema(schema, "input");
+    const expectedInput = {
+      properties: {
+        count: {
+          default: 3,
+          maximum: 9007199254740991,
+          minimum: -9007199254740991,
+          type: "integer",
+        },
+        id: { type: "string" },
+        note: { type: ["string", "null"] },
+        tags: { items: { type: "string" }, type: "array" },
+      },
+      required: ["id", "note"],
+      type: "object",
+    };
+    expect(inputJson).toEqual(expectedInput);
+    expect(JSON.stringify(inputJson)).toBe(JSON.stringify(expectedInput));
+    expect(toProgramJsonSchema(schema)).toEqual(expectedInput);
+
+    const outputJson = toProgramJsonSchema(schema, "output");
+    const expectedOutput = {
+      additionalProperties: false,
+      properties: {
+        count: {
+          default: 3,
+          maximum: 9007199254740991,
+          minimum: -9007199254740991,
+          type: "integer",
+        },
+        id: { type: "string" },
+        note: { type: ["string", "null"] },
+        tags: { items: { type: "string" }, type: "array" },
+      },
+      required: ["id", "count", "note"],
+      type: "object",
+    };
+    expect(outputJson).toEqual(expectedOutput);
+    expect(JSON.stringify(outputJson)).toBe(JSON.stringify(expectedOutput));
+  });
+
+  test("fromProgramJsonSchema reconstructs validators and falls back to z.unknown for undefined or unsupported schemas", () => {
+    const source = z.object({
+      id: z.string(),
+      count: z.number().int().default(3),
+    });
+
+    const roundTrippedInput = fromProgramJsonSchema(toProgramJsonSchema(source, "input"));
+    expect(roundTrippedInput.safeParse({ id: "a" }).success).toBe(true);
+    expect(roundTrippedInput.safeParse({ id: 123 }).success).toBe(false);
+
+    const roundTrippedOutput = fromProgramJsonSchema(toProgramJsonSchema(source, "output"));
+    expect(roundTrippedOutput.safeParse({ id: "a", count: 3 }).success).toBe(true);
+    expect(roundTrippedOutput.safeParse({ id: "a", count: 3, extra: true }).success).toBe(false);
+
+    const fromUndefined = fromProgramJsonSchema(undefined);
+    expect(fromUndefined.safeParse({ any: "value" })).toEqual({
+      success: true,
+      data: { any: "value" },
+    });
+
+    const unsupportedJson = JSON.parse(
+      '{"type":"object","if":{"properties":{"a":{"const":1}}},"then":{"required":["b"]}}',
+    );
+    expect(() => z.fromJSONSchema(unsupportedJson)).toThrow();
+    const unsupported = fromProgramJsonSchema(unsupportedJson);
+    expect(unsupported.safeParse("anything")).toEqual({
+      success: true,
+      data: "anything",
+    });
   });
 });

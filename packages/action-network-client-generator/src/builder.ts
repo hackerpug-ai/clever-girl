@@ -12,7 +12,8 @@ import {
 } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
 import type { JsonSchemaLike } from "./from-lua.ts";
-import { actionArgsJsonSchema, generateLua, type LuaActionTarget } from "./lua-generator.ts";
+import { toProgramJsonSchema } from "./json-schema.ts";
+import { generateLua, type LuaActionTarget } from "./lua-generator.ts";
 import type { RuntimeOperationSpec, RuntimeProgramSpec } from "./runtime-cli.ts";
 import { inspectTrpcRouter } from "./trpc.ts";
 
@@ -129,15 +130,11 @@ async function readContractForService(
 }
 
 function toRuntimeOperation(operation: NormalizedOperation): RuntimeOperationSpec {
-  const inputJsonSchema = actionArgsJsonSchema(operation, "input") as JsonSchemaLike;
+  const inputJsonSchema = toProgramJsonSchema(operation.inputSchema, "input") as JsonSchemaLike;
   let outputJsonSchema: JsonSchemaLike | undefined;
   if (operation.outputSchema !== undefined) {
     try {
-      const outputOnly: NormalizedOperation = {
-        ...operation,
-        inputSchema: operation.outputSchema,
-      };
-      outputJsonSchema = actionArgsJsonSchema(outputOnly, "output") as JsonSchemaLike;
+      outputJsonSchema = toProgramJsonSchema(operation.outputSchema, "output") as JsonSchemaLike;
     } catch {
       outputJsonSchema = undefined;
     }
