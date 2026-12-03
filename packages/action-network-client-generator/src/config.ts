@@ -7,6 +7,7 @@ import {
   type UrlTransport,
   utf8ByteLength,
 } from "./destination-url.ts";
+import { formatFieldPath, isPlainObject } from "./shared.ts";
 
 export const DEFAULT_INTERFACE: ServiceInterfaceKind = "trpc";
 export const DEFAULT_MAX_RESPONSE_BYTES = 65_536;
@@ -224,10 +225,6 @@ function isPrintableHeaderValue(value: string): boolean {
   return true;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function readOwnProperty(obj: unknown, key: string): unknown {
   if (!isPlainObject(obj) || !Object.hasOwn(obj, key)) return undefined;
   return obj[key];
@@ -284,20 +281,6 @@ export function refusal(code: ConfigRefusalCode, field: string): ConfigRefusal {
 
 function sanitizeFieldSegment(segment: string): string {
   return SAFE_FIELD_KEY_PATTERN.test(segment) ? segment : "<invalid_key>";
-}
-
-function formatFieldPath(path: readonly PropertyKey[]): string {
-  if (path.length === 0) return "$";
-  let out = "";
-  for (const segment of path) {
-    if (typeof segment === "number") {
-      out += `[${segment}]`;
-    } else {
-      const text = typeof segment === "string" ? segment : String(segment);
-      out += out.length === 0 ? text : `.${text}`;
-    }
-  }
-  return out;
 }
 
 function addCodeIssue(

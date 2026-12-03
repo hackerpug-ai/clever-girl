@@ -7,6 +7,7 @@ import {
 } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
 import { fromLua, type JsonSchemaLike } from "./from-lua.ts";
+import { formatFieldPath, isPlainObject } from "./shared.ts";
 
 export { readBoundedStream } from "./client-transport.ts";
 
@@ -73,10 +74,6 @@ export function createClientRegistry(input: ClientRegistryInput): ClientRegistry
   return { services };
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 const inputJsonSchemaCache = new WeakMap<object, JsonSchemaLike | null>();
 
 function toInputJsonSchema(schema: z.ZodType): JsonSchemaLike | null {
@@ -90,20 +87,6 @@ function toInputJsonSchema(schema: z.ZodType): JsonSchemaLike | null {
   }
   inputJsonSchemaCache.set(schema, json);
   return json;
-}
-
-function formatIssuePath(path: readonly PropertyKey[]): string {
-  if (path.length === 0) return "$";
-  let out = "";
-  for (const segment of path) {
-    if (typeof segment === "number") {
-      out += `[${segment}]`;
-    } else {
-      const text = String(segment);
-      out += out.length === 0 ? text : `.${text}`;
-    }
-  }
-  return out;
 }
 
 function validateInput(
@@ -123,7 +106,7 @@ function validateInput(
         ok: false,
         error: "invalid_input",
         validationIssues: parsed.error.issues.map((issue) => ({
-          path: formatIssuePath(issue.path),
+          path: formatFieldPath(issue.path),
           message: issue.message,
         })),
       },

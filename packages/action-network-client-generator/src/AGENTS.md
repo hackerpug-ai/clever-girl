@@ -11,6 +11,11 @@ Package layout and project rules: [docs/code-quality/profile.md](../../../docs/c
   falling back to `z.unknown()` when a schema cannot be converted.
 - `client.ts` (`toInputJsonSchema` for `fromLua` empty-table repair) and `openapi.ts`
   (`prepareSchema` for OpenAPI 3.x documents) have different semantics and keep their own calls.
+- **`shared.ts`** owns small pure helpers shared across `src/` modules: `isPlainObject`
+  (used by `config.ts`, `client.ts`, `openapi.ts`, and `from-lua.ts`) and `formatFieldPath`
+  (shared by config refusals in `config.ts` and validation issues in `client.ts`).
+- **`destination-url.ts`** owns destination URL parsing, canonicalization, size cap, and loopback transport rules (split from `config.ts`).
+- **`client-transport.ts`** owns HTTP `fetch`, timeout, redirect refusal, bounded reply reading, and lost-reply classification (split from `client.ts`).
 
 ## Review rules
 
@@ -24,3 +29,12 @@ Package layout and project rules: [docs/code-quality/profile.md](../../../docs/c
   `builder.ts` to borrow `lua-generator.ts` through a synthetic operation. Check:
   `rg -n "toJSONSchema|fromJSONSchema|stripJsonSchemaMeta" packages/action-network-client-generator/src/`
   and `cd packages/action-network-client-generator && bun test test/builder.characterization.test.ts test/openapi-fixture.test.ts`.
+- **One home for shared plain-object and field-path helpers.** Refuse a private copy of
+  `isPlainObject`, `formatFieldPath`, or `formatIssuePath` anywhere in
+  `packages/action-network-client-generator/src/` outside `shared.ts`. Why: config refusals and
+  client validation issues share the field-path format (project rule P-1 in
+  `docs/code-quality/profile.md`), and four modules rely on the same plain-object guard; keeping
+  one home prevents copies from drifting apart when either rule changes. Check:
+  `rg -n "function (isPlainObject|formatFieldPath|formatIssuePath)\b" packages/action-network-client-generator/src/`
+  (expect matches only in `packages/action-network-client-generator/src/shared.ts`) and
+  `cd packages/action-network-client-generator && bun test test/from-lua.characterization.test.ts test/openapi-reader.characterization.test.ts test/client-replies.characterization.test.ts test/config-validation.characterization.test.ts`.
