@@ -72,13 +72,12 @@ async function runLinter(args: readonly string[]): Promise<LinterRunResult> {
 
 function parseLintDiagnostics(stdout: string): LinterDiagnostic[] {
   const trimmed = stdout.trim();
-  if (trimmed.length === 0) return [];
   const parsed: unknown = JSON.parse(trimmed);
-  if (parsed === null) return [];
-  if (!Array.isArray(parsed)) {
+  const list: unknown = parsed ?? [];
+  if (!Array.isArray(list)) {
     throw new Error(`Expected openrpc-linter JSON array or null, got: ${trimmed}`);
   }
-  return parsed as LinterDiagnostic[];
+  return list as LinterDiagnostic[];
 }
 
 function diagnosticRuleId(diagnostic: LinterDiagnostic): string | undefined {
@@ -106,6 +105,7 @@ interface ValidateFailureCase {
   readonly description: string;
   readonly owner: "validate";
   readonly expectedValidateExit: number;
+  readonly expectedLintExit?: number;
   readonly readerExpects: "reject";
   readonly expectedPointer: string;
   readonly document: unknown;
@@ -263,14 +263,15 @@ describe("AC-2: openrpc/rules.yml policy and clean fixtures", () => {
 describe("AC-3: negative-cases.json verified against openrpc-linter 0.0.30", () => {
   test("group (a): every validate-owned negative case exits 1 on openrpc-linter validate", async () => {
     const fixture = await loadNegativeCases();
-    const expectedIds = [
+    const expectedGroupAIds = [
       "error-object-x-extension",
       "root-paths-key",
       "method-responses-key",
       "ref-sibling-key",
       "openrpc-1.5.0",
     ];
-    expect(fixture.validate_failures.map((c) => c.id)).toEqual(expectedIds);
+    const groupACases = fixture.validate_failures.filter((c) => c.group === "a");
+    expect(groupACases.map((c) => c.id)).toEqual(expectedGroupAIds);
 
     for (const testCase of fixture.validate_failures) {
       await withTempJsonFile(`rex-ac3-val-${testCase.id}-`, testCase.document, async (tmpPath) => {
@@ -279,7 +280,7 @@ describe("AC-3: negative-cases.json verified against openrpc-linter 0.0.30", () 
       });
     }
     console.log(
-      `AC-3a observation: @open-rpc/openrpc-linter@0.0.30 validate exited 1 on ${fixture.validate_failures.length}/${fixture.validate_failures.length} negative cases`,
+      `AC-3a observation: @open-rpc/openrpc-linter@0.0.30 validate exited 1 on ${fixture.validate_failures.length}/${fixture.validate_failures.length} validate-owned negative cases (${groupACases.length} group a)`,
     );
   });
 
@@ -419,11 +420,42 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
     const parsedRecursive = parseOpenRpcDocument(validRecursiveDoc);
     expect(parsedRecursive.methods[0]?.params[0]?.name).toBe("rootId");
     expect(parsedRecursive.components?.schemas?.TreeNode).toBeDefined();
+
+    // Valid RE2 + JS RegExp (u-flag) patterns and valid Draft-07 value shapes pass validate, lint, and reader.
+    for (const validPattern of ["^\\d+$", "^\\p{L}+$", "\\(?!abc\\)", "[(?!=<]a"]) {
+      const patternDoc = structuredClone(baseDoc) as {
+        methods: Array<{ result: { schema: Record<string, unknown> } }>;
+      };
+      if (patternDoc.methods[0] !== undefined) {
+        patternDoc.methods[0].result.schema = {
+          type: "string",
+          pattern: validPattern,
+          title: "Patterned string",
+          description: "Valid Draft-07 string annotations.",
+          $comment: "RE2 and JS u-flag compatible",
+          format: "uri-reference",
+          readOnly: true,
+          writeOnly: false,
+          examples: ["sample"],
+          contentMediaType: "text/plain",
+          contentEncoding: "utf-8",
+        };
+      }
+      await withTempJsonFile("rex-ac4-valid-pat-", patternDoc, async (tmpPath) => {
+        const valRes = await runLinter(["validate", tmpPath]);
+        expect(valRes.exitCode).toBe(0);
+        const lintRes = await runLinter(["lint", tmpPath, "-r", RULES_PATH, "--format", "json"]);
+        expect(lintRes.exitCode).toBe(0);
+        expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
+      });
+      expect(parseOpenRpcDocument(patternDoc).methods.length).toBeGreaterThan(0);
+    }
   });
 
-  test("refuses every reader-only negative case that passes BOTH linter commands, naming the JSON pointer", async () => {
+  test("refuses every reader-only negative case (including definitions) that passes BOTH linter commands, naming the JSON pointer", async () => {
     const fixture = await loadNegativeCases();
-    expect(fixture.reader_only_failures.length).toBeGreaterThanOrEqual(30);
+    expect(fixture.reader_only_failures.length).toBeGreaterThanOrEqual(32);
+    expect(fixture.reader_only_failures.map((c) => c.id)).toContain("schema-keyword-definitions");
 
     for (const testCase of fixture.reader_only_failures) {
       await withTempJsonFile(
@@ -439,10 +471,109 @@ describe("AC-4: strict OpenRPC 1.4.x reader and differential verification", () =
         },
       );
 
-      expectReaderRejects(testCase.document, testCase.expectedPointer);
+      const err = expectReaderRejects(testCase.document, testCase.expectedPointer);
+      if (testCase.id === "schema-keyword-definitions") {
+        expect(err.issues.some((i) => i.code === "forbidden_schema_keyword")).toBe(true);
+      }
     }
     console.log(
       `AC-4 observation: @open-rpc/openrpc-linter@0.0.30 passed (0 diagnostics) and strict reader refused ${fixture.reader_only_failures.length}/${fixture.reader_only_failures.length} reader-only cases`,
+    );
+  });
+
+  test("refuses all 24 Draft-07 value-shape and RE2 pattern cases owned by validate, naming each keyword pointer", async () => {
+    const fixture = await loadNegativeCases();
+    const expectedValueShapeIds = [
+      "value-shape-uniqueItems",
+      "value-shape-readOnly",
+      "value-shape-writeOnly",
+      "value-shape-examples",
+      "value-shape-format",
+      "value-shape-title",
+      "value-shape-description",
+      "value-shape-$comment",
+      "value-shape-contentMediaType",
+      "value-shape-contentEncoding",
+      "value-shape-required-duplicate",
+      "value-shape-enum-duplicate",
+      "value-shape-dependencies-duplicate",
+      "value-shape-items-empty",
+      "value-shape-pattern-open-paren",
+      "value-shape-pattern-unclosed-class",
+      "value-shape-pattern-bad-quantifier",
+      "value-shape-pattern-possessive",
+      "value-shape-pattern-lookahead",
+      "value-shape-pattern-lookbehind",
+      "value-shape-pattern-backref",
+      "value-shape-patternProperties-key",
+      "value-shape-component-schema-prop-uniqueItems",
+      "value-shape-param-schema-readOnly",
+    ];
+    const valueShapeCases = fixture.validate_failures.filter((c) => c.group === "ac4-value-shape");
+    expect(valueShapeCases.map((c) => c.id)).toEqual(expectedValueShapeIds);
+
+    for (const testCase of valueShapeCases) {
+      await withTempJsonFile(
+        `rex-ac4-shape-${testCase.id}-`,
+        testCase.document,
+        async (tmpPath) => {
+          const valRes = await runLinter(["validate", tmpPath]);
+          expect(valRes.exitCode).toBe(1);
+
+          const lintRes = await runLinter(["lint", tmpPath, "-r", RULES_PATH, "--format", "json"]);
+          expect(lintRes.exitCode).toBe(0);
+          expect(parseLintDiagnostics(lintRes.stdout).length).toBe(0);
+        },
+      );
+
+      expectReaderRejects(testCase.document, testCase.expectedPointer);
+    }
+
+    // Additional nested / deep-equality / RE2 pattern edge checks.
+    const extraChecks: Array<{ schema: Record<string, unknown>; pointer: string }> = [
+      {
+        schema: { type: "string", pattern: "a(?=b)" },
+        pointer: "/methods/0/result/schema/pattern",
+      },
+      {
+        schema: { type: "string", pattern: "(?<!a)b" },
+        pointer: "/methods/0/result/schema/pattern",
+      },
+      {
+        schema: { type: "string", pattern: "(?<x>a)\\k<x>" },
+        pointer: "/methods/0/result/schema/pattern",
+      },
+      {
+        schema: {
+          type: "object",
+          enum: [
+            { a: 1, b: 2 },
+            { b: 2, a: 1 },
+          ],
+        },
+        pointer: "/methods/0/result/schema/enum",
+      },
+    ];
+    for (const check of extraChecks) {
+      const doc = {
+        openrpc: "1.4.1",
+        info: { title: "Edge", version: "1.0.0" },
+        methods: [
+          {
+            name: "ping",
+            summary: "Ping",
+            description: "Ping service.",
+            "x-rex-mutating": false,
+            params: [],
+            result: { name: "result", schema: check.schema },
+          },
+        ],
+      };
+      expectReaderRejects(doc, check.pointer);
+    }
+
+    console.log(
+      `AC-4 value-shape observation: @open-rpc/openrpc-linter@0.0.30 validate=1 lint=0 (0 diagnostics) and strict reader refused ${valueShapeCases.length}/${valueShapeCases.length} value-shape cases`,
     );
   });
 
@@ -683,9 +814,51 @@ function parseSingleMarkdownTable(sectionText: string): ParsedMarkdownTable {
   return tables[0] as ParsedMarkdownTable;
 }
 
-function stripBackticks(value: string): string {
-  return value.replace(/^`+|`+$/g, "").trim();
+function normalizeCell(value: string): string {
+  return value.replace(/`/g, "").replace(/\s+/g, " ").trim();
 }
+
+const PINNED_AGENTS_TABLE_ROWS = [
+  { code: "-32700", name: "parse_error", executed: "no", luaError: "rpc_error" },
+  { code: "-32600", name: "invalid_request", executed: "no", luaError: "rpc_error" },
+  { code: "-32601", name: "method_not_found", executed: "no", luaError: "rpc_error" },
+  { code: "-32602", name: "invalid_params", executed: "no", luaError: "rpc_error" },
+  { code: "-32603", name: "internal_error", executed: "no", luaError: "rpc_error" },
+  {
+    code: "-32090",
+    name: "unavailable",
+    executed: "state-changing: no; read-only: unknown",
+    luaError: "service_unavailable (retryable=true)",
+  },
+  {
+    code: "-32091",
+    name: "invalid_response",
+    executed: "yes (read-only)",
+    luaError: "invalid_response",
+  },
+  { code: "-32092", name: "config_refused", executed: "no", luaError: "config_refused" },
+  {
+    code: "-32097",
+    name: "hook_failed",
+    executed: "yes",
+    luaError: "hook_failed (retryable=false)",
+  },
+  {
+    code: "-32098",
+    name: "unknown_outcome",
+    executed: "unknown",
+    luaError: "unknown_outcome (retryable=false)",
+  },
+  {
+    code: "400-599",
+    name: "http_status",
+    executed: "yes",
+    luaError: "rpc_error (rpc_code, status)",
+  },
+] as const;
+
+const EXECUTED_COLUMN_DEFINITION =
+  "no = nothing was sent; yes = the service received the request and answered; unknown = it may have been received and no trustworthy answer came back.";
 
 describe("AC-5: AGENTS.md Module CLI contract and clever-girl-module/v1 schemas", () => {
   test("AGENTS.md Module CLI contract section pins framing rules and exact error code table", async () => {
@@ -694,22 +867,40 @@ describe("AC-5: AGENTS.md Module CLI contract and clever-girl-module/v1 schemas"
     expect(sectionMatch).not.toBeNull();
     const section = sectionMatch?.[1] ?? "";
 
-    // Verify framing rules from T6 AC-3 are explicitly present in the section.
-    expect(section).toContain("1 MiB");
-    expect(section).toContain("EOF");
-    expect(section).toContain("exit `2`");
-    expect(section).toContain("exits `0`");
-    expect(section).toContain("`id: null`");
-    expect(section).toContain("`-32600`");
-    expect(section).toContain("`-32700`");
-    expect(section).toContain('"bad_selector"');
-    expect(section).toContain("`rpc.discover`");
-    expect(section).toContain("`-32601`");
-    expect(section).toContain("`-32602`");
+    // Split framing rules and table preamble cleanly.
+    const framingMatch = /### Framing rules\n([\s\S]*?)(?:\n### |\s*$)/.exec(section);
+    expect(framingMatch).not.toBeNull();
+    const framingSection = framingMatch?.[1] ?? "";
+
+    // Verify framing rules from T6 AC-3 are explicitly present and never contain "unless".
+    expect(framingSection).toContain("1 MiB");
+    expect(framingSection).toContain("EOF");
+    expect(framingSection).toContain("exit `2`");
+    expect(framingSection).toContain("exits `0`");
+    expect(framingSection).toContain("`id: null`");
+    expect(framingSection).toContain("`-32600`");
+    expect(framingSection).toContain("`-32700`");
+    expect(framingSection).toContain('"bad_selector"');
+    expect(framingSection).toContain("`rpc.discover`");
+    expect(framingSection).toContain("`-32601`");
+    expect(framingSection).toContain("`-32602`");
+    expect(framingSection.toLowerCase()).not.toContain("unless");
+
+    // One line above the table defines the executed column.
+    const tableStartIdx = section.indexOf("| code |");
+    expect(tableStartIdx).toBeGreaterThan(0);
+    const beforeTableLines = section
+      .slice(0, tableStartIdx)
+      .split(/\r?\n/)
+      .map((line) => normalizeCell(line))
+      .filter((line) => line.length > 0);
+    const definitionLine = beforeTableLines[beforeTableLines.length - 1] ?? "";
+    expect(definitionLine).toContain(EXECUTED_COLUMN_DEFINITION);
 
     const table = parseSingleMarkdownTable(section);
     expect(table.headers).toEqual(["code", "name", "when", "executed", "Lua error"]);
-    expect(table.rows.length).toBe(PINNED_ERROR_CODE_TABLE.length);
+    expect(table.rows.length).toBe(PINNED_AGENTS_TABLE_ROWS.length);
+    expect(PINNED_ERROR_CODE_TABLE.length).toBe(PINNED_AGENTS_TABLE_ROWS.length);
 
     const rawCodes: string[] = [];
     const standardCodes: number[] = [];
@@ -718,22 +909,41 @@ describe("AC-5: AGENTS.md Module CLI contract and clever-girl-module/v1 schemas"
 
     for (let idx = 0; idx < table.rows.length; idx += 1) {
       const row = table.rows[idx] as readonly string[];
-      const expected = PINNED_ERROR_CODE_TABLE[idx];
+      const expected = PINNED_AGENTS_TABLE_ROWS[idx];
+      const modelEntry = PINNED_ERROR_CODE_TABLE[idx];
       expect(expected).toBeDefined();
-      if (expected === undefined) continue;
+      expect(modelEntry).toBeDefined();
+      if (expected === undefined || modelEntry === undefined) continue;
 
-      const codeText = stripBackticks(row[0] ?? "");
-      const nameText = stripBackticks(row[1] ?? "");
-      const whenText = row[2] ?? "";
-      const executedText = row[3] ?? "";
-      const luaErrorText = row[4] ?? "";
+      const codeText = normalizeCell(row[0] ?? "");
+      const nameText = normalizeCell(row[1] ?? "");
+      const whenText = normalizeCell(row[2] ?? "");
+      const executedText = normalizeCell(row[3] ?? "");
+      const luaErrorText = normalizeCell(row[4] ?? "");
 
       rawCodes.push(codeText);
-      expect(codeText).toBe(String(expected.code));
+      expect(codeText).toBe(expected.code);
       expect(nameText).toBe(expected.name);
       expect(whenText.length).toBeGreaterThan(0);
-      expect(executedText.length).toBeGreaterThan(0);
-      expect(luaErrorText).toContain(expected.luaError);
+      expect(executedText).toBe(expected.executed);
+      expect(luaErrorText).toBe(expected.luaError);
+
+      // Verify model.ts constants stay aligned with the pinned contract.
+      expect(String(modelEntry.code)).toBe(expected.code);
+      expect(modelEntry.name).toBe(expected.name);
+      expect(modelEntry.executed).toBe(expected.executed);
+
+      if (codeText === "-32700") {
+        expect(whenText).toContain("Reply id is null.");
+        expect(modelEntry.when).toContain("Reply id is null.");
+      }
+      if (codeText === "-32600") {
+        expect(whenText).toContain("Reply id is null.");
+        expect(whenText.endsWith("Reply id is null.")).toBe(true);
+        expect(row.join(" ").toLowerCase()).not.toContain("unless");
+        expect(modelEntry.when).toContain("Reply id is null.");
+        expect(modelEntry.when.toLowerCase()).not.toContain("unless");
+      }
 
       if (/^-?\d+$/.test(codeText)) {
         const numeric = Number(codeText);

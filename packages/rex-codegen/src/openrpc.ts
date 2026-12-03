@@ -18,6 +18,7 @@ export const COMPONENT_KINDS = [
 export type ComponentKind = (typeof COMPONENT_KINDS)[number];
 
 export const FORBIDDEN_SCHEMA_KEYWORDS: readonly string[] = [
+  "definitions",
   "$defs",
   "prefixItems",
   "unevaluatedProperties",
@@ -792,6 +793,115 @@ function validateAndResolveComponentRefPointer(
   return parsed;
 }
 
+function canonicalJsonKey(value: unknown): string {
+  if (value === undefined) return "undefined";
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "number" && Object.is(value, -0)) return "0";
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJsonKey(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJsonKey(record[key])}`).join(",")}}`;
+}
+
+function validateDraft07Pattern(pattern: string, pointer: string, issues: OpenRpcIssue[]): void {
+  try {
+    new RegExp(pattern, "u");
+  } catch (error) {
+    issues.push({
+      pointer,
+      code: "invalid_schema_pattern",
+      message: `Invalid regular expression "${pattern}": ${error instanceof Error ? error.message : String(error)}`,
+    });
+    return;
+  }
+
+  let inCharClass = false;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (next === undefined) {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Trailing escape in regular expression "${pattern}"`,
+        });
+        return;
+      }
+      if (!inCharClass && next >= "1" && next <= "9") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Backreference "\\${next}" in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      if (!inCharClass && next === "k" && pattern[i + 2] === "<") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Named backreference "\\k<...>" in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      if (next === "u" || next === "c") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Escape sequence "\\${next}" in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (inCharClass) {
+      if (ch === "]") {
+        inCharClass = false;
+      }
+      continue;
+    }
+
+    if (ch === "[") {
+      if (pattern[i + 1] === "]" || (pattern[i + 1] === "^" && pattern[i + 2] === "]")) {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Empty character class in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      inCharClass = true;
+      continue;
+    }
+
+    if (ch === "(" && pattern[i + 1] === "?") {
+      const third = pattern[i + 2];
+      if (third === "=" || third === "!") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Lookahead "(?${third}...)" in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      if (third === "<" && (pattern[i + 3] === "=" || pattern[i + 3] === "!")) {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Lookbehind "(?<${pattern[i + 3]}...)" in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+    }
+  }
+}
+
 function validateDraft07Schema(
   schema: unknown,
   pointer: string,
@@ -965,12 +1075,52 @@ function validateDraft07Schema(
     }
   }
 
-  if (Object.hasOwn(schema, "pattern") && typeof schema.pattern !== "string") {
+  for (const boolKeyword of ["uniqueItems", "readOnly", "writeOnly"] as const) {
+    if (Object.hasOwn(schema, boolKeyword) && typeof schema[boolKeyword] !== "boolean") {
+      issues.push({
+        pointer: appendPointer(pointer, boolKeyword),
+        code: "invalid_schema_boolean",
+        message: `${boolKeyword} must be a boolean`,
+      });
+    }
+  }
+
+  for (const strKeyword of [
+    "format",
+    "title",
+    "description",
+    "$comment",
+    "contentMediaType",
+    "contentEncoding",
+  ] as const) {
+    if (Object.hasOwn(schema, strKeyword) && typeof schema[strKeyword] !== "string") {
+      issues.push({
+        pointer: appendPointer(pointer, strKeyword),
+        code: "invalid_schema_string",
+        message: `${strKeyword} must be a string`,
+      });
+    }
+  }
+
+  if (Object.hasOwn(schema, "examples") && !Array.isArray(schema.examples)) {
     issues.push({
-      pointer: appendPointer(pointer, "pattern"),
-      code: "invalid_schema_pattern",
-      message: "pattern must be a string",
+      pointer: appendPointer(pointer, "examples"),
+      code: "invalid_schema_examples",
+      message: "examples must be an array",
     });
+  }
+
+  if (Object.hasOwn(schema, "pattern")) {
+    const patPtr = appendPointer(pointer, "pattern");
+    if (typeof schema.pattern !== "string") {
+      issues.push({
+        pointer: patPtr,
+        code: "invalid_schema_pattern",
+        message: "pattern must be a string",
+      });
+    } else {
+      validateDraft07Pattern(schema.pattern, patPtr, issues);
+    }
   }
 
   if (Object.hasOwn(schema, "required")) {
@@ -982,17 +1132,38 @@ function validateDraft07Schema(
         code: "invalid_schema_required",
         message: "required must be a string array",
       });
+    } else if (new Set(req).size !== req.length) {
+      issues.push({
+        pointer: reqPtr,
+        code: "duplicate_schema_required",
+        message: "required entries must be unique",
+      });
     }
   }
 
   if (Object.hasOwn(schema, "enum")) {
     const en = schema.enum;
+    const enumPtr = appendPointer(pointer, "enum");
     if (!Array.isArray(en) || en.length === 0) {
       issues.push({
-        pointer: appendPointer(pointer, "enum"),
+        pointer: enumPtr,
         code: "invalid_schema_enum",
         message: "enum must be a non-empty array",
       });
+    } else {
+      const seenEnum = new Set<string>();
+      for (const item of en) {
+        const key = canonicalJsonKey(item);
+        if (seenEnum.has(key)) {
+          issues.push({
+            pointer: enumPtr,
+            code: "duplicate_schema_enum",
+            message: "enum entries must be unique",
+          });
+          break;
+        }
+        seenEnum.add(key);
+      }
     }
   }
 
@@ -1009,9 +1180,13 @@ function validateDraft07Schema(
       continue;
     }
     for (const propName of Object.keys(mapVal)) {
+      const propPtr = appendPointer(mapPtr, propName);
+      if (mapKeyword === "patternProperties") {
+        validateDraft07Pattern(propName, propPtr, issues);
+      }
       validateDraft07Schema(
         mapVal[propName],
-        appendPointer(mapPtr, propName),
+        propPtr,
         components,
         issues,
         followSchemaRefs,
@@ -1035,6 +1210,13 @@ function validateDraft07Schema(
     const itemsVal = schema.items;
     const itemsPtr = appendPointer(pointer, "items");
     if (Array.isArray(itemsVal)) {
+      if (itemsVal.length === 0) {
+        issues.push({
+          pointer: itemsPtr,
+          code: "invalid_schema_items",
+          message: "items array must be non-empty",
+        });
+      }
       for (let i = 0; i < itemsVal.length; i += 1) {
         validateDraft07Schema(
           itemsVal[i],
@@ -1130,6 +1312,12 @@ function validateDraft07Schema(
               pointer: depPtr,
               code: "invalid_schema_dependencies",
               message: "property dependency array must contain only strings",
+            });
+          } else if (new Set(depVal).size !== depVal.length) {
+            issues.push({
+              pointer: depPtr,
+              code: "duplicate_schema_dependencies",
+              message: "property dependency array entries must be unique",
             });
           }
         } else {
@@ -1544,6 +1732,20 @@ export function parseOpenRpcDocument(input: unknown): ResolvedOpenRpcDocument {
 
   const verifiedDoc = resolvedCheck.data as unknown as ResolvedOpenRpcDocument;
   const resolvedComponents = verifiedDoc.components as Record<string, unknown> | undefined;
+
+  const resolvedSchemasBucket = getComponentBucket(resolvedComponents, "schemas");
+  if (resolvedSchemasBucket !== undefined) {
+    for (const name of Object.keys(resolvedSchemasBucket)) {
+      validateDraft07Schema(
+        resolvedSchemasBucket[name],
+        appendPointer("/components/schemas", name),
+        resolvedComponents,
+        issues,
+        false,
+        new Set<string>(),
+      );
+    }
+  }
 
   const seenMethods = new Set<string>();
   for (let mIdx = 0; mIdx < verifiedDoc.methods.length; mIdx += 1) {

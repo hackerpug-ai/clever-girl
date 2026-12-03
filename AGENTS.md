@@ -32,14 +32,16 @@ Every external module CLI executed by generated Rex Lua actions speaks JSON-RPC 
 
 ### Pinned error code table
 
+Executed column: no = nothing was sent; yes = the service received the request and answered; unknown = it may have been received and no trustworthy answer came back.
+
 | code | name | when | executed | Lua error |
 | --- | --- | --- | --- | --- |
 | `-32700` | `parse_error` | stdin is empty, is not UTF-8, or is not one JSON value. Reply `id` is `null`. | no | `rpc_error` |
-| `-32600` | `invalid_request` | Batch (any JSON array, including `[]`), second frame, frame over 1 MiB, `jsonrpc` not `"2.0"`, explicit `id: null`, `id` neither string nor safe integer, `params` neither object nor array, or `method` not a string. Reply `id` is `null` unless the one request's `id` was valid. | no | `rpc_error` |
+| `-32600` | `invalid_request` | Batch (any JSON array, including `[]`), second frame, frame over 1 MiB, `jsonrpc` not `"2.0"`, explicit `id: null`, `id` neither string nor safe integer, `params` neither object nor array, or `method` not a string. Reply `id` is `null`. | no | `rpc_error` |
 | `-32601` | `method_not_found` | Method not in the selected service's document; any `rpc.*` except `rpc.discover`; `argv` other than `[]` (unbundled) or `[service_id]` (bundled) with `data.reason = "bad_selector"`. | no | `rpc_error` |
 | `-32602` | `invalid_params` | Non-empty array; `[]` for a method with params; unknown param name; value failing its Draft-07 schema (including `pattern`); `null` where the schema forbids it; integer outside `+/-(2^53-1)`; params on `rpc.discover` other than omitted, `[]`, or `{}`. `data.issues = [{field, code}]`, no values echoed. | no | `rpc_error` |
 | `-32603` | `internal_error` | CLI fault detected before anything was sent. Never emitted after send (becomes `-32098` for state-changing or `-32090` for read-only). | no | `rpc_error` |
-| `-32090` | `unavailable` | No answer from the service. State-changing methods: only before send (connection refused, DNS failure). Read-only methods: also a stall or dropped connection after send. | no (read-only may have been sent) | `service_unavailable` (`retryable=true`) |
+| `-32090` | `unavailable` | No answer from the service. State-changing methods: only before send (connection refused, DNS failure). Read-only methods: also a stall or dropped connection after send. | state-changing: no; read-only: unknown | `service_unavailable` (`retryable=true`) |
 | `-32091` | `invalid_response` | Read-only methods only: 2xx whose body is not JSON, not the expected envelope (tRPC `{result:{data}}` or `{result:{}}`), an `{error}` envelope, or fails the result schema; or any 3xx (redirects are never followed). State-changing methods report these as `-32098`. | yes (read-only) | `invalid_response` |
 | `-32092` | `config_refused` | Always before send: required env ref unset or empty; credential file not a regular `0600` file owned by euid, symlink, FIFO, > 8192 bytes, or contains NUL/CRLF; bad non-optional hook target; plain HTTP to a non-loopback host; `NODE_TLS_REJECT_UNAUTHORIZED=0`. `data.reason` only, no path or value. | no | `config_refused` |
 | `-32097` | `hook_failed` | Call succeeded (2xx), so the remote change happened, but an `after_success` hook could not write or remove its file. `data: {reason, retryable: false}`, no path or secret. | yes | `hook_failed` (`retryable=false`) |

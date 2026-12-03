@@ -1,5 +1,5 @@
 {
-  "description": "Negative OpenRPC contract test fixtures split by owning gate: validate (group a), lint (groups b and c), and strict reader only (group d).",
+  "description": "Negative OpenRPC contract test fixtures split by owning gate: validate (group a + ac4-value-shape), lint (groups b and c), and strict reader only (group d).",
   "validate_failures": [
     {
       "id": "error-object-x-extension",
@@ -197,6 +197,1060 @@
                 "type": "string"
               }
             }
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-uniqueItems",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 uniqueItems as string fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/uniqueItems",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid uniqueItems value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": "true"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-readOnly",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 readOnly as string fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/readOnly",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid readOnly value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "readOnly": "yes"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-writeOnly",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 writeOnly as string fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/writeOnly",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid writeOnly value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "writeOnly": "yes"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-examples",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 examples as non-array fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/examples",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid examples value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "examples": "x"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-format",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 format as number fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/format",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid format value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "format": 5
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-title",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 title as number fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/title",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid title value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "title": 5
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-description",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 description as number fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/description",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid description value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "description": 5
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-$comment",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 $comment as number fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/$comment",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid $comment value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "$comment": 5
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-contentMediaType",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 contentMediaType as number fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/contentMediaType",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid contentMediaType value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "contentMediaType": 5
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-contentEncoding",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 contentEncoding as number fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/contentEncoding",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid contentEncoding value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "contentEncoding": 5
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-required-duplicate",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 required with duplicate entries fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/required",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Duplicate required property name.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "string"
+                  }
+                },
+                "required": ["a", "a"]
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-enum-duplicate",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 enum with duplicate entries fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/enum",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Duplicate enum value.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "enum": ["a", "a"]
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-dependencies-duplicate",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 dependencies string array with duplicate entries fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/dependencies/a",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Duplicate dependencies string entry.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "string"
+                  },
+                  "b": {
+                    "type": "string"
+                  }
+                },
+                "dependencies": {
+                  "a": ["b", "b"]
+                }
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-items-empty",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 items as empty array fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/items",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Empty items schemaArray.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "array",
+                "items": []
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-pattern-open-paren",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 pattern with unclosed parenthesis fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid pattern: unclosed paren.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "("
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-pattern-unclosed-class",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 pattern with unclosed character class fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid pattern: unclosed char class.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "[a-"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-pattern-bad-quantifier",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 pattern with reversed quantifier bounds fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid pattern: reversed quantifier.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "a{2,1}"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-pattern-possessive",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 pattern with possessive quantifier fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid pattern: possessive quantifier.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "a++"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-pattern-lookahead",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 pattern with negative lookahead fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid RE2 pattern: lookahead.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^(?!rpc)[a-z]+$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-pattern-lookbehind",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 pattern with lookbehind fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid RE2 pattern: lookbehind.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "(?<=a)b"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-pattern-backref",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 pattern with backreference fails Go RE2 validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/pattern",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid RE2 pattern: backreference.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "pattern": "^(a)\\1$"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-patternProperties-key",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 patternProperties key with invalid regex fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/result/schema/patternProperties/(",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid patternProperties key regex.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "object",
+                "patternProperties": {
+                  "(": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "value-shape-component-schema-prop-uniqueItems",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 uniqueItems as string on a property of a components.schemas entry fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/components/schemas/TaggedList/properties/tags/uniqueItems",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid uniqueItems inside components.schemas property.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "$ref": "#/components/schemas/TaggedList"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ],
+        "components": {
+          "schemas": {
+            "TaggedList": {
+              "type": "object",
+              "properties": {
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "uniqueItems": "true"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "value-shape-param-schema-readOnly",
+      "group": "ac4-value-shape",
+      "description": "Draft-07 readOnly as string on a method param schema fails validate and is refused by strict reader",
+      "owner": "validate",
+      "expectedValidateExit": 1,
+      "expectedLintExit": 0,
+      "readerExpects": "reject",
+      "expectedPointer": "/methods/0/params/0/schema/readOnly",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Invalid readOnly inside method param schema.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [
+              {
+                "name": "filter",
+                "description": "Filter query.",
+                "required": false,
+                "schema": {
+                  "type": "string",
+                  "readOnly": "yes"
+                }
+              }
+            ],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
           }
         ]
       }
@@ -819,6 +1873,47 @@
         "components": {
           "unknownBucket": {}
         }
+      }
+    },
+    {
+      "id": "schema-keyword-definitions",
+      "description": "Draft-07 definitions map inside a typed result schema passes validate and lint with zero diagnostics but strict reader refuses it",
+      "expectedPointer": "/methods/0/result/schema/definitions",
+      "document": {
+        "openrpc": "1.4.1",
+        "info": {
+          "title": "Negative Fixture",
+          "description": "Unused definitions map inside result schema.",
+          "version": "1.0.0"
+        },
+        "methods": [
+          {
+            "name": "ping",
+            "summary": "Ping service",
+            "description": "Return pong.",
+            "paramStructure": "by-name",
+            "x-rex-mutating": false,
+            "params": [],
+            "result": {
+              "name": "result",
+              "description": "Pong response.",
+              "schema": {
+                "type": "string",
+                "definitions": {
+                  "Unused": {
+                    "type": "number"
+                  }
+                }
+              }
+            },
+            "errors": [
+              {
+                "code": 500,
+                "message": "Internal error"
+              }
+            ]
+          }
+        ]
       }
     },
     {
