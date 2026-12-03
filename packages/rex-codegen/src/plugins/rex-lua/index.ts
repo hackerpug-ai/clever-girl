@@ -80,12 +80,17 @@ function fallbackKeywordsFromName(name: string): string {
   return words.join(" ");
 }
 
-function resolveActionKeywords(action: CliAction): string {
-  const joined = action.keywords
-    .map((k) => k.trim())
-    .filter((k) => k.length > 0)
-    .join(" ");
-  if (joined.length > 0) return joined;
+function resolveActionKeywords(action: CliAction, model: CliModel): string {
+  if (action.keywords.length > 0) {
+    return action.keywords.join(" ");
+  }
+  if (
+    model.sourceKind === "openrpc" ||
+    model.sourceKind === "openrpc-discover" ||
+    model.sourceKind === "module"
+  ) {
+    return "";
+  }
   return fallbackKeywordsFromName(action.name);
 }
 
@@ -191,7 +196,7 @@ function renderActionBlockLua(
 ): string {
   const title = action.summary;
   const description = action.description;
-  const keywords = resolveActionKeywords(action);
+  const keywords = resolveActionKeywords(action, model);
   const category = action.category ?? model.category ?? model.inputId;
   const argsSchema = buildRexActionArgsSchema(action.params, model.componentsSchemas);
   const argsLua = toLuaLiteral(argsSchema, 1);

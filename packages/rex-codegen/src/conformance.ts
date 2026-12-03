@@ -181,6 +181,7 @@ type SpawnResult = {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly spawnError?: string;
 };
 
 async function invokeCli(
@@ -192,23 +193,32 @@ async function invokeCli(
     readonly timeoutMs: number;
   },
 ): Promise<SpawnResult> {
-  const controller = new AbortController();
-  const proc = Bun.spawn([...cliArgv], {
-    cwd: options.cwd,
-    env: options.env,
-    stdin: new TextEncoder().encode(stdinPayload),
-    stdout: "pipe",
-    stderr: "pipe",
-    signal: controller.signal,
-    timeout: options.timeoutMs,
-    killSignal: "SIGKILL",
-  });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  return { exitCode, stdout, stderr };
+  try {
+    const controller = new AbortController();
+    const proc = Bun.spawn([...cliArgv], {
+      cwd: options.cwd,
+      env: options.env,
+      stdin: new TextEncoder().encode(stdinPayload),
+      stdout: "pipe",
+      stderr: "pipe",
+      signal: controller.signal,
+      timeout: options.timeoutMs,
+      killSignal: "SIGKILL",
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    return { exitCode, stdout, stderr };
+  } catch (err) {
+    return {
+      exitCode: -1,
+      stdout: "",
+      stderr: "",
+      spawnError: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 type ParsedReplyCheck =
@@ -229,6 +239,9 @@ function validateSingleJsonRpcReply(
   expectedId: string | number | null,
   declaredMethodErrorCodes?: ReadonlySet<number>,
 ): ParsedReplyCheck {
+  if (res.spawnError !== undefined) {
+    return { ok: false, reason: `failed to start CLI process: ${res.spawnError}` };
+  }
   if (res.exitCode !== 0) {
     return { ok: false, reason: `expected exit 0, got exit ${res.exitCode}` };
   }
@@ -445,7 +458,14 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
       env: baseEnv,
       timeoutMs,
     });
-    if (res.exitCode !== 2 || res.stdout.length !== 0) {
+    if (res.spawnError !== undefined) {
+      recordProbe(
+        "notification-no-reply",
+        false,
+        res.exitCode,
+        `failed to start CLI process: ${res.spawnError}`,
+      );
+    } else if (res.exitCode !== 2 || res.stdout.length !== 0) {
       recordProbe(
         "notification-no-reply",
         false,
@@ -778,11 +798,7 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
   };
 
   if (options.reportPath !== undefined) {
-    const dir = path.dirname(options.reportPath);
-    if (dir.length > 0 && dir !== ".") {
-      await mkdir(dir, { recursive: true });
-    }
-    await Bun.write(options.reportPath, `${JSON.stringify(report, null, 2)}\n`);
+    await writeReportFile(options.reportPath, report);
   }
 
   return report;
@@ -840,15 +856,24 @@ export function parseConformanceCliArgs(argv: readonly string[]): ConformanceCli
   };
 }
 
+async function writeReportFile(reportPath: string, report: ConformanceReport): Promise<void> {
+  const dir = path.dirname(reportPath);
+  if (dir.length > 0 && dir !== ".") {
+    await mkdir(dir, { recursive: true });
+  }
+  await Bun.write(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+}
+
 if (import.meta.main) {
+  let parsedCli: ConformanceCliArgs | undefined;
   try {
-    const cli = parseConformanceCliArgs(Bun.argv.slice(2));
+    parsedCli = parseConformanceCliArgs(Bun.argv.slice(2));
     const report = await runConformance({
-      documentPath: cli.documentPath,
-      cliArgv: cli.cliArgv,
-      callsPath: cli.callsPath,
-      reportPath: cli.reportPath,
-      timeoutMs: cli.timeoutMs,
+      documentPath: parsedCli.documentPath,
+      cliArgv: parsedCli.cliArgv,
+      callsPath: parsedCli.callsPath,
+      reportPath: parsedCli.reportPath,
+      timeoutMs: parsedCli.timeoutMs,
     });
 
     const passedProbes = report.probes.filter((p) => p.ok).length;
@@ -865,7 +890,24 @@ if (import.meta.main) {
     }
     process.exit(0);
   } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    if (parsedCli?.reportPath !== undefined) {
+      try {
+        await writeReportFile(parsedCli.reportPath, {
+          ok: false,
+          document: parsedCli.documentPath,
+          cli: [...parsedCli.cliArgv],
+          probes: [],
+          calls: [],
+          methods: [],
+          undeclared: [],
+          failures: [message],
+        });
+      } catch {
+        // Report destination unwritable; still surface the primary failure below.
+      }
+    }
+    console.error(message);
     process.exit(1);
   }
 }

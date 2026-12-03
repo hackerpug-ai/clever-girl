@@ -357,4 +357,43 @@ describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MI
       `AC-7 negative-control observation: all ${misbehaveCases.length}/${misbehaveCases.length} FIXTURE_MISBEHAVE modes exited 1 naming their failing probe and wrote --report before exit`,
     );
   }, 90_000);
+
+  test("writes --report before exiting 1 when the child executable does not exist (F-TASK-02-4)", async () => {
+    const tmp = await createTempDir("rcg-conf-enoent-");
+    const reportPath = path.join(tmp, "enoent-report.json");
+    const missingBin = "/nonexistent/rex-codegen-missing-conformance-cli";
+
+    const res = await runCmd([
+      "bun",
+      CONFORMANCE_BIN,
+      "--document",
+      IDENTITY_DOC_PATH,
+      "--report",
+      reportPath,
+      "--",
+      missingBin,
+    ]);
+
+    expect(res.exitCode).toBe(1);
+    expect(await Bun.file(reportPath).exists()).toBe(true);
+    const report = (await Bun.file(reportPath).json()) as {
+      ok: boolean;
+      cli: string[];
+      probes: Array<{ id: string; ok: boolean; detail?: string }>;
+      failures: string[];
+    };
+    expect(report.ok).toBe(false);
+    expect(report.cli).toEqual([missingBin]);
+    expect(report.probes.length).toBeGreaterThan(0);
+    expect(report.probes[0]?.ok).toBe(false);
+    expect(
+      report.failures.some(
+        (f) => f.includes("discover-params-omitted") && /start|ENOENT|spawn|executable/i.test(f),
+      ),
+    ).toBe(true);
+
+    console.log(
+      `AC-7 missing-executable observation: conformance.ts exit=1 report-written=true failures=${report.failures.length}`,
+    );
+  }, 30_000);
 });

@@ -93,6 +93,7 @@ function buildRichFixtureOpenRpcDoc(): Record<string, unknown> {
         description: "Returns JSON {} verbatim.",
         paramStructure: "by-name",
         "x-rex-mutating": false,
+        "x-rex-keywords": [" a ", "b"],
         params: [],
         result: {
           name: "result",
@@ -343,6 +344,30 @@ function buildRichFixtureOpenRpcDoc(): Record<string, unknown> {
             required: false,
             schema: { $ref: "#/components/schemas/TreeNode" },
           },
+          {
+            name: "emptyOneOf",
+            description: "oneOf array or object accepting empty Lua tables.",
+            required: false,
+            schema: {
+              oneOf: [{ type: "array" }, { type: "object" }],
+            },
+          },
+          {
+            name: "emptyArrOrReqObj",
+            description: "oneOf array or object requiring id; empty table must choose array [].",
+            required: false,
+            schema: {
+              oneOf: [{ type: "array" }, { type: "object", required: ["id"] }],
+            },
+          },
+          {
+            name: "emptyAmbigArrOneOf",
+            description: "oneOf two overlapping array schemas; empty table must fail oneOf.",
+            required: false,
+            schema: {
+              oneOf: [{ type: "array" }, { type: "array", maxItems: 5 }],
+            },
+          },
         ],
         result: {
           name: "result",
@@ -493,6 +518,11 @@ describe("AC-1: OpenRPC-to-action mapping, metadata, rex config check, verbatim 
     expect(emptyArrAction).toBeDefined();
     expect(emptyArrAction?.keywords).toBe("verbatim empty array");
     expect(emptyArrAction?.category).toBe("RootCat");
+
+    // F-TASK-02-2: explicit x-rex-keywords entries are joined verbatim with single spaces (no trimming).
+    const emptyObjAction = actionsByName.get("fx_verbatim_emptyobject");
+    expect(emptyObjAction).toBeDefined();
+    expect(emptyObjAction?.keywords).toBe(" a  b");
 
     const fallbackAction = actionsByName.get("fb_pingcheck");
     expect(fallbackAction).toBeDefined();
@@ -1121,6 +1151,7 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
       { name: "anyOf-violation", args: { reqStr: "hello", anyVal: true } },
       { name: "oneOf-matches-both", args: { reqStr: "hello", oneVal: 15 } },
       { name: "oneOf-matches-none", args: { reqStr: "hello", oneVal: 7 } },
+      { name: "oneOf-overlapping-arrays-empty", args: { reqStr: "hello", emptyAmbigArrOneOf: [] } },
       { name: "nul-byte-in-string", args: { reqStr: "he\u0000lo" } },
       { name: "nul-byte-in-key", args: { reqStr: "hello", "bad\u0000key": "x" } },
       { name: "recursive-ref-depth-0", args: { reqStr: "hello", tree: { label: 123 } } },
@@ -1217,8 +1248,46 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
     expect(validRes.exitCode).toBe(0);
     expect(await readCallCount(countFile)).toBe(1);
 
+    // Part F (F-TASK-02-3): Valid empty tables under oneOf [{type:array},{type:object}]
+    // and oneOf [{type:array},{type:object,required:["id"]}] pass preflight AND share
+    // the chosen JSON representation with request encoding through real Rex + fixture-cli.
+    const emptyOneOfArrRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      emptyOneOf: [],
+    });
+    expect(emptyOneOfArrRes.exitCode).toBe(0);
+    const emptyOneOfArrParsed = JSON.parse(unwrapRexStringStdout(emptyOneOfArrRes.stdout)) as {
+      ok: boolean;
+      received: { emptyOneOf: unknown };
+    };
+    expect(emptyOneOfArrParsed.ok).toBe(true);
+    expect(
+      Array.isArray(emptyOneOfArrParsed.received.emptyOneOf) ||
+        (typeof emptyOneOfArrParsed.received.emptyOneOf === "object" &&
+          emptyOneOfArrParsed.received.emptyOneOf !== null),
+    ).toBe(true);
+
+    const emptyOneOfObjRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      emptyOneOf: {},
+    });
+    expect(emptyOneOfObjRes.exitCode).toBe(0);
+
+    const emptyArrForcedRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      emptyArrOrReqObj: [],
+    });
+    expect(emptyArrForcedRes.exitCode).toBe(0);
+    const emptyArrForcedParsed = JSON.parse(unwrapRexStringStdout(emptyArrForcedRes.stdout)) as {
+      ok: boolean;
+      received: { emptyArrOrReqObj: unknown };
+    };
+    expect(emptyArrForcedParsed.ok).toBe(true);
+    expect(emptyArrForcedParsed.received.emptyArrOrReqObj).toEqual([]);
+    expect(await readCallCount(countFile)).toBe(4);
+
     console.log(
-      `AC-5 observation: isolated-rex lua-preflight-refused=${luaPreflightRejectArgs.length + luaEdgeCases.length} env-cases=${envCases.length} cli-32602-pattern-and-deep-ref=2 count-before-valid=0 count-after-valid=1`,
+      `AC-5 observation: isolated-rex lua-preflight-refused=${luaPreflightRejectArgs.length + luaEdgeCases.length} env-cases=${envCases.length} cli-32602-pattern-and-deep-ref=2 count-before-valid=0 count-after-valid=4 empty-oneOf-accepted=true`,
     );
   }, 90_000);
 });
