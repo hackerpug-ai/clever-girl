@@ -77,7 +77,6 @@ async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>): 
 async function assertPassesLinterAndStrictReader(
   jsonText: string,
   label: string,
-  options?: { readonly allowSchemaTypeWarn?: boolean },
 ): Promise<OpenRpcDocument> {
   const parsedStrict = parseOpenRpcJson(jsonText);
   expect(parsedStrict.openrpc).toBe("1.4.1");
@@ -118,12 +117,7 @@ async function assertPassesLinterAndStrictReader(
 
     const diagnostics: unknown = JSON.parse(lintRes.stdout.trim()) ?? [];
     expect(Array.isArray(diagnostics)).toBe(true);
-    if (options?.allowSchemaTypeWarn === true) {
-      const list = diagnostics as Array<{ ruleId?: string; severity?: string }>;
-      expect(list.every((d) => d.ruleId === "schema-type" && d.severity === "warn")).toBe(true);
-    } else {
-      expect(diagnostics).toEqual([]);
-    }
+    expect(diagnostics).toEqual([]);
   });
 
   return JSON.parse(jsonText) as OpenRpcDocument;
@@ -1734,7 +1728,6 @@ describe("AC-4: Params, body flattening, reserved headers, results, errors, and 
     const parsedUntyped = await assertPassesLinterAndStrictReader(
       untypedDoc.json,
       "ac4-trpc-untyped",
-      { allowSchemaTypeWarn: true },
     );
     expect(parsedUntyped.methods[0]?.result.schema).toEqual({});
 
@@ -1947,6 +1940,42 @@ describe("AC-7: Linter zero diagnostics, strict reader, index.ts exports, and ze
       await assertPassesLinterAndStrictReader(text, `ac7-${fixtureName}`);
     }
 
+    // Non-empty untyped schema must still trigger exactly one schema-type warn diagnostic.
+    const nonEmptyUntypedDoc = (await Bun.file(
+      path.join(OPENRPC_FIXTURES_DIR, "hono.openrpc.json"),
+    ).json()) as { methods: Array<{ result: { schema: unknown } }> };
+    const firstMethod = nonEmptyUntypedDoc.methods[0];
+    expect(firstMethod).toBeDefined();
+    if (firstMethod !== undefined) {
+      firstMethod.result.schema = { properties: { a: { type: "string" } } };
+    }
+    await withTempDir("openrpc-check-ac7-schema-type-", async (dir) => {
+      const filePath = path.join(dir, "non-empty-untyped.openrpc.json");
+      await Bun.write(filePath, `${JSON.stringify(nonEmptyUntypedDoc, null, 2)}\n`);
+
+      const lintRes = await runCmd([
+        LINTER_BIN,
+        "lint",
+        filePath,
+        "-r",
+        RULES_PATH,
+        "--format",
+        "json",
+      ]);
+      expect({
+        step: "lint-non-empty-untyped",
+        exitCode: lintRes.exitCode,
+        stderr: lintRes.stderr,
+      }).toMatchObject({ exitCode: 0 });
+
+      const parsedDiagnostics: unknown = JSON.parse(lintRes.stdout.trim()) ?? [];
+      expect(Array.isArray(parsedDiagnostics)).toBe(true);
+      const pairs = (parsedDiagnostics as Array<{ ruleId?: unknown; severity?: unknown }>).map(
+        (d) => [d.ruleId, d.severity],
+      );
+      expect(pairs).toEqual([["schema-type", "warn"]]);
+    });
+
     // Legacy exports in src/index.ts stay intact and new emitter exports are present.
     for (const exportName of [
       "buildClient",
@@ -1993,7 +2022,7 @@ describe("AC-7: Linter zero diagnostics, strict reader, index.ts exports, and ze
     }
 
     console.log(
-      `AC-7 observation: verified 3/3 openrpc/fixtures goldens via ${LINTER_BIN} (0 diagnostics) + T1 reader, index.ts export growth, and zero forbidden strings across ${srcFiles.length} src/*.ts files`,
+      `AC-7 observation: verified 3/3 openrpc/fixtures goldens via ${LINTER_BIN} (0 diagnostics) + T1 reader, non-empty untyped result schema -> [["schema-type","warn"]], index.ts export growth, and zero forbidden strings across ${srcFiles.length} src/*.ts files`,
     );
   }, 60_000);
 });
