@@ -4,6 +4,9 @@ import type {
   NormalizedServiceContract,
   TrpcProcedureKind,
 } from "./contract.ts";
+import { actionNameSegment, isRexActionName } from "./rex-action-name.ts";
+
+export { actionNameSegment };
 
 /**
  * tRPC v11 router reader (the default interface).
@@ -31,12 +34,12 @@ export type TrpcRouterLike = {
 };
 
 export type InspectTrpcRouterOptions = {
-  /** Prefix for generated Rex action names, e.g. `identity` -> `identity_health`. */
+  /**
+   * Optional prefix placed in front of the operation segment (e.g. `identity` -> `identity_health`).
+   * The Lua generator still adds the service prefix in front of that to form the Rex action name.
+   */
   readonly actionPrefix?: string;
 };
-
-const ACTION_SEGMENT_PATTERN = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
-const MAX_ACTION_SEGMENT_LENGTH = 64;
 
 function isZodType(value: unknown): value is z.ZodType {
   if (typeof value !== "object" || value === null) return false;
@@ -71,18 +74,6 @@ function humanizeProcedureName(name: string): string {
         : word.toLowerCase(),
     )
     .join(" ");
-}
-
-/** Deterministic Rex action name segment: lowercase letters, digits and single `_`. */
-export function actionNameSegment(name: string): string {
-  const slug = name
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, MAX_ACTION_SEGMENT_LENGTH)
-    .replace(/_+$/g, "");
-  return slug.length > 0 ? slug : "operation";
 }
 
 function combineInputSchema(inputs: readonly unknown[]): z.ZodType {
@@ -122,7 +113,7 @@ function describeProcedure(
     actionPrefix !== undefined && actionPrefix.length > 0
       ? `${actionPrefix}_${baseName}`
       : baseName;
-  if (!ACTION_SEGMENT_PATTERN.test(actionName)) {
+  if (!isRexActionName(actionName)) {
     throw new Error(`Invalid Rex action name generated for tRPC procedure ${procedureName}`);
   }
 

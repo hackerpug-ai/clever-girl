@@ -1,7 +1,7 @@
 import type { ResolvedServiceConfig } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
 import { toProgramJsonSchema } from "./json-schema.ts";
-import { actionNameSegment } from "./trpc.ts";
+import { actionNameSegment, isRexActionName } from "./rex-action-name.ts";
 
 /**
  * Deterministic Lua 5.1 generator for Rex actions.
@@ -111,7 +111,7 @@ function renderActionBlock(
   const prefix = serviceActionPrefix(service);
   const blocks = contract.operations.map((operation) => {
     const actionName = `${prefix}_${operation.actionName}`;
-    if (!/^[a-z0-9]+(?:_[a-z0-9]+)*$/.test(actionName)) {
+    if (!isRexActionName(actionName)) {
       throw new Error(`Invalid Rex action name for operation ${operation.name}: ${actionName}`);
     }
     if (operation.keywords.trim().length === 0) {

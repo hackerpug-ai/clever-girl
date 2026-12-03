@@ -6,8 +6,8 @@ import type {
   OpenApiOperationTransport,
   OpenApiParameterLocations,
 } from "./contract.ts";
+import { actionNameSegment } from "./rex-action-name.ts";
 import { isPlainObject } from "./shared.ts";
-import { actionNameSegment } from "./trpc.ts";
 
 /**
  * Hono Zod OpenAPI reader (the alternative interface).
@@ -48,7 +48,10 @@ export type OpenApiAppLike = {
 };
 
 export type InspectOpenApiOptions = {
-  /** Prefix for generated Rex action names, e.g. `kanban` -> `kanban_project_get`. */
+  /**
+   * Optional prefix placed in front of the operation segment (e.g. `kanban` -> `kanban_project_get`).
+   * The Lua generator still adds the service prefix in front of that to form the Rex action name.
+   */
   readonly actionPrefix?: string;
   /**
    * Header names the client's runtime resolver manages, so a route's own header

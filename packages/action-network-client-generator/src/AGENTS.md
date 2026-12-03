@@ -16,6 +16,7 @@ Package layout and project rules: [docs/code-quality/profile.md](../../../docs/c
   (shared by config refusals in `config.ts` and validation issues in `client.ts`).
 - **`destination-url.ts`** owns destination URL parsing, canonicalization, size cap, and loopback transport rules (split from `config.ts`).
 - **`client-transport.ts`** owns HTTP `fetch`, timeout, redirect refusal, bounded reply reading, and lost-reply classification (split from `client.ts`).
+- **`rex-action-name.ts`** owns Rex action-name normalization (`actionNameSegment`, `MAX_ACTION_SEGMENT_LENGTH`) and pattern validation (`isRexActionName`) for both readers (`trpc.ts`, `openapi.ts`) and `lua-generator.ts`; `trpc.ts` re-exports `actionNameSegment` for `./trpc` and `index.ts` without owning the rule.
 
 ## Review rules
 
@@ -38,3 +39,14 @@ Package layout and project rules: [docs/code-quality/profile.md](../../../docs/c
   `rg -n "function (isPlainObject|formatFieldPath|formatIssuePath)\b" packages/action-network-client-generator/src/`
   (expect matches only in `packages/action-network-client-generator/src/shared.ts`) and
   `cd packages/action-network-client-generator && bun test test/from-lua.characterization.test.ts test/openapi-reader.characterization.test.ts test/client-replies.characterization.test.ts test/config-validation.characterization.test.ts`.
+- **One home for Rex action-name rules.** Refuse a second copy of `actionNameSegment`,
+  `isRexActionName`, or the `/^[a-z0-9]+(?:_[a-z0-9]+)*$/` pattern anywhere in
+  `packages/action-network-client-generator/src/` outside `rex-action-name.ts`, or any import of
+  `actionNameSegment` from `./trpc.ts` outside `index.ts`. Why: both contract readers and
+  `lua-generator.ts` share Rex's action-name contract
+  (`packages/action-network-client-generator/docs/interfaces.md`); duplicating the pattern lets
+  reader and generator validation drift, and keeping the helper in `trpc.ts` couples `openapi.ts`
+  and `lua-generator.ts` to the tRPC reader. Check:
+  `rg -n "function (actionNameSegment|isRexActionName)\b|\[a-z0-9\]\+\(\?:_\[a-z0-9\]\+\)\*" packages/action-network-client-generator/src/*.ts`
+  (expect matches only in `packages/action-network-client-generator/src/rex-action-name.ts`) and
+  `cd packages/action-network-client-generator && bun test test/trpc-reader.characterization.test.ts test/lua-generator.characterization.test.ts`.
