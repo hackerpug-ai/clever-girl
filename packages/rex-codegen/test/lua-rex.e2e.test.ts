@@ -380,6 +380,34 @@ function buildRichFixtureOpenRpcDoc(): Record<string, unknown> {
               oneOf: [{ type: "array" }, { type: "array", maxItems: 5 }],
             },
           },
+          {
+            name: "patOneOf",
+            description: "oneOf two string pattern branches delegated to CLI.",
+            required: false,
+            schema: {
+              oneOf: [
+                { type: "string", pattern: "^a$" },
+                { type: "string", pattern: "^b$" },
+              ],
+            },
+          },
+          {
+            name: "mixedPatOneOf",
+            description: "oneOf plain string and pattern string branch delegated to CLI.",
+            required: false,
+            schema: {
+              oneOf: [{ type: "string" }, { type: "string", pattern: "^b$" }],
+            },
+          },
+          {
+            name: "notPat",
+            description: "String with negated pattern delegated to CLI.",
+            required: false,
+            schema: {
+              type: "string",
+              not: { type: "string", pattern: "^forbidden$" },
+            },
+          },
         ],
         result: {
           name: "result",
@@ -1169,6 +1197,8 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
       { name: "oneOf-matches-both", args: { reqStr: "hello", oneVal: 15 } },
       { name: "oneOf-matches-none", args: { reqStr: "hello", oneVal: 7 } },
       { name: "oneOf-overlapping-arrays-empty", args: { reqStr: "hello", emptyAmbigArrOneOf: [] } },
+      { name: "oneOf-pattern-wrong-type", args: { reqStr: "hello", patOneOf: 123 } },
+      { name: "oneOf-mixed-pattern-wrong-type", args: { reqStr: "hello", mixedPatOneOf: 123 } },
       { name: "nul-byte-in-string", args: { reqStr: "he\u0000lo" } },
       { name: "nul-byte-in-key", args: { reqStr: "hello", "bad\u0000key": "x" } },
       { name: "recursive-ref-depth-0", args: { reqStr: "hello", tree: { label: 123 } } },
@@ -1250,6 +1280,40 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
     expect(deepBadErr.issues).toEqual([{ field: "tree.next.next.label", code: "invalid_type" }]);
     expect(await readCallCount(countFile)).toBe(0);
 
+    // Omitted patterns inside oneOf / not (F-TASK-02-13): invalid strings reach CLI (-32602, count STILL 0).
+    const patOneOfBadRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      patOneOf: "c",
+    });
+    expect(patOneOfBadRes.exitCode).not.toBe(0);
+    const patOneOfBadErr = parseLuaActionError(patOneOfBadRes.stderr);
+    expect(patOneOfBadErr.error).toBe("rpc_error");
+    expect(patOneOfBadErr.rpc_code).toBe(-32602);
+    expect(patOneOfBadErr.issues).toEqual([{ field: "patOneOf", code: "one_of" }]);
+    expect(await readCallCount(countFile)).toBe(0);
+
+    const mixedPatOneOfBadRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      mixedPatOneOf: "b",
+    });
+    expect(mixedPatOneOfBadRes.exitCode).not.toBe(0);
+    const mixedPatOneOfBadErr = parseLuaActionError(mixedPatOneOfBadRes.stderr);
+    expect(mixedPatOneOfBadErr.error).toBe("rpc_error");
+    expect(mixedPatOneOfBadErr.rpc_code).toBe(-32602);
+    expect(mixedPatOneOfBadErr.issues).toEqual([{ field: "mixedPatOneOf", code: "one_of" }]);
+    expect(await readCallCount(countFile)).toBe(0);
+
+    const notPatBadRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      notPat: "forbidden",
+    });
+    expect(notPatBadRes.exitCode).not.toBe(0);
+    const notPatBadErr = parseLuaActionError(notPatBadRes.stderr);
+    expect(notPatBadErr.error).toBe("rpc_error");
+    expect(notPatBadErr.rpc_code).toBe(-32602);
+    expect(notPatBadErr.issues).toEqual([{ field: "notPat", code: "not" }]);
+    expect(await readCallCount(countFile)).toBe(0);
+
     // Part E: Valid full call passes BOTH Lua preflight and CLI validation -> count becomes 1!
     const validRes = await rex.doAction("fx_preflight_check", {
       reqStr: "hello",
@@ -1305,8 +1369,59 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
     expect(emptyArrForcedParsed.received.emptyArrOrReqObj).toEqual([]);
     expect(await readCallCount(countFile)).toBe(4);
 
+    // Part G (F-TASK-02-13): Valid oneOf / not arguments whose branch decision depends on
+    // omitted ECMA-262 patterns are delegated by Lua preflight and accepted by fixture-cli.
+    const patOneOfARes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      patOneOf: "a",
+    });
+    expect(patOneOfARes.exitCode).toBe(0);
+    const patOneOfAParsed = JSON.parse(unwrapRexStringStdout(patOneOfARes.stdout)) as {
+      ok: boolean;
+      received: { patOneOf: string };
+    };
+    expect(patOneOfAParsed.ok).toBe(true);
+    expect(patOneOfAParsed.received.patOneOf).toBe("a");
+
+    const patOneOfBRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      patOneOf: "b",
+    });
+    expect(patOneOfBRes.exitCode).toBe(0);
+    const patOneOfBParsed = JSON.parse(unwrapRexStringStdout(patOneOfBRes.stdout)) as {
+      ok: boolean;
+      received: { patOneOf: string };
+    };
+    expect(patOneOfBParsed.ok).toBe(true);
+    expect(patOneOfBParsed.received.patOneOf).toBe("b");
+
+    const mixedPatOneOfARes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      mixedPatOneOf: "a",
+    });
+    expect(mixedPatOneOfARes.exitCode).toBe(0);
+    const mixedPatOneOfAParsed = JSON.parse(unwrapRexStringStdout(mixedPatOneOfARes.stdout)) as {
+      ok: boolean;
+      received: { mixedPatOneOf: string };
+    };
+    expect(mixedPatOneOfAParsed.ok).toBe(true);
+    expect(mixedPatOneOfAParsed.received.mixedPatOneOf).toBe("a");
+
+    const notPatOkRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      notPat: "allowed",
+    });
+    expect(notPatOkRes.exitCode).toBe(0);
+    const notPatOkParsed = JSON.parse(unwrapRexStringStdout(notPatOkRes.stdout)) as {
+      ok: boolean;
+      received: { notPat: string };
+    };
+    expect(notPatOkParsed.ok).toBe(true);
+    expect(notPatOkParsed.received.notPat).toBe("allowed");
+    expect(await readCallCount(countFile)).toBe(8);
+
     console.log(
-      `AC-5 observation: isolated-rex lua-preflight-refused=${luaPreflightRejectArgs.length + luaEdgeCases.length} env-cases=${envCases.length} cli-32602-pattern-and-deep-ref=2 count-before-valid=0 count-after-valid=4 empty-oneOf-accepted=true`,
+      `AC-5 observation: isolated-rex lua-preflight-refused=${luaPreflightRejectArgs.length + luaEdgeCases.length} env-cases=${envCases.length} cli-32602-pattern-and-deep-ref=5 count-before-valid=0 count-after-valid=8 empty-oneOf-accepted=true pattern-oneOf-delegated=true`,
     );
   }, 90_000);
 });
