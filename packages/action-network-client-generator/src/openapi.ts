@@ -6,6 +6,7 @@ import type {
   OpenApiOperationTransport,
   OpenApiParameterLocations,
 } from "./contract.ts";
+import { isPlainObject } from "./shared.ts";
 import { actionNameSegment } from "./trpc.ts";
 
 /**
@@ -67,10 +68,6 @@ function reservedHeaderNameSet(options: InspectOpenApiOptions): ReadonlySet<stri
     reserved.add(name.toLowerCase());
   }
   return reserved;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function readText(value: unknown): string | undefined {
