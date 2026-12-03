@@ -3,6 +3,11 @@ import { initTRPC } from "@trpc/server";
 import { z } from "zod";
 import type { NormalizedOperation, NormalizedServiceContract } from "../src/contract.ts";
 import { actionNameSegment as actionNameSegmentFromIndex } from "../src/index.ts";
+import {
+  actionNameSegment as actionNameSegmentFromHome,
+  isRexActionName,
+  MAX_ACTION_SEGMENT_LENGTH,
+} from "../src/rex-action-name.ts";
 import { actionNameSegment, inspectTrpcRouter, type TrpcRouterLike } from "../src/trpc.ts";
 
 const t = initTRPC.create({ isDev: false });
@@ -486,5 +491,60 @@ describe("inspectTrpcRouter characterization: subscriptions and refusals", () =>
       emptyRouter: "tRPC router declares no query or mutation procedures",
       subscriptionOnlyRouter: "tRPC router declares no query or mutation procedures",
     });
+  });
+});
+
+describe("rex-action-name module", () => {
+  test("exports MAX_ACTION_SEGMENT_LENGTH as 64 and shares the same actionNameSegment identity with trpc.ts and index.ts", () => {
+    expect(MAX_ACTION_SEGMENT_LENGTH).toBe(64);
+    expect(actionNameSegmentFromHome).toBe(actionNameSegment);
+    expect(actionNameSegmentFromIndex).toBe(actionNameSegmentFromHome);
+  });
+
+  test("isRexActionName accepts valid lowercase alphanumeric underscore-separated names and refuses malformed names", () => {
+    const validNames: readonly string[] = [
+      "a",
+      "0",
+      "health",
+      "alpha_svc_list_items",
+      "v2_api_01",
+      `${"a".repeat(64)}_${"b".repeat(64)}`,
+    ];
+    const invalidNames: readonly string[] = [
+      "",
+      "_",
+      "_health",
+      "health_",
+      "alpha__svc",
+      "BadName",
+      "bad-name",
+      "bad.name",
+      "bad name",
+      "café",
+      "health\n",
+    ];
+
+    for (const name of validNames) {
+      expect(isRexActionName(name)).toBe(true);
+    }
+    for (const name of invalidNames) {
+      expect(isRexActionName(name)).toBe(false);
+    }
+  });
+
+  test("every normalized actionNameSegment output satisfies isRexActionName", () => {
+    const samples: readonly string[] = [
+      "",
+      "__",
+      "---",
+      "café",
+      "listItems",
+      "items.byId",
+      `${"a".repeat(63)}_bcdefg`,
+      `alphaBeta.gammaDelta__${"x".repeat(40)}ZetaOmega`,
+    ];
+    for (const sample of samples) {
+      expect(isRexActionName(actionNameSegmentFromHome(sample))).toBe(true);
+    }
   });
 });

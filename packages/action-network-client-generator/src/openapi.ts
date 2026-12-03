@@ -6,8 +6,8 @@ import type {
   OpenApiOperationTransport,
   OpenApiParameterLocations,
 } from "./contract.ts";
+import { actionNameSegment } from "./rex-action-name.ts";
 import { isPlainObject } from "./shared.ts";
-import { actionNameSegment } from "./trpc.ts";
 
 /**
  * Hono Zod OpenAPI reader (the alternative interface).
