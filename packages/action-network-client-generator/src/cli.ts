@@ -15,7 +15,7 @@ import { emitOpenRpcFromFile, type OpenRpcInfoInput } from "./openrpc-emitter.ts
  *   action-network-client-generator emit-openrpc --kind <openapi|trpc> --input <path>
  *        [--export <name>] [--out <path>] [--title <title>] [--doc-version <version>]
  *        [--description <text>] [--auth-scheme <name>]... [--reserved-header <name>]...
- *        [--check]
+ *        [--trpc-openapi] [--check]
  */
 
 type GenerateCliOptions = {
@@ -39,6 +39,7 @@ type EmitOpenRpcCliOptions = {
   readonly description?: string;
   readonly authSchemes: readonly string[];
   readonly reservedHeaderNames: readonly string[];
+  readonly trpcOpenApi: boolean;
   readonly check: boolean;
 };
 
@@ -50,7 +51,7 @@ const USAGE = [
   "       action-network-client-generator emit-openrpc --kind <openapi|trpc> --input <path>",
   "       [--export <name>] [--out <path>] [--title <title>] [--doc-version <version>]",
   "       [--description <text>] [--auth-scheme <name>]... [--reserved-header <name>]...",
-  "       [--check]",
+  "       [--trpc-openapi] [--check]",
 ].join("\n");
 
 function readFlagValue(args: readonly string[], index: number, flag: string): string {
@@ -122,6 +123,7 @@ function parseEmitOpenRpcArgs(argv: readonly string[]): EmitOpenRpcCliOptions {
   let description: string | undefined;
   const authSchemes: string[] = [];
   const reservedHeaderNames: string[] = [];
+  let trpcOpenApi = false;
   let check = false;
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -168,6 +170,9 @@ function parseEmitOpenRpcArgs(argv: readonly string[]): EmitOpenRpcCliOptions {
         reservedHeaderNames.push(readFlagValue(argv, index, token));
         index += 1;
         break;
+      case "--trpc-openapi":
+        trpcOpenApi = true;
+        break;
       case "--check":
         check = true;
         break;
@@ -185,6 +190,9 @@ function parseEmitOpenRpcArgs(argv: readonly string[]): EmitOpenRpcCliOptions {
       throw new Error(`Missing --kind\n${USAGE}`);
     }
   }
+  if (trpcOpenApi && kind !== "openapi") {
+    throw new Error(`--trpc-openapi requires --kind openapi\n${USAGE}`);
+  }
   if (check && outPath === undefined) {
     throw new Error(`--check requires --out <path>\n${USAGE}`);
   }
@@ -200,6 +208,7 @@ function parseEmitOpenRpcArgs(argv: readonly string[]): EmitOpenRpcCliOptions {
     ...(description !== undefined ? { description } : {}),
     authSchemes,
     reservedHeaderNames,
+    trpcOpenApi,
     check,
   };
 }
@@ -227,6 +236,7 @@ async function runEmitOpenRpc(options: EmitOpenRpcCliOptions): Promise<number> {
     ...(options.reservedHeaderNames.length > 0
       ? { reservedHeaderNames: options.reservedHeaderNames }
       : {}),
+    ...(options.trpcOpenApi ? { trpcOpenApi: true } : {}),
   });
 
   if (options.check && options.outPath !== undefined) {

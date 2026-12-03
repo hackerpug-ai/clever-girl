@@ -74,10 +74,13 @@ async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>): 
   }
 }
 
-async function assertPassesLinterAndStrictReader(
+async function lintAndValidateWithStrictReader(
   jsonText: string,
   label: string,
-): Promise<OpenRpcDocument> {
+): Promise<{
+  readonly document: OpenRpcDocument;
+  readonly diagnostics: readonly (readonly [string, string])[];
+}> {
   const parsedStrict = parseOpenRpcJson(jsonText);
   expect(parsedStrict.openrpc).toBe("1.4.1");
 
@@ -86,6 +89,7 @@ async function assertPassesLinterAndStrictReader(
     throw new Error(`Missing pinned openrpc-linter binary at ${LINTER_BIN}`);
   }
 
+  let pairs: (readonly [string, string])[] = [];
   await withTempDir(`openrpc-check-${label}-`, async (dir) => {
     const filePath = path.join(dir, `${label}.openrpc.json`);
     await Bun.write(filePath, jsonText);
@@ -115,12 +119,85 @@ async function assertPassesLinterAndStrictReader(
       stderr: lintRes.stderr,
     }).toMatchObject({ exitCode: 0 });
 
-    const diagnostics: unknown = JSON.parse(lintRes.stdout.trim()) ?? [];
-    expect(Array.isArray(diagnostics)).toBe(true);
-    expect(diagnostics).toEqual([]);
+    const rawDiagnostics: unknown = JSON.parse(lintRes.stdout.trim()) ?? [];
+    expect(Array.isArray(rawDiagnostics)).toBe(true);
+    pairs = (rawDiagnostics as Array<{ ruleId?: unknown; severity?: unknown }>).map((d) => [
+      String(d.ruleId ?? ""),
+      String(d.severity ?? ""),
+    ]);
   });
 
-  return JSON.parse(jsonText) as OpenRpcDocument;
+  return {
+    document: JSON.parse(jsonText) as OpenRpcDocument,
+    diagnostics: pairs,
+  };
+}
+
+async function assertPassesLinterAndStrictReader(
+  jsonText: string,
+  label: string,
+): Promise<OpenRpcDocument> {
+  const { document, diagnostics } = await lintAndValidateWithStrictReader(jsonText, label);
+  expect(diagnostics).toEqual([]);
+  return document;
+}
+
+function makeWidgetsRestWithErrorDoc(): Record<string, unknown> {
+  return {
+    openapi: "3.1.1",
+    info: { title: "Widgets", version: "1.0.0" },
+    paths: {
+      "/widgets": {
+        get: {
+          operationId: "getWidgets",
+          summary: "Get widgets",
+          description: "Read widgets from the REST endpoint",
+          responses: {
+            "200": {
+              description: "Widgets",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      result: {
+                        type: "object",
+                        properties: {
+                          data: { type: "array", items: { type: "string" } },
+                        },
+                        required: ["data"],
+                      },
+                    },
+                    required: ["result"],
+                  },
+                },
+              },
+            },
+            "400": {
+              description: "Bad request",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      error: {
+                        type: "object",
+                        properties: {
+                          code: { type: "string" },
+                          message: { type: "string" },
+                          data: { type: "object" },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
 }
 
 function expectTranslationError(fn: () => unknown): OpenRpcTranslationError {
@@ -775,7 +852,7 @@ describe("AC-1: Translation goldens and per-rule pinned goldens/refusals", () =>
       delete getAgentOp.summary;
     }
     const noSummaryErr = expectTranslationError(() =>
-      emitOpenRpc({ kind: "openapi", document: trpcOpenApiDoc }),
+      emitOpenRpc({ kind: "openapi", document: trpcOpenApiDoc }, { trpcOpenApi: true }),
     );
     expect(noSummaryErr.message).toContain("get_agent");
 
@@ -1090,8 +1167,37 @@ describe("AC-2: Document shape, sorting, HTTP verbs, naming, x-http, x-rex-mutat
       },
     });
 
+    // F-TASK-05-6 regression: an OpenAPI 3.1.1 REST endpoint with both a { result: { data } } 200
+    // body and an { error: { code, message, data } } 400 body stays protocol: "rest" without the option.
+    const widgetsRestDoc = emitOpenRpc({
+      kind: "openapi",
+      document: makeWidgetsRestWithErrorDoc(),
+    });
+    const parsedWidgetsRest = await assertPassesLinterAndStrictReader(
+      widgetsRestDoc.json,
+      "ac2-widgets-rest-with-error",
+    );
+    expect(parsedWidgetsRest.methods[0]?.["x-http"]).toEqual({
+      method: "GET",
+      path: "/widgets",
+      protocol: "rest",
+    });
+    expect(parsedWidgetsRest.methods[0]?.result.schema).toEqual({
+      type: "object",
+      required: ["result"],
+      properties: {
+        result: {
+          type: "object",
+          required: ["data"],
+          properties: {
+            data: { type: "array", items: { type: "string" } },
+          },
+        },
+      },
+    });
+
     console.log(
-      "AC-2 observation: verified OpenAPI + tRPC document shape, sorting, param ordering, x-http (including REST result.data preservation), x-rex-mutating, x-rex-auth, verb/subscription skipping, and rpc. refusal",
+      "AC-2 observation: verified OpenAPI + tRPC document shape, sorting, param ordering, x-http (including REST result.data and error-envelope preservation without trpcOpenApi), x-rex-mutating, x-rex-auth, verb/subscription skipping, and rpc. refusal",
     );
   }, 60_000);
 });
@@ -1848,14 +1954,17 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
     expect(offsetParam?.schema).toMatchObject({ type: "integer", minimum: 0 });
     expect(limitParam?.schema).toMatchObject({ type: "integer", minimum: 1, maximum: 40000 });
 
-    // 2. OpenAPI mode unwraps @trpc/openapi 3.1.1 ({result:{data}} -> data; GET ?input= -> properties).
+    // 2. OpenAPI mode with trpcOpenApi: true unwraps @trpc/openapi 3.1.1 ({result:{data}} -> data; GET ?input= -> properties).
     const rawTrpcOpenApi = (await Bun.file(TRPC_OPENAPI_PATH).json()) as Record<string, unknown>;
     const unwrapped = unwrapTrpcOpenApiDocument(rawTrpcOpenApi);
     expect(unwrapped.trpcOperations.has("GET /get_agent")).toBe(true);
     expect(unwrapped.trpcOperations.has("GET /list_agents")).toBe(true);
     expect(unwrapped.trpcOperations.has("POST /notes.create")).toBe(true);
 
-    const emittedFromOpenApi = emitOpenRpc({ kind: "openapi", document: rawTrpcOpenApi });
+    const emittedFromOpenApi = emitOpenRpc(
+      { kind: "openapi", document: rawTrpcOpenApi },
+      { trpcOpenApi: true },
+    );
     const parsedFromOpenApi = await assertPassesLinterAndStrictReader(
       emittedFromOpenApi.json,
       "ac5-trpc-openapi",
@@ -1902,7 +2011,7 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
     ).get;
     if (listOp !== undefined) delete listOp.description;
     const noDescErr = expectTranslationError(() =>
-      emitOpenRpc({ kind: "openapi", document: noDescDoc }),
+      emitOpenRpc({ kind: "openapi", document: noDescDoc }, { trpcOpenApi: true }),
     );
     expect(noDescErr.message).toContain("list_agents");
 
@@ -1919,8 +2028,8 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
     );
     expect(noMetaErr.message).toContain("noMetaOp");
 
-    // 4. F-TASK-05-4 regression: plain REST OpenAPI (3.1.0 and 3.1.1) with a { result: { data } }
-    // response and no tRPC source signal must NOT be unwrapped or relabeled as trpc.
+    // 4. Plain REST OpenAPI (3.1.0 and 3.1.1) with a { result: { data } } response without the option
+    // stays protocol: "rest" with its full response schema intact.
     for (const version of ["3.1.0", "3.1.1"] as const) {
       const plainRestDoc = {
         openapi: version,
@@ -1963,8 +2072,6 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
           },
         },
       };
-      const notUnwrapped = unwrapTrpcOpenApiDocument(plainRestDoc);
-      expect(notUnwrapped.trpcOperations.size).toBe(0);
       const emittedPlainRest = emitOpenRpc({ kind: "openapi", document: plainRestDoc });
       const parsedPlainRest = await assertPassesLinterAndStrictReader(
         emittedPlainRest.json,
@@ -1990,7 +2097,7 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
       });
     }
 
-    // 5. Genuine POST-only @trpc/openapi 3.1.1 output with a tRPC error envelope IS unwrapped.
+    // 5. Genuine POST-only @trpc/openapi 3.1.1 output with trpcOpenApi: true IS unwrapped.
     const postOnlyTrpcOpenApi = {
       openapi: "3.1.1",
       info: {
@@ -2076,7 +2183,10 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
     };
     const unwrappedPostOnly = unwrapTrpcOpenApiDocument(postOnlyTrpcOpenApi);
     expect(unwrappedPostOnly.trpcOperations.has("POST /items.create")).toBe(true);
-    const emittedPostOnly = emitOpenRpc({ kind: "openapi", document: postOnlyTrpcOpenApi });
+    const emittedPostOnly = emitOpenRpc(
+      { kind: "openapi", document: postOnlyTrpcOpenApi },
+      { trpcOpenApi: true },
+    );
     const parsedPostOnly = await assertPassesLinterAndStrictReader(
       emittedPostOnly.json,
       "ac5-trpc-post-only",
@@ -2092,8 +2202,341 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
       properties: { id: { type: "string" } },
     });
 
+    // 6a. Without the option, committed trpc-openapi-3.1.1.json is REST and fails on dotted notes.create.
+    const noOptFixtureErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: rawTrpcOpenApi }),
+    );
+    expect(noOptFixtureErr.code).toBe("invalid_method_name");
+    expect(noOptFixtureErr.message).toContain("notes.create");
+
+    // 6b. Copy without /notes.create with explicit x-trpc / x-http markers stays REST without the option.
+    const markedCopy = structuredClone(rawTrpcOpenApi);
+    markedCopy["x-trpc"] = true;
+    const markedPaths = markedCopy.paths as Record<string, Record<string, Record<string, unknown>>>;
+    delete markedPaths["/notes.create"];
+    const markedGetAgent = markedPaths["/get_agent"]?.get;
+    if (markedGetAgent !== undefined) {
+      markedGetAgent["x-trpc"] = true;
+      markedGetAgent["x-http"] = { protocol: "trpc" };
+    }
+    const emittedMarkedRest = emitOpenRpc({ kind: "openapi", document: markedCopy });
+    const parsedMarkedRest = await assertPassesLinterAndStrictReader(
+      emittedMarkedRest.json,
+      "ac5-marked-rest-no-option",
+    );
+    expect(parsedMarkedRest.methods.map((m) => m.name)).toEqual(["get_agent", "list_agents"]);
+    for (const method of parsedMarkedRest.methods) {
+      expect(method["x-http"].protocol).toBe("rest");
+      expect(method.params.map((p) => [p.name, p["x-http-in"]])).toEqual([["input", "query"]]);
+      expect((method.result.schema as { required?: readonly string[] }).required).toEqual([
+        "result",
+      ]);
+    }
+
+    // 6c. F-TASK-05-6's input with trpcOpenApi: true unwraps to protocol: "trpc" and array result.
+    const emittedWidgetsTrpc = emitOpenRpc(
+      { kind: "openapi", document: makeWidgetsRestWithErrorDoc() },
+      { trpcOpenApi: true },
+    );
+    const parsedWidgetsTrpc = await assertPassesLinterAndStrictReader(
+      emittedWidgetsTrpc.json,
+      "ac5-widgets-trpc-option",
+    );
+    expect(parsedWidgetsTrpc.methods[0]?.["x-http"]).toEqual({
+      method: "GET",
+      path: "/widgets",
+      protocol: "trpc",
+    });
+    expect(parsedWidgetsTrpc.methods[0]?.result.schema).toEqual({
+      type: "array",
+      items: { type: "string" },
+    });
+
+    // 6d. Under trpcOpenApi: true, PUT/PATCH/DELETE fail with trpc_openapi_verb and non-envelope
+    // or non-JSON 2xx responses fail with trpc_openapi_envelope, each naming the operation.
+    const putWidgetsDoc = makeWidgetsRestWithErrorDoc();
+    const putPaths = putWidgetsDoc.paths as Record<string, Record<string, unknown>>;
+    putPaths["/widgets"] = {
+      ...putPaths["/widgets"],
+      put: {
+        operationId: "putWidgets",
+        summary: "Replace widgets",
+        description: "PUT is invalid under trpcOpenApi mode.",
+        responses: {
+          "200": {
+            description: "Replaced.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["result"],
+                  properties: {
+                    result: {
+                      type: "object",
+                      required: ["data"],
+                      properties: { data: { type: "boolean" } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const putVerbErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: putWidgetsDoc }, { trpcOpenApi: true }),
+    );
+    expect(putVerbErr.code).toBe("trpc_openapi_verb");
+    expect(putVerbErr.message).toContain("PUT /widgets");
+
+    for (const badVerb of ["patch", "delete"] as const) {
+      const badVerbDoc = makeWidgetsRestWithErrorDoc();
+      const badVerbPaths = badVerbDoc.paths as Record<string, Record<string, unknown>>;
+      badVerbPaths["/widgets"] = {
+        ...badVerbPaths["/widgets"],
+        [badVerb]: {
+          operationId: `${badVerb}Widgets`,
+          summary: `${badVerb.toUpperCase()} widgets`,
+          description: `${badVerb.toUpperCase()} is invalid under trpcOpenApi mode.`,
+          responses: {
+            "200": {
+              description: "OK.",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["result"],
+                    properties: { result: { type: "object", properties: {} } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+      const verbErr = expectTranslationError(() =>
+        emitOpenRpc({ kind: "openapi", document: badVerbDoc }, { trpcOpenApi: true }),
+      );
+      expect(verbErr.code).toBe("trpc_openapi_verb");
+      expect(verbErr.message).toContain(`${badVerb.toUpperCase()} /widgets`);
+    }
+
+    // Empty { result: {} } envelope -> { type: "null" }, and non-plain GET input stays one `input` param.
+    const voidAndNonPlainDoc = makeWidgetsRestWithErrorDoc();
+    const voidGet = (
+      voidAndNonPlainDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (voidGet !== undefined) {
+      voidGet.parameters = [
+        {
+          name: "input",
+          in: "query",
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                minProperties: 1,
+                properties: { tag: { type: "string" } },
+              },
+            },
+          },
+        },
+      ];
+      voidGet.responses = {
+        "200": {
+          description: "Empty tRPC envelope.",
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["result"],
+                properties: {
+                  result: { type: "object", properties: {} },
+                },
+              },
+            },
+          },
+        },
+      };
+    }
+    const emittedVoidAndNonPlain = emitOpenRpc(
+      { kind: "openapi", document: voidAndNonPlainDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedVoidAndNonPlain = await assertPassesLinterAndStrictReader(
+      emittedVoidAndNonPlain.json,
+      "ac5-void-and-non-plain-input",
+    );
+    expect(parsedVoidAndNonPlain.methods[0]?.["x-http"].protocol).toBe("trpc");
+    expect(parsedVoidAndNonPlain.methods[0]?.result.schema).toEqual({ type: "null" });
+    expect(parsedVoidAndNonPlain.methods[0]?.params.map((p) => [p.name, p["x-http-in"]])).toEqual([
+      ["input", "query"],
+    ]);
+    expect(parsedVoidAndNonPlain.methods[0]?.params[0]?.schema).toMatchObject({
+      type: "object",
+      minProperties: 1,
+    });
+
+    // Non-JSON media alongside a matching tRPC JSON envelope is still refused by AC-4 unsupported_media_type.
+    const mixedTrpcMediaDoc = makeWidgetsRestWithErrorDoc();
+    const mixedGet = (
+      mixedTrpcMediaDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (mixedGet !== undefined) {
+      const resp200 = (mixedGet.responses as Record<string, Record<string, unknown>>)["200"];
+      if (
+        resp200 !== undefined &&
+        typeof resp200.content === "object" &&
+        resp200.content !== null
+      ) {
+        (resp200.content as Record<string, unknown>)["text/plain"] = {
+          schema: { type: "string" },
+        };
+      }
+    }
+    const mixedMediaErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: mixedTrpcMediaDoc }, { trpcOpenApi: true }),
+    );
+    expect(mixedMediaErr.code).toBe("unsupported_media_type");
+
+    const badEnvelopeDoc = makeWidgetsRestWithErrorDoc();
+    const badEnvGet = (
+      badEnvelopeDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (badEnvGet !== undefined) {
+      badEnvGet.responses = {
+        "200": {
+          description: "Raw array, not a tRPC envelope.",
+          content: {
+            "application/json": {
+              schema: { type: "array", items: { type: "string" } },
+            },
+          },
+        },
+      };
+    }
+    const badEnvErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: badEnvelopeDoc }, { trpcOpenApi: true }),
+    );
+    expect(badEnvErr.code).toBe("trpc_openapi_envelope");
+    expect(badEnvErr.message).toContain("GET /widgets");
+
+    const noContentDoc = makeWidgetsRestWithErrorDoc();
+    const noContentGet = (
+      noContentDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (noContentGet !== undefined) {
+      noContentGet.responses = { "200": { description: "No content" } };
+    }
+    const noContentErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: noContentDoc }, { trpcOpenApi: true }),
+    );
+    expect(noContentErr.code).toBe("trpc_openapi_envelope");
+    expect(noContentErr.message).toContain("GET /widgets");
+
+    const textOnlyDoc = makeWidgetsRestWithErrorDoc();
+    const textOnlyGet = (
+      textOnlyDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (textOnlyGet !== undefined) {
+      textOnlyGet.responses = {
+        "200": {
+          description: "Plain text only",
+          content: { "text/plain": { schema: { type: "string" } } },
+        },
+      };
+    }
+    const textOnlyErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: textOnlyDoc }, { trpcOpenApi: true }),
+    );
+    expect(textOnlyErr.code).toBe("trpc_openapi_envelope");
+    expect(textOnlyErr.message).toContain("GET /widgets");
+
+    // 6e. trpcOpenApi: true with a native tRPC router fails with invalid_option (API & fromFile).
+    const invalidOptErr = expectTranslationError(() =>
+      emitOpenRpc(
+        { kind: "trpc", router: trpcRouter, info: TRPC_SERVICE_INFO },
+        { trpcOpenApi: true },
+      ),
+    );
+    expect(invalidOptErr.code).toBe("invalid_option");
+    let fromFileOptErr: unknown;
+    try {
+      await emitOpenRpcFromFile(LOOPBACK_SERVICES_PATH, {
+        kind: "trpc",
+        exportName: "trpcRouter",
+        trpcOpenApi: true,
+      });
+    } catch (error) {
+      fromFileOptErr = error;
+    }
+    expect(fromFileOptErr).toBeInstanceOf(OpenRpcTranslationError);
+    expect((fromFileOptErr as OpenRpcTranslationError).code).toBe("invalid_option");
+
+    // 6f. CLI checks via real child processes.
+    const cliTrpcOpenApiRes = await runCmd([
+      process.execPath,
+      CLI_PATH,
+      "emit-openrpc",
+      "--kind",
+      "openapi",
+      "--trpc-openapi",
+      "--input",
+      TRPC_OPENAPI_PATH,
+    ]);
+    expect({
+      exitCode: cliTrpcOpenApiRes.exitCode,
+      stderr: cliTrpcOpenApiRes.stderr,
+    }).toEqual({ exitCode: 0, stderr: "" });
+    expect(cliTrpcOpenApiRes.stdout).toBe(emittedFromOpenApi.json);
+
+    // Kind inferred from .json also permits --trpc-openapi.
+    const cliInferredKindRes = await runCmd([
+      process.execPath,
+      CLI_PATH,
+      "emit-openrpc",
+      "--trpc-openapi",
+      "--input",
+      TRPC_OPENAPI_PATH,
+    ]);
+    expect({
+      exitCode: cliInferredKindRes.exitCode,
+      stderr: cliInferredKindRes.stderr,
+    }).toEqual({ exitCode: 0, stderr: "" });
+    expect(cliInferredKindRes.stdout).toBe(emittedFromOpenApi.json);
+
+    await withTempDir("openrpc-cli-trpc-opt-refusal-", async (dir) => {
+      const outFile = path.join(dir, "x.json");
+      const cliRefuseRes = await runCmd([
+        process.execPath,
+        CLI_PATH,
+        "emit-openrpc",
+        "--kind",
+        "trpc",
+        "--trpc-openapi",
+        "--input",
+        LOOPBACK_SERVICES_PATH,
+        "--out",
+        outFile,
+      ]);
+      expect(cliRefuseRes.exitCode).toBe(1);
+      expect(cliRefuseRes.stderr).toContain("--trpc-openapi requires --kind openapi");
+      expect(await Bun.file(outFile).exists()).toBe(false);
+    });
+
+    const cliGenerateUnknownFlagRes = await runCmd([
+      process.execPath,
+      CLI_PATH,
+      "generate",
+      "--trpc-openapi",
+    ]);
+    expect(cliGenerateUnknownFlagRes.exitCode).toBe(1);
+    expect(cliGenerateUnknownFlagRes.stderr).toContain("Unknown flag: --trpc-openapi");
+
     console.log(
-      `AC-5 observation: verified trpc metadata+bounds preservation, @trpc/openapi 3.1.1 (${TRPC_OPENAPI_PATH} + POST-only error-envelope doc) unwrapping, REST result.data envelope preservation (3.1.0 & 3.1.1), and missing-metadata refusal`,
+      `AC-5 observation: verified trpc metadata+bounds preservation, explicit trpcOpenApi option on ${TRPC_OPENAPI_PATH} + POST-only + widgets docs (CLI & API), REST-by-default without option (including dotted name refusal & marked copy), verb/envelope/invalid_option/CLI refusals, and missing-metadata refusal`,
     );
   }, 60_000);
 });
@@ -2211,6 +2654,36 @@ describe("AC-7: Linter zero diagnostics, strict reader, index.ts exports, and ze
       );
       expect(pairs).toEqual([["schema-type", "warn"]]);
     });
+
+    // F-TASK-05-7: an OpenAPI 3.1.1 source whose 200 schema is { minLength: 1 } (untyped valid
+    // Draft-07) translates without refusal or invented type; validate exits 0, T1's reader accepts
+    // it, result.schema stays { minLength: 1 }, and lint reports exactly [["schema-type", "warn"]].
+    const untypedSourceDoc = makeWidgetsRestWithErrorDoc();
+    const untypedGetOp = (
+      untypedSourceDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (untypedGetOp !== undefined) {
+      untypedGetOp.responses = {
+        "200": {
+          description: "Widgets",
+          content: {
+            "application/json": {
+              schema: { minLength: 1 },
+            },
+          },
+        },
+        "400": {
+          description: "Bad request",
+        },
+      };
+    }
+    const emittedUntypedSource = emitOpenRpc({ kind: "openapi", document: untypedSourceDoc });
+    const checkedUntypedSource = await lintAndValidateWithStrictReader(
+      emittedUntypedSource.json,
+      "ac7-f-task-05-7-untyped-minlength",
+    );
+    expect(checkedUntypedSource.document.methods[0]?.result.schema).toEqual({ minLength: 1 });
+    expect(checkedUntypedSource.diagnostics).toEqual([["schema-type", "warn"]]);
 
     // F-TASK-05-5: colliding method summaries would trigger unique-method-summary warn under
     // openrpc/rules.yml, so both OpenAPI and tRPC emitters refuse them with an actionable error.
@@ -2339,7 +2812,7 @@ describe("AC-7: Linter zero diagnostics, strict reader, index.ts exports, and ze
     }
 
     console.log(
-      `AC-7 observation: verified 3/3 openrpc/fixtures goldens via ${LINTER_BIN} (0 diagnostics) + T1 reader, non-empty untyped result schema -> [["schema-type","warn"]], duplicate summary refused + pinned rule -> [["unique-method-summary","warn"]], index.ts export growth, and zero forbidden strings across ${srcFiles.length} src/*.ts files`,
+      `AC-7 observation: verified 3/3 openrpc/fixtures goldens via ${LINTER_BIN} (0 diagnostics) + T1 reader, non-empty untyped result schema & F-TASK-05-7 {minLength:1} source -> [["schema-type","warn"]], duplicate summary refused + pinned rule -> [["unique-method-summary","warn"]], index.ts export growth, and zero forbidden strings across ${srcFiles.length} src/*.ts files`,
     );
   }, 60_000);
 });

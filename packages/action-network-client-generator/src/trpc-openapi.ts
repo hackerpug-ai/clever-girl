@@ -458,262 +458,49 @@ function isPlainFlattenableObjectSchema(schema: unknown): schema is Record<strin
   return true;
 }
 
-function extractQueryInputParamSchema(param: Record<string, unknown>): {
-  readonly schema: unknown;
-  readonly fromJsonContent: boolean;
-} | null {
+function extractQueryInputParamSchema(
+  param: Record<string, unknown>,
+): { readonly schema: unknown } | null {
   if (isPlainObject(param.content)) {
     for (const mediaKey of Object.keys(param.content)) {
-      const baseMedia = (mediaKey.split(";")[0] ?? "").trim().toLowerCase();
-      if (baseMedia === "application/json" || /^application\/[a-z0-9.+-]+\+json$/.test(baseMedia)) {
+      if (isJsonMediaType(mediaKey)) {
         const mediaObj = param.content[mediaKey];
         if (isPlainObject(mediaObj) && mediaObj.schema !== undefined) {
-          return { schema: mediaObj.schema, fromJsonContent: true };
+          return { schema: mediaObj.schema };
         }
       }
     }
   }
   if (param.schema !== undefined) {
-    return { schema: param.schema, fromJsonContent: false };
+    return { schema: param.schema };
   }
   return null;
 }
 
 export type UnwrappedTrpcOpenApiResult = {
   readonly document: Record<string, unknown>;
-  /** Operation keys formatted as `"GET /path"` or `"POST /path"` identified as tRPC-over-HTTP. */
+  /** Operation keys formatted as `"GET /path"` or `"POST /path"` treated as tRPC-over-HTTP. */
   readonly trpcOperations: ReadonlySet<string>;
 };
 
 const OPENAPI_VERBS = ["get", "post", "put", "patch", "delete"] as const;
-const TRPC_COMPATIBLE_VERBS = ["get", "post"] as const;
-const NON_TRPC_OPENAPI_VERBS = ["put", "patch", "delete"] as const;
 
 function isJsonMediaType(mediaKey: string): boolean {
   const baseMedia = (mediaKey.split(";")[0] ?? "").trim().toLowerCase();
   return baseMedia === "application/json" || /^application\/[a-z0-9.+-]+\+json$/.test(baseMedia);
 }
 
-function hasExplicitTrpcMarker(record: Record<string, unknown>): boolean {
-  if (record["x-trpc"] === true || isPlainObject(record["x-trpc"])) return true;
-  if (record["x-trpc-openapi"] === true || isPlainObject(record["x-trpc-openapi"])) return true;
-  if (record["x-protocol"] === "trpc") return true;
-  if (isPlainObject(record["x-http"]) && record["x-http"].protocol === "trpc") return true;
-  return false;
-}
-
-function isTrpcErrorInnerShape(
-  node: unknown,
-  schemasBucket: Readonly<Record<string, unknown>> | undefined,
-): boolean {
-  const resolved = resolveComponentRef(node, COMPONENT_SCHEMA_PREFIX, schemasBucket);
-  if (!isPlainObject(resolved) || !isPlainObject(resolved.properties)) return false;
-  const props = resolved.properties;
-  if (props.code !== undefined && props.message !== undefined && props.data !== undefined) {
-    return true;
-  }
-  if (props.json !== undefined) {
-    const jsonNode = resolveComponentRef(props.json, COMPONENT_SCHEMA_PREFIX, schemasBucket);
-    if (isPlainObject(jsonNode) && isPlainObject(jsonNode.properties)) {
-      const jsonProps = jsonNode.properties;
-      return (
-        jsonProps.code !== undefined &&
-        jsonProps.message !== undefined &&
-        jsonProps.data !== undefined
-      );
-    }
-  }
-  return false;
-}
-
-function isTrpcErrorEnvelopeSchema(
-  rawSchema: unknown,
-  schemasBucket: Readonly<Record<string, unknown>> | undefined,
-): boolean {
-  const resolved = resolveComponentRef(rawSchema, COMPONENT_SCHEMA_PREFIX, schemasBucket);
-  if (!isPlainObject(resolved) || !isPlainObject(resolved.properties)) return false;
-  const keys = Object.keys(resolved.properties);
-  if (keys.length === 1 && keys[0] === "error") {
-    return isTrpcErrorInnerShape(resolved.properties.error, schemasBucket);
-  }
-  return false;
-}
-
-function inspectTrpcErrorResponses(
-  responses: Record<string, unknown>,
-  responsesBucket: Readonly<Record<string, unknown>> | undefined,
-  schemasBucket: Readonly<Record<string, unknown>> | undefined,
-): { readonly hasErrorEnvelope: boolean; readonly matchedCodeCount: number } {
-  let hasErrorEnvelope = false;
-  let matchedCodeCount = 0;
-
-  for (const statusKey of Object.keys(responses)) {
-    if (statusKey !== "default" && !/^[45]\d\d$/.test(statusKey)) continue;
-    const resolvedResp = resolveComponentRef(
-      responses[statusKey],
-      COMPONENT_RESPONSE_PREFIX,
-      responsesBucket,
-    );
-    if (!isPlainObject(resolvedResp)) continue;
-
-    if (/^[45]\d\d$/.test(statusKey) && typeof resolvedResp.description === "string") {
-      const desc = resolvedResp.description.trim();
-      const expectedStatus = trpcErrorCodeToHttpStatus(desc);
-      if (expectedStatus !== undefined && expectedStatus === Number(statusKey)) {
-        matchedCodeCount += 1;
-      }
-    }
-
-    if (isPlainObject(resolvedResp.content)) {
-      for (const mediaKey of Object.keys(resolvedResp.content)) {
-        if (!isJsonMediaType(mediaKey)) continue;
-        const media = resolvedResp.content[mediaKey];
-        if (
-          isPlainObject(media) &&
-          media.schema !== undefined &&
-          isTrpcErrorEnvelopeSchema(media.schema, schemasBucket)
-        ) {
-          hasErrorEnvelope = true;
-        }
-      }
-    }
-  }
-
-  return { hasErrorEnvelope, matchedCodeCount };
-}
-
-function hasPathParam(
-  rawParams: unknown,
-  paramsBucket: Readonly<Record<string, unknown>> | undefined,
-): boolean {
-  if (!Array.isArray(rawParams)) return false;
-  for (const rawParam of rawParams) {
-    const resolvedParam = resolveComponentRef(rawParam, COMPONENT_PARAM_PREFIX, paramsBucket);
-    if (isPlainObject(resolvedParam) && resolvedParam.in === "path") {
-      return true;
-    }
-  }
-  return false;
-}
-
 /**
- * Determines whether an OpenAPI document carries a genuine `@trpc/openapi` source signal,
- * preventing plain REST endpoints whose JSON payloads happen to use `{ result: { data } }`
- * from being misclassified as tRPC or having their response envelope stripped.
- */
-function detectTrpcOpenApiDocument(
-  doc: Record<string, unknown>,
-  paths: Record<string, unknown>,
-  schemasBucket: Readonly<Record<string, unknown>> | undefined,
-  paramsBucket: Readonly<Record<string, unknown>> | undefined,
-  responsesBucket: Readonly<Record<string, unknown>> | undefined,
-): boolean {
-  if (hasExplicitTrpcMarker(doc)) return true;
-
-  const isOpenApi311 = doc.openapi === "3.1.1";
-  const isOpenApi31 = typeof doc.openapi === "string" && doc.openapi.startsWith("3.1.");
-  if (!isOpenApi31) return false;
-
-  let opCount = 0;
-  let envelopeOpCount = 0;
-  let nonEnvelopeJson2xxOpCount = 0;
-  let hasJsonQueryInputParam = false;
-  let hasTrpcErrorEnvelope =
-    schemasBucket !== undefined &&
-    Object.keys(schemasBucket).some((name) => /^TRPCError/i.test(name));
-  let maxMatchedTrpcErrorCodes = 0;
-
-  for (const routePath of Object.keys(paths)) {
-    if (routePath.includes("{") || routePath.includes("}")) return false;
-    const pathItem = paths[routePath];
-    if (!isPlainObject(pathItem)) continue;
-
-    for (const nonTrpcVerb of NON_TRPC_OPENAPI_VERBS) {
-      if (isPlainObject(pathItem[nonTrpcVerb])) return false;
-    }
-    if (hasPathParam(pathItem.parameters, paramsBucket)) return false;
-
-    for (const verb of TRPC_COMPATIBLE_VERBS) {
-      const operation = pathItem[verb];
-      if (!isPlainObject(operation)) continue;
-      opCount += 1;
-
-      if (hasPathParam(operation.parameters, paramsBucket)) return false;
-
-      if (verb === "get" && Array.isArray(operation.parameters)) {
-        for (const rawParam of operation.parameters) {
-          const resolvedParam = resolveComponentRef(rawParam, COMPONENT_PARAM_PREFIX, paramsBucket);
-          if (
-            isPlainObject(resolvedParam) &&
-            resolvedParam.in === "query" &&
-            resolvedParam.name === "input"
-          ) {
-            const extracted = extractQueryInputParamSchema(resolvedParam);
-            if (extracted?.fromJsonContent) {
-              hasJsonQueryInputParam = true;
-            }
-          }
-        }
-      }
-
-      if (isPlainObject(operation.responses)) {
-        let opMatchedEnvelope = false;
-        let opHasNonEnvelopeJson2xx = false;
-        for (const status of Object.keys(operation.responses)) {
-          if (!/^2\d\d$/.test(status)) continue;
-          const resolvedResp = resolveComponentRef(
-            operation.responses[status],
-            COMPONENT_RESPONSE_PREFIX,
-            responsesBucket,
-          );
-          if (!isPlainObject(resolvedResp) || !isPlainObject(resolvedResp.content)) continue;
-          for (const mediaKey of Object.keys(resolvedResp.content)) {
-            if (!isJsonMediaType(mediaKey)) continue;
-            const media = resolvedResp.content[mediaKey];
-            if (!isPlainObject(media) || media.schema === undefined) continue;
-            if (unwrapTrpcResultEnvelope(media.schema, schemasBucket).matched) {
-              opMatchedEnvelope = true;
-            } else {
-              opHasNonEnvelopeJson2xx = true;
-            }
-          }
-        }
-        if (opMatchedEnvelope) envelopeOpCount += 1;
-        if (opHasNonEnvelopeJson2xx) nonEnvelopeJson2xxOpCount += 1;
-
-        const errSignals = inspectTrpcErrorResponses(
-          operation.responses,
-          responsesBucket,
-          schemasBucket,
-        );
-        if (errSignals.hasErrorEnvelope) hasTrpcErrorEnvelope = true;
-        if (errSignals.matchedCodeCount > maxMatchedTrpcErrorCodes) {
-          maxMatchedTrpcErrorCodes = errSignals.matchedCodeCount;
-        }
-      }
-    }
-  }
-
-  if (opCount === 0 || envelopeOpCount === 0 || nonEnvelopeJson2xxOpCount > 0) {
-    return false;
-  }
-
-  if (hasJsonQueryInputParam || hasTrpcErrorEnvelope) {
-    return true;
-  }
-
-  return isOpenApi311 && maxMatchedTrpcErrorCodes >= 2;
-}
-
-/**
- * Normalizes `@trpc/openapi` 3.1.1 documents in OpenAPI mode:
- * - requires a tRPC source signal (explicit tRPC marker, `GET ?input=` JSON query parameter,
- *   tRPC error envelope schema, or OpenAPI 3.1.1 canonical tRPC error codes across an all-envelope
- *   GET/POST-only surface) before unwrapping, so REST endpoints returning `{ result: { data } }`
- *   stay `rest` with their response envelope intact
- * - unwraps 2xx `{ result: { data } }` response envelopes to the `data` schema (and `{ result: {} }` to `{ type: "null" }`)
- * - unpacks `GET ?input=` JSON query parameters into individual query parameters (or drops empty `{}` input)
- * - records matched operations so the emitter marks `x-http.protocol = "trpc"`
+ * Unwraps an OpenAPI document explicitly marked as `@trpc/openapi` output (invoked only when
+ * the caller passes `trpcOpenApi: true` / `--trpc-openapi`), treating every operation as tRPC:
+ * - refuses PUT, PATCH, and DELETE operations with `trpc_openapi_verb` naming `<VERB> <path>`
+ * - requires every 2xx response to have JSON content matching `{ result: { data } }` (unwrapped
+ *   to `data`) or `{ result: {} }` (unwrapped to `{ type: "null" }`), refusing anything else with
+ *   `trpc_openapi_envelope` naming `<VERB> <path>` and the status (non-JSON media alongside a
+ *   matching JSON entry is preserved for AC-4's `unsupported_media_type` refusal)
+ * - unpacks a GET `input` query parameter into individual query parameters when its object schema
+ *   is plain flattenable (or keeps a single `input` query parameter otherwise)
+ * - records every operation in `trpcOperations` so the emitter sets `x-http.protocol = "trpc"`
  *
  * Missing `summary` or `description` fields are intentionally left untouched so translation fails closed.
  */
@@ -738,14 +525,6 @@ export function unwrapTrpcOpenApiDocument(
       ? components.responses
       : undefined;
 
-  const docIsTrpc = detectTrpcOpenApiDocument(
-    doc,
-    doc.paths,
-    schemasBucket,
-    paramsBucket,
-    responsesBucket,
-  );
-
   for (const routePath of Object.keys(doc.paths)) {
     const pathItem = doc.paths[routePath];
     if (!isPlainObject(pathItem)) continue;
@@ -754,10 +533,15 @@ export function unwrapTrpcOpenApiDocument(
       const operation = pathItem[verb];
       if (!isPlainObject(operation)) continue;
 
-      const explicitOpTrpc = hasExplicitTrpcMarker(operation);
-      if (!docIsTrpc && !explicitOpTrpc) continue;
+      const opKey = `${verb.toUpperCase()} ${routePath}`;
+      if (verb === "put" || verb === "patch" || verb === "delete") {
+        throw new OpenRpcTranslationError(
+          "trpc_openapi_verb",
+          `Operation ${opKey} uses unsupported HTTP verb "${verb.toUpperCase()}" under trpcOpenApi mode (only GET and POST are allowed)`,
+          { operation: opKey },
+        );
+      }
 
-      let matchedEnvelope = false;
       if (isPlainObject(operation.responses)) {
         for (const status of Object.keys(operation.responses)) {
           if (!/^2\d\d$/.test(status)) continue;
@@ -766,29 +550,55 @@ export function unwrapTrpcOpenApiDocument(
             COMPONENT_RESPONSE_PREFIX,
             responsesBucket,
           );
-          if (!isPlainObject(resolvedResp) || !isPlainObject(resolvedResp.content)) continue;
-          for (const mediaKey of Object.keys(resolvedResp.content)) {
-            if (!isJsonMediaType(mediaKey)) continue;
+          if (!isPlainObject(resolvedResp) || !isPlainObject(resolvedResp.content)) {
+            throw new OpenRpcTranslationError(
+              "trpc_openapi_envelope",
+              `Response ${status} in ${opKey} has no JSON content under trpcOpenApi mode`,
+              { operation: opKey },
+            );
+          }
+          const jsonMediaKeys = Object.keys(resolvedResp.content).filter((mediaKey) =>
+            isJsonMediaType(mediaKey),
+          );
+          if (jsonMediaKeys.length === 0) {
+            throw new OpenRpcTranslationError(
+              "trpc_openapi_envelope",
+              `Response ${status} in ${opKey} has no JSON media entry under trpcOpenApi mode`,
+              { operation: opKey },
+            );
+          }
+          // Clone once per 2xx response so all JSON media entries are unwrapped while any
+          // sibling non-JSON entry remains for AC-4's unsupported_media_type refusal.
+          const clonedResp = structuredClone(resolvedResp);
+          const clonedContent = clonedResp.content as Record<string, unknown>;
+          for (const mediaKey of jsonMediaKeys) {
             const media = resolvedResp.content[mediaKey];
-            if (!isPlainObject(media) || media.schema === undefined) continue;
+            if (!isPlainObject(media) || media.schema === undefined) {
+              throw new OpenRpcTranslationError(
+                "trpc_openapi_envelope",
+                `Response ${status} (${mediaKey}) in ${opKey} is missing a tRPC { result: { data } } or { result: {} } envelope schema`,
+                { operation: opKey },
+              );
+            }
             const unwrapped = unwrapTrpcResultEnvelope(media.schema, schemasBucket);
-            if (unwrapped.matched) {
-              matchedEnvelope = true;
-              // Replace inline on the cloned operation response (even if original was a $ref).
-              const clonedResp = structuredClone(resolvedResp);
-              const clonedContent = clonedResp.content as Record<string, Record<string, unknown>>;
-              const clonedMedia = clonedContent[mediaKey];
-              if (clonedMedia !== undefined) {
-                clonedMedia.schema = unwrapped.schema;
-              }
-              operation.responses[status] = clonedResp;
+            if (!unwrapped.matched) {
+              throw new OpenRpcTranslationError(
+                "trpc_openapi_envelope",
+                `Response ${status} (${mediaKey}) in ${opKey} is not a tRPC { result: { data } } or { result: {} } envelope`,
+                { operation: opKey },
+              );
+            }
+            const clonedMedia = clonedContent[mediaKey];
+            if (isPlainObject(clonedMedia)) {
+              clonedMedia.schema = unwrapped.schema;
             }
           }
+          operation.responses[status] = clonedResp;
         }
       }
 
-      let matchedQueryInput = false;
       if (verb === "get" && Array.isArray(operation.parameters)) {
+        let matchedQueryInput = false;
         const nextParams: unknown[] = [];
         for (const rawParam of operation.parameters) {
           const resolvedParam = resolveComponentRef(rawParam, COMPONENT_PARAM_PREFIX, paramsBucket);
@@ -798,7 +608,7 @@ export function unwrapTrpcOpenApiDocument(
             resolvedParam.name === "input"
           ) {
             const extracted = extractQueryInputParamSchema(resolvedParam);
-            if (extracted !== null && (extracted.fromJsonContent || matchedEnvelope)) {
+            if (extracted !== null) {
               matchedQueryInput = true;
               const resolvedSchema = resolveComponentRef(
                 extracted.schema,
@@ -848,9 +658,7 @@ export function unwrapTrpcOpenApiDocument(
         }
       }
 
-      if (matchedEnvelope || matchedQueryInput || explicitOpTrpc) {
-        trpcOperations.add(`${verb.toUpperCase()} ${routePath}`);
-      }
+      trpcOperations.add(opKey);
     }
   }
 
