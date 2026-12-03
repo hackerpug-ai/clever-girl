@@ -416,32 +416,154 @@ function resolveComponentRef(
   return current;
 }
 
+const ENVELOPE_ANNOTATION_KEYWORDS = new Set([
+  "title",
+  "description",
+  "default",
+  "example",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "$comment",
+  "$schema",
+  "externalDocs",
+  "xml",
+]);
+
+function isEmptyPlainObject(value: unknown): boolean {
+  return isPlainObject(value) && Object.keys(value).length === 0;
+}
+
+function isPlainSinglePropertyEnvelopeObject(
+  node: Record<string, unknown>,
+  propName: string,
+): boolean {
+  if (node.type !== "object") return false;
+  if (!isPlainObject(node.properties)) return false;
+  const propKeys = Object.keys(node.properties);
+  if (propKeys.length !== 1 || propKeys[0] !== propName) return false;
+  if (node.properties[propName] === undefined) return false;
+
+  for (const key of Object.keys(node)) {
+    if (ENVELOPE_ANNOTATION_KEYWORDS.has(key)) continue;
+    switch (key) {
+      case "type":
+      case "properties":
+        break;
+      case "nullable":
+        if (node.nullable !== false) return false;
+        break;
+      case "required":
+        if (!Array.isArray(node.required) || !node.required.every((item) => item === propName)) {
+          return false;
+        }
+        break;
+      case "additionalProperties":
+        if (typeof node.additionalProperties !== "boolean") return false;
+        break;
+      case "minProperties":
+        if (
+          typeof node.minProperties !== "number" ||
+          !Number.isInteger(node.minProperties) ||
+          node.minProperties < 0 ||
+          node.minProperties > 1
+        ) {
+          return false;
+        }
+        break;
+      case "maxProperties":
+        if (
+          typeof node.maxProperties !== "number" ||
+          !Number.isInteger(node.maxProperties) ||
+          node.maxProperties < 1
+        ) {
+          return false;
+        }
+        break;
+      default:
+        return false;
+    }
+  }
+  return true;
+}
+
+function isEmptyResultEnvelopeObject(node: Record<string, unknown>): boolean {
+  let hasObjectEmptyMarker = false;
+  let hasExactEmptyValueMarker = false;
+
+  for (const key of Object.keys(node)) {
+    if (ENVELOPE_ANNOTATION_KEYWORDS.has(key)) continue;
+    switch (key) {
+      case "type":
+        if (node.type !== "object") return false;
+        break;
+      case "nullable":
+        if (node.nullable !== false) return false;
+        break;
+      case "properties":
+        if (!isEmptyPlainObject(node.properties)) return false;
+        hasObjectEmptyMarker = true;
+        break;
+      case "required":
+        if (!Array.isArray(node.required) || node.required.length > 0) return false;
+        break;
+      case "additionalProperties":
+        if (node.additionalProperties !== false) return false;
+        hasObjectEmptyMarker = true;
+        break;
+      case "minProperties":
+        if (node.minProperties !== 0) return false;
+        break;
+      case "maxProperties":
+        if (node.maxProperties !== 0) return false;
+        hasObjectEmptyMarker = true;
+        break;
+      case "const":
+        if (!isEmptyPlainObject(node.const)) return false;
+        hasExactEmptyValueMarker = true;
+        break;
+      case "enum":
+        if (
+          !Array.isArray(node.enum) ||
+          node.enum.length !== 1 ||
+          !isEmptyPlainObject(node.enum[0])
+        ) {
+          return false;
+        }
+        hasExactEmptyValueMarker = true;
+        break;
+      default:
+        return false;
+    }
+  }
+
+  if (hasExactEmptyValueMarker) return true;
+  return hasObjectEmptyMarker && node.type === "object";
+}
+
 function unwrapTrpcResultEnvelope(
   rawSchema: unknown,
   schemasBucket: Readonly<Record<string, unknown>> | undefined,
 ): { readonly matched: true; readonly schema: unknown } | { readonly matched: false } {
   const resolved = resolveComponentRef(rawSchema, COMPONENT_SCHEMA_PREFIX, schemasBucket);
   if (!isPlainObject(resolved)) return { matched: false };
-  if (resolved.type !== undefined && resolved.type !== "object") return { matched: false };
-  if (!isPlainObject(resolved.properties)) return { matched: false };
-
-  const outerKeys = Object.keys(resolved.properties);
-  if (outerKeys.length !== 1 || outerKeys[0] !== "result") return { matched: false };
+  if (!isPlainSinglePropertyEnvelopeObject(resolved, "result")) return { matched: false };
 
   const resultNode = resolveComponentRef(
-    resolved.properties.result,
+    (resolved.properties as Record<string, unknown>).result,
     COMPONENT_SCHEMA_PREFIX,
     schemasBucket,
   );
   if (!isPlainObject(resultNode)) return { matched: false };
-  if (resultNode.type !== undefined && resultNode.type !== "object") return { matched: false };
-  const resultProps = isPlainObject(resultNode.properties) ? resultNode.properties : {};
-  const resultKeys = Object.keys(resultProps);
 
-  if (resultKeys.length === 1 && resultKeys[0] === "data") {
-    return { matched: true, schema: structuredClone(resultProps.data) };
+  if (isPlainSinglePropertyEnvelopeObject(resultNode, "data")) {
+    return {
+      matched: true,
+      schema: structuredClone((resultNode.properties as Record<string, unknown>).data),
+    };
   }
-  if (resultKeys.length === 0) {
+  if (isEmptyResultEnvelopeObject(resultNode)) {
     return { matched: true, schema: { type: "null" } };
   }
   return { matched: false };
@@ -455,6 +577,14 @@ function isPlainFlattenableObjectSchema(schema: unknown): schema is Record<strin
     if (!FLATTENABLE_OBJECT_KEYWORDS.has(key)) return false;
     if (key === "additionalProperties" && schema[key] !== false) return false;
   }
+  if (schema.required !== undefined) {
+    if (!Array.isArray(schema.required)) return false;
+    for (const reqKey of schema.required) {
+      if (typeof reqKey !== "string" || !Object.hasOwn(schema.properties, reqKey)) {
+        return false;
+      }
+    }
+  }
   return true;
 }
 
@@ -462,12 +592,14 @@ function extractQueryInputParamSchema(
   param: Record<string, unknown>,
 ): { readonly schema: unknown } | null {
   if (isPlainObject(param.content)) {
-    for (const mediaKey of Object.keys(param.content)) {
-      if (isJsonMediaType(mediaKey)) {
-        const mediaObj = param.content[mediaKey];
-        if (isPlainObject(mediaObj) && mediaObj.schema !== undefined) {
-          return { schema: mediaObj.schema };
-        }
+    const mediaKeys = Object.keys(param.content);
+    if (mediaKeys.some((mediaKey) => !isJsonMediaType(mediaKey))) {
+      return null;
+    }
+    for (const mediaKey of mediaKeys) {
+      const mediaObj = param.content[mediaKey];
+      if (isPlainObject(mediaObj) && mediaObj.schema !== undefined) {
+        return { schema: mediaObj.schema };
       }
     }
   }
@@ -475,6 +607,41 @@ function extractQueryInputParamSchema(
     return { schema: param.schema };
   }
   return null;
+}
+
+function mergeOpenApiParameters(
+  pathLevelParams: readonly unknown[],
+  operationParams: readonly unknown[],
+  paramsBucket: Readonly<Record<string, unknown>> | undefined,
+): unknown[] {
+  const merged: unknown[] = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const rawParam of [...pathLevelParams, ...operationParams]) {
+    const resolved = resolveComponentRef(rawParam, COMPONENT_PARAM_PREFIX, paramsBucket);
+    const cloned = structuredClone(rawParam);
+    if (
+      isPlainObject(resolved) &&
+      typeof resolved.name === "string" &&
+      resolved.name.length > 0 &&
+      typeof resolved.in === "string" &&
+      resolved.in.length > 0
+    ) {
+      const paramIn = resolved.in;
+      const key = `${paramIn}:${paramIn === "header" ? resolved.name.toLowerCase() : resolved.name}`;
+      const existingIdx = indexByKey.get(key);
+      if (existingIdx !== undefined) {
+        merged[existingIdx] = cloned;
+      } else {
+        indexByKey.set(key, merged.length);
+        merged.push(cloned);
+      }
+    } else {
+      merged.push(cloned);
+    }
+  }
+
+  return merged;
 }
 
 export type UnwrappedTrpcOpenApiResult = {
@@ -498,8 +665,9 @@ function isJsonMediaType(mediaKey: string): boolean {
  *   to `data`) or `{ result: {} }` (unwrapped to `{ type: "null" }`), refusing anything else with
  *   `trpc_openapi_envelope` naming `<VERB> <path>` and the status (non-JSON media alongside a
  *   matching JSON entry is preserved for AC-4's `unsupported_media_type` refusal)
- * - unpacks a GET `input` query parameter into individual query parameters when its object schema
- *   is plain flattenable (or keeps a single `input` query parameter otherwise)
+ * - unpacks a GET `input` query parameter (after merging path-level inheritance and operation-level
+ *   overrides) into individual query parameters when its object schema is plain flattenable (or
+ *   keeps a single `input` query parameter otherwise)
  * - records every operation in `trpcOperations` so the emitter sets `x-http.protocol = "trpc"`
  *
  * Missing `summary` or `description` fields are intentionally left untouched so translation fails closed.
@@ -528,6 +696,9 @@ export function unwrapTrpcOpenApiDocument(
   for (const routePath of Object.keys(doc.paths)) {
     const pathItem = doc.paths[routePath];
     if (!isPlainObject(pathItem)) continue;
+
+    const pathLevelParams = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
+    const hasPathLevelParams = pathLevelParams.length > 0;
 
     for (const verb of OPENAPI_VERBS) {
       const operation = pathItem[verb];
@@ -597,68 +768,82 @@ export function unwrapTrpcOpenApiDocument(
         }
       }
 
-      if (verb === "get" && Array.isArray(operation.parameters)) {
-        let matchedQueryInput = false;
-        const nextParams: unknown[] = [];
-        for (const rawParam of operation.parameters) {
-          const resolvedParam = resolveComponentRef(rawParam, COMPONENT_PARAM_PREFIX, paramsBucket);
-          if (
-            isPlainObject(resolvedParam) &&
-            resolvedParam.in === "query" &&
-            resolvedParam.name === "input"
-          ) {
-            const extracted = extractQueryInputParamSchema(resolvedParam);
-            if (extracted !== null) {
-              matchedQueryInput = true;
-              const resolvedSchema = resolveComponentRef(
-                extracted.schema,
-                COMPONENT_SCHEMA_PREFIX,
-                schemasBucket,
-              );
-              if (isPlainFlattenableObjectSchema(resolvedSchema)) {
-                const props = resolvedSchema.properties as Record<string, unknown>;
-                const requiredSet = new Set(
-                  Array.isArray(resolvedSchema.required)
-                    ? resolvedSchema.required.filter((r): r is string => typeof r === "string")
-                    : [],
+      const opParams = Array.isArray(operation.parameters) ? operation.parameters : [];
+      if (hasPathLevelParams || opParams.length > 0) {
+        const effectiveParams = mergeOpenApiParameters(pathLevelParams, opParams, paramsBucket);
+        if (verb === "get") {
+          let matchedQueryInput = false;
+          const nextParams: unknown[] = [];
+          for (const rawParam of effectiveParams) {
+            const resolvedParam = resolveComponentRef(
+              rawParam,
+              COMPONENT_PARAM_PREFIX,
+              paramsBucket,
+            );
+            if (
+              isPlainObject(resolvedParam) &&
+              resolvedParam.in === "query" &&
+              resolvedParam.name === "input"
+            ) {
+              const extracted = extractQueryInputParamSchema(resolvedParam);
+              if (extracted !== null) {
+                matchedQueryInput = true;
+                const resolvedSchema = resolveComponentRef(
+                  extracted.schema,
+                  COMPONENT_SCHEMA_PREFIX,
+                  schemasBucket,
                 );
-                const paramRequired = resolvedParam.required !== false;
-                for (const propName of Object.keys(props)) {
-                  const propSchema = structuredClone(props[propName]);
-                  const propDesc =
-                    isPlainObject(propSchema) && typeof propSchema.description === "string"
-                      ? propSchema.description
-                      : undefined;
+                if (isPlainFlattenableObjectSchema(resolvedSchema)) {
+                  const props = resolvedSchema.properties as Record<string, unknown>;
+                  const requiredSet = new Set(
+                    Array.isArray(resolvedSchema.required)
+                      ? resolvedSchema.required.filter((r): r is string => typeof r === "string")
+                      : [],
+                  );
+                  const paramRequired = resolvedParam.required !== false;
+                  for (const propName of Object.keys(props)) {
+                    const propSchema = structuredClone(props[propName]);
+                    const propDesc =
+                      isPlainObject(propSchema) && typeof propSchema.description === "string"
+                        ? propSchema.description
+                        : undefined;
+                    nextParams.push({
+                      name: propName,
+                      in: "query",
+                      required: paramRequired && requiredSet.has(propName),
+                      ...(propDesc !== undefined ? { description: propDesc } : {}),
+                      schema: propSchema,
+                    });
+                  }
+                } else {
                   nextParams.push({
-                    name: propName,
+                    name: "input",
                     in: "query",
-                    required: paramRequired && requiredSet.has(propName),
-                    ...(propDesc !== undefined ? { description: propDesc } : {}),
-                    schema: propSchema,
+                    required: resolvedParam.required === true,
+                    ...(typeof resolvedParam.description === "string"
+                      ? { description: resolvedParam.description }
+                      : {}),
+                    schema: structuredClone(extracted.schema),
                   });
                 }
-              } else {
-                nextParams.push({
-                  name: "input",
-                  in: "query",
-                  required: resolvedParam.required === true,
-                  ...(typeof resolvedParam.description === "string"
-                    ? { description: resolvedParam.description }
-                    : {}),
-                  schema: structuredClone(extracted.schema),
-                });
+                continue;
               }
-              continue;
             }
+            nextParams.push(rawParam);
           }
-          nextParams.push(rawParam);
-        }
-        if (matchedQueryInput) {
-          operation.parameters = nextParams;
+          if (matchedQueryInput || hasPathLevelParams) {
+            operation.parameters = nextParams;
+          }
+        } else if (hasPathLevelParams) {
+          operation.parameters = effectiveParams;
         }
       }
 
       trpcOperations.add(opKey);
+    }
+
+    if (hasPathLevelParams) {
+      delete pathItem.parameters;
     }
   }
 

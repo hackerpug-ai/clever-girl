@@ -2535,8 +2535,406 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
     expect(cliGenerateUnknownFlagRes.exitCode).toBe(1);
     expect(cliGenerateUnknownFlagRes.stderr).toContain("Unknown flag: --trpc-openapi");
 
+    // 6g. F-TASK-05-8 regression: path-level GET `input` query parameter inheritance and operation-level
+    // overrides unwrap identically to operation-level declarations without leaking wrapper `input`.
+    const plainPageInputParam = {
+      name: "input",
+      in: "query",
+      required: true,
+      schema: {
+        type: "object",
+        properties: { page: { type: "integer", minimum: 1 } },
+        required: ["page"],
+      },
+    };
+    const opPlacementDoc = makeWidgetsRestWithErrorDoc();
+    const opPlacementGet = (
+      opPlacementDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    expect(opPlacementGet).toBeDefined();
+    if (opPlacementGet !== undefined) {
+      opPlacementGet.parameters = [structuredClone(plainPageInputParam)];
+    }
+
+    const pathPlacementDoc = makeWidgetsRestWithErrorDoc();
+    const pathPlacementItem = (pathPlacementDoc.paths as Record<string, Record<string, unknown>>)[
+      "/widgets"
+    ];
+    expect(pathPlacementItem).toBeDefined();
+    if (pathPlacementItem !== undefined) {
+      pathPlacementItem.parameters = [structuredClone(plainPageInputParam)];
+    }
+
+    const emittedOpPlacement = emitOpenRpc(
+      { kind: "openapi", document: opPlacementDoc },
+      { trpcOpenApi: true },
+    );
+    const emittedPathPlacement = emitOpenRpc(
+      { kind: "openapi", document: pathPlacementDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedOpPlacement = await assertPassesLinterAndStrictReader(
+      emittedOpPlacement.json,
+      "ac5-f-task-05-8-op-placement",
+    );
+    const parsedPathPlacement = await assertPassesLinterAndStrictReader(
+      emittedPathPlacement.json,
+      "ac5-f-task-05-8-path-placement",
+    );
+    expect(parsedPathPlacement.methods[0]?.params).toEqual(parsedOpPlacement.methods[0]?.params);
+    expect(parsedPathPlacement.methods[0]?.params).toEqual([
+      {
+        name: "page",
+        required: true,
+        "x-http-in": "query",
+        schema: { type: "integer", minimum: 1 },
+      },
+    ]);
+
+    // Operation-level `input` overrides path-level `input`, while sibling path-level header is preserved.
+    const overrideInputDoc = makeWidgetsRestWithErrorDoc();
+    const overridePathItem = (overrideInputDoc.paths as Record<string, Record<string, unknown>>)[
+      "/widgets"
+    ];
+    expect(overridePathItem).toBeDefined();
+    if (overridePathItem !== undefined) {
+      overridePathItem.parameters = [
+        structuredClone(plainPageInputParam),
+        { name: "X-Trace", in: "header", required: false, schema: { type: "string" } },
+      ];
+      (overridePathItem.get as Record<string, unknown>).parameters = [
+        {
+          name: "input",
+          in: "query",
+          required: true,
+          schema: {
+            type: "object",
+            properties: { cursor: { type: "string", minLength: 1 } },
+            required: ["cursor"],
+          },
+        },
+      ];
+    }
+    const emittedOverrideInput = emitOpenRpc(
+      { kind: "openapi", document: overrideInputDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedOverrideInput = await assertPassesLinterAndStrictReader(
+      emittedOverrideInput.json,
+      "ac5-f-task-05-8-override-plain",
+    );
+    expect(parsedOverrideInput.methods[0]?.params).toEqual([
+      {
+        name: "cursor",
+        required: true,
+        "x-http-in": "query",
+        schema: { type: "string", minLength: 1 },
+      },
+      {
+        name: "X-Trace",
+        required: false,
+        "x-http-in": "header",
+        schema: { type: "string" },
+      },
+    ]);
+
+    // Operation-level non-plain `input` overrides path-level plain `input` and stays one `input` param.
+    const overrideNonPlainDoc = makeWidgetsRestWithErrorDoc();
+    const overrideNonPlainPath = (
+      overrideNonPlainDoc.paths as Record<string, Record<string, unknown>>
+    )["/widgets"];
+    expect(overrideNonPlainPath).toBeDefined();
+    if (overrideNonPlainPath !== undefined) {
+      overrideNonPlainPath.parameters = [structuredClone(plainPageInputParam)];
+      (overrideNonPlainPath.get as Record<string, unknown>).parameters = [
+        {
+          name: "input",
+          in: "query",
+          required: true,
+          schema: {
+            type: "object",
+            minProperties: 1,
+            properties: { filter: { type: "string" } },
+          },
+        },
+      ];
+    }
+    const emittedOverrideNonPlain = emitOpenRpc(
+      { kind: "openapi", document: overrideNonPlainDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedOverrideNonPlain = await assertPassesLinterAndStrictReader(
+      emittedOverrideNonPlain.json,
+      "ac5-f-task-05-8-override-non-plain",
+    );
+    expect(parsedOverrideNonPlain.methods[0]?.params.map((p) => [p.name, p["x-http-in"]])).toEqual([
+      ["input", "query"],
+    ]);
+    expect(parsedOverrideNonPlain.methods[0]?.params[0]?.schema).toMatchObject({
+      type: "object",
+      minProperties: 1,
+    });
+
+    // Path-level $ref parameter + sibling POST on the same path item both work cleanly.
+    const refAndPostPathDoc = makeWidgetsRestWithErrorDoc();
+    refAndPostPathDoc.components = {
+      parameters: {
+        WidgetsInput: structuredClone(plainPageInputParam),
+      },
+    };
+    const refPathItem = (refAndPostPathDoc.paths as Record<string, Record<string, unknown>>)[
+      "/widgets"
+    ];
+    expect(refPathItem).toBeDefined();
+    if (refPathItem !== undefined) {
+      refPathItem.parameters = [
+        { $ref: "#/components/parameters/WidgetsInput" },
+        { name: "X-Trace", in: "header", required: false, schema: { type: "string" } },
+      ];
+      refPathItem.post = {
+        operationId: "createWidget",
+        summary: "Create widget",
+        description: "Create a widget via tRPC POST.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["label"],
+                properties: { label: { type: "string", minLength: 1 } },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Created widget.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["result"],
+                  properties: {
+                    result: {
+                      type: "object",
+                      required: ["data"],
+                      properties: { data: { type: "string" } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+    }
+    const emittedRefAndPost = emitOpenRpc(
+      { kind: "openapi", document: refAndPostPathDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedRefAndPost = await assertPassesLinterAndStrictReader(
+      emittedRefAndPost.json,
+      "ac5-f-task-05-8-ref-and-post",
+    );
+    const getMethod = parsedRefAndPost.methods.find((m) => m.name === "getWidgets");
+    const postMethod = parsedRefAndPost.methods.find((m) => m.name === "createWidget");
+    expect(getMethod?.params.map((p) => [p.name, p["x-http-in"]])).toEqual([
+      ["page", "query"],
+      ["X-Trace", "header"],
+    ]);
+    expect(postMethod?.params.map((p) => [p.name, p["x-http-in"]])).toEqual([
+      ["input", "query"],
+      ["X-Trace", "header"],
+      ["label", "body"],
+    ]);
+
+    // 6h. F-TASK-05-9 regression: empty-result envelope accepts genuine empty objects (including
+    // Zod's additionalProperties: false form) and refuses non-empty or incompatible result schemas
+    // with trpc_openapi_envelope naming the operation and status.
+    const strictEmptyControlDoc = makeWidgetsRestWithErrorDoc();
+    const strictEmptyGet = (
+      strictEmptyControlDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    expect(strictEmptyGet).toBeDefined();
+    if (strictEmptyGet !== undefined) {
+      strictEmptyGet.responses = {
+        "200": {
+          description: "Strict empty tRPC envelope.",
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["result"],
+                additionalProperties: false,
+                properties: {
+                  result: {
+                    type: "object",
+                    properties: {},
+                    additionalProperties: false,
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+    }
+    const emittedStrictEmpty = emitOpenRpc(
+      { kind: "openapi", document: strictEmptyControlDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedStrictEmpty = await assertPassesLinterAndStrictReader(
+      emittedStrictEmpty.json,
+      "ac5-f-task-05-9-strict-empty-control",
+    );
+    expect(parsedStrictEmpty.methods[0]?.result.schema).toEqual({ type: "null" });
+
+    const invalidEnvelopeSchemas: readonly {
+      readonly label: string;
+      readonly schema: Record<string, unknown>;
+    }[] = [
+      {
+        label: "status-with-no-properties",
+        schema: {
+          type: "object",
+          required: ["result"],
+          properties: {
+            result: {
+              type: "object",
+              required: ["status"],
+              additionalProperties: { type: "string" },
+            },
+          },
+        },
+      },
+      {
+        label: "enumerated-nonempty-result",
+        schema: {
+          type: "object",
+          required: ["result"],
+          properties: {
+            result: {
+              type: "object",
+              enum: [{ status: "ok" }],
+            },
+          },
+        },
+      },
+      {
+        label: "empty-properties-with-required-status",
+        schema: {
+          type: "object",
+          required: ["result"],
+          properties: {
+            result: {
+              type: "object",
+              properties: {},
+              required: ["status"],
+            },
+          },
+        },
+      },
+      {
+        label: "empty-properties-with-min-properties",
+        schema: {
+          type: "object",
+          required: ["result"],
+          properties: {
+            result: {
+              type: "object",
+              properties: {},
+              minProperties: 1,
+            },
+          },
+        },
+      },
+      {
+        label: "const-nonempty-result",
+        schema: {
+          type: "object",
+          required: ["result"],
+          properties: {
+            result: {
+              type: "object",
+              const: { status: "ok" },
+            },
+          },
+        },
+      },
+      {
+        label: "unconstrained-object-result",
+        schema: {
+          type: "object",
+          required: ["result"],
+          properties: {
+            result: {
+              type: "object",
+            },
+          },
+        },
+      },
+      {
+        label: "data-envelope-requiring-extra-key",
+        schema: {
+          type: "object",
+          required: ["result"],
+          properties: {
+            result: {
+              type: "object",
+              properties: { data: { type: "string" } },
+              required: ["data", "status"],
+            },
+          },
+        },
+      },
+      {
+        label: "outer-envelope-requiring-extra-key",
+        schema: {
+          type: "object",
+          required: ["result", "extra"],
+          properties: {
+            result: {
+              type: "object",
+              properties: { data: { type: "string" } },
+              required: ["data"],
+            },
+          },
+        },
+      },
+    ];
+
+    for (const testCase of invalidEnvelopeSchemas) {
+      const invalidDoc = makeWidgetsRestWithErrorDoc();
+      const invalidGet = (
+        invalidDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+      )["/widgets"]?.get;
+      expect(invalidGet).toBeDefined();
+      if (invalidGet !== undefined) {
+        invalidGet.responses = {
+          "200": {
+            description: `Invalid envelope (${testCase.label}).`,
+            content: {
+              "application/json": {
+                schema: testCase.schema,
+              },
+            },
+          },
+        };
+      }
+      const envErr = expectTranslationError(() =>
+        emitOpenRpc({ kind: "openapi", document: invalidDoc }, { trpcOpenApi: true }),
+      );
+      expect({ label: testCase.label, code: envErr.code }).toEqual({
+        label: testCase.label,
+        code: "trpc_openapi_envelope",
+      });
+      expect(envErr.message).toContain("GET /widgets");
+      expect(envErr.message).toContain("200");
+    }
+
     console.log(
-      `AC-5 observation: verified trpc metadata+bounds preservation, explicit trpcOpenApi option on ${TRPC_OPENAPI_PATH} + POST-only + widgets docs (CLI & API), REST-by-default without option (including dotted name refusal & marked copy), verb/envelope/invalid_option/CLI refusals, and missing-metadata refusal`,
+      `AC-5 observation: verified trpc metadata+bounds preservation, explicit trpcOpenApi option on ${TRPC_OPENAPI_PATH} + POST-only + widgets docs (CLI & API), path-level GET input inheritance & override, strict empty/data envelope validation, REST-by-default without option (including dotted name refusal & marked copy), verb/envelope/invalid_option/CLI refusals, and missing-metadata refusal`,
     );
   }, 60_000);
 });
