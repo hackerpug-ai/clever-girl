@@ -406,6 +406,12 @@ function resolveComponentRef(
     current.$ref.startsWith(prefix) &&
     bucket !== undefined
   ) {
+    if (
+      prefix === COMPONENT_SCHEMA_PREFIX &&
+      Object.keys(current).some((k) => k !== "$ref" && !ENVELOPE_ANNOTATION_KEYWORDS.has(k))
+    ) {
+      break;
+    }
     const rawToken = current.$ref.slice(prefix.length);
     if (rawToken.includes("/") || seen.has(rawToken)) break;
     const name = unescapePointerSegment(rawToken);
@@ -443,21 +449,25 @@ function isPlainSinglePropertyEnvelopeObject(
   if (!isPlainObject(node.properties)) return false;
   const propKeys = Object.keys(node.properties);
   if (propKeys.length !== 1 || propKeys[0] !== propName) return false;
-  if (node.properties[propName] === undefined) return false;
+  const propVal = node.properties[propName];
+  if (!isPlainObject(propVal) && typeof propVal !== "boolean") return false;
+  if (
+    !Array.isArray(node.required) ||
+    node.required.length !== 1 ||
+    node.required[0] !== propName
+  ) {
+    return false;
+  }
 
   for (const key of Object.keys(node)) {
     if (ENVELOPE_ANNOTATION_KEYWORDS.has(key)) continue;
     switch (key) {
       case "type":
       case "properties":
+      case "required":
         break;
       case "nullable":
         if (node.nullable !== false) return false;
-        break;
-      case "required":
-        if (!Array.isArray(node.required) || !node.required.every((item) => item === propName)) {
-          return false;
-        }
         break;
       case "additionalProperties":
         if (typeof node.additionalProperties !== "boolean") return false;
@@ -609,38 +619,60 @@ function extractQueryInputParamSchema(
   return null;
 }
 
+type MergedOpenApiParam = {
+  readonly raw: unknown;
+  readonly resolved: Record<string, unknown> | undefined;
+  readonly origin: "path" | "operation";
+};
+
 function mergeOpenApiParameters(
   pathLevelParams: readonly unknown[],
   operationParams: readonly unknown[],
   paramsBucket: Readonly<Record<string, unknown>> | undefined,
-): unknown[] {
-  const merged: unknown[] = [];
+  opKey: string,
+): MergedOpenApiParam[] {
+  const merged: MergedOpenApiParam[] = [];
   const indexByKey = new Map<string, number>();
 
-  for (const rawParam of [...pathLevelParams, ...operationParams]) {
-    const resolved = resolveComponentRef(rawParam, COMPONENT_PARAM_PREFIX, paramsBucket);
-    const cloned = structuredClone(rawParam);
-    if (
-      isPlainObject(resolved) &&
-      typeof resolved.name === "string" &&
-      resolved.name.length > 0 &&
-      typeof resolved.in === "string" &&
-      resolved.in.length > 0
-    ) {
-      const paramIn = resolved.in;
-      const key = `${paramIn}:${paramIn === "header" ? resolved.name.toLowerCase() : resolved.name}`;
-      const existingIdx = indexByKey.get(key);
-      if (existingIdx !== undefined) {
-        merged[existingIdx] = cloned;
+  const applyList = (list: readonly unknown[], origin: "path" | "operation") => {
+    const seenInScope = new Set<string>();
+    for (const rawParam of list) {
+      const resolved = resolveComponentRef(rawParam, COMPONENT_PARAM_PREFIX, paramsBucket);
+      const cloned = structuredClone(rawParam);
+      if (
+        isPlainObject(resolved) &&
+        typeof resolved.name === "string" &&
+        resolved.name.length > 0 &&
+        typeof resolved.in === "string" &&
+        resolved.in.length > 0
+      ) {
+        const paramIn = resolved.in;
+        const key = `${paramIn}:${paramIn === "header" ? resolved.name.toLowerCase() : resolved.name}`;
+        if (seenInScope.has(key)) {
+          const scopeLabel = origin === "path" ? "path-level" : "operation-level";
+          throw new OpenRpcTranslationError(
+            "param_name_clash",
+            `Duplicate ${scopeLabel} ${sanitizeSourceExcerpt(paramIn)} parameter "${sanitizeSourceExcerpt(resolved.name)}" in ${opKey}`,
+            { operation: opKey },
+          );
+        }
+        seenInScope.add(key);
+        const entry: MergedOpenApiParam = { raw: cloned, resolved, origin };
+        const existingIdx = indexByKey.get(key);
+        if (existingIdx !== undefined) {
+          merged[existingIdx] = entry;
+        } else {
+          indexByKey.set(key, merged.length);
+          merged.push(entry);
+        }
       } else {
-        indexByKey.set(key, merged.length);
-        merged.push(cloned);
+        merged.push({ raw: cloned, resolved: undefined, origin });
       }
-    } else {
-      merged.push(cloned);
     }
-  }
+  };
 
+  applyList(pathLevelParams, "path");
+  applyList(operationParams, "operation");
   return merged;
 }
 
@@ -661,13 +693,17 @@ function isJsonMediaType(mediaKey: string): boolean {
  * Unwraps an OpenAPI document explicitly marked as `@trpc/openapi` output (invoked only when
  * the caller passes `trpcOpenApi: true` / `--trpc-openapi`), treating every operation as tRPC:
  * - refuses PUT, PATCH, and DELETE operations with `trpc_openapi_verb` naming `<VERB> <path>`
- * - requires every 2xx response to have JSON content matching `{ result: { data } }` (unwrapped
- *   to `data`) or `{ result: {} }` (unwrapped to `{ type: "null" }`), refusing anything else with
- *   `trpc_openapi_envelope` naming `<VERB> <path>` and the status (non-JSON media alongside a
- *   matching JSON entry is preserved for AC-4's `unsupported_media_type` refusal)
+ * - requires every 2xx response to have JSON content matching `{ result: { data } }` (with
+ *   `required: ["result"]` and `required: ["data"]`, unwrapped to `data`) or `{ result: {} }`
+ *   (with `required: ["result"]` and an empty `result` object, unwrapped to `{ type: "null" }`),
+ *   refusing anything else with `trpc_openapi_envelope` naming `<VERB> <path>` and the status
+ *   (non-JSON media alongside a matching JSON entry is preserved for AC-4's
+ *   `unsupported_media_type` refusal)
  * - unpacks a GET `input` query parameter (after merging path-level inheritance and operation-level
- *   overrides) into individual query parameters when its object schema is plain flattenable (or
- *   keeps a single `input` query parameter otherwise)
+ *   overrides) into individual query parameters when its object schema is plain flattenable,
+ *   marking flattened properties required only when the `input` wrapper explicitly sets
+ *   `required: true` and refusing collisions with sibling query parameters via `param_name_clash`
+ *   (or keeping a single `input` query parameter when non-plain)
  * - records every operation in `trpcOperations` so the emitter sets `x-http.protocol = "trpc"`
  *
  * Missing `summary` or `description` fields are intentionally left untouched so translation fails closed.
@@ -770,18 +806,31 @@ export function unwrapTrpcOpenApiDocument(
 
       const opParams = Array.isArray(operation.parameters) ? operation.parameters : [];
       if (hasPathLevelParams || opParams.length > 0) {
-        const effectiveParams = mergeOpenApiParameters(pathLevelParams, opParams, paramsBucket);
+        const effectiveParams = mergeOpenApiParameters(
+          pathLevelParams,
+          opParams,
+          paramsBucket,
+          opKey,
+        );
         if (verb === "get") {
+          const siblingQueryOriginByName = new Map<string, "path" | "operation">();
+          for (const entry of effectiveParams) {
+            if (
+              entry.resolved !== undefined &&
+              entry.resolved.in === "query" &&
+              typeof entry.resolved.name === "string" &&
+              entry.resolved.name !== "input"
+            ) {
+              siblingQueryOriginByName.set(entry.resolved.name, entry.origin);
+            }
+          }
+
           let matchedQueryInput = false;
           const nextParams: unknown[] = [];
-          for (const rawParam of effectiveParams) {
-            const resolvedParam = resolveComponentRef(
-              rawParam,
-              COMPONENT_PARAM_PREFIX,
-              paramsBucket,
-            );
+          for (const entry of effectiveParams) {
+            const resolvedParam = entry.resolved;
             if (
-              isPlainObject(resolvedParam) &&
+              resolvedParam !== undefined &&
               resolvedParam.in === "query" &&
               resolvedParam.name === "input"
             ) {
@@ -800,8 +849,19 @@ export function unwrapTrpcOpenApiDocument(
                       ? resolvedSchema.required.filter((r): r is string => typeof r === "string")
                       : [],
                   );
-                  const paramRequired = resolvedParam.required !== false;
+                  const paramRequired = resolvedParam.required === true;
+                  const inputScope = entry.origin === "path" ? "path-level" : "operation-level";
                   for (const propName of Object.keys(props)) {
+                    const collidingSiblingOrigin = siblingQueryOriginByName.get(propName);
+                    if (collidingSiblingOrigin !== undefined) {
+                      const siblingScope =
+                        collidingSiblingOrigin === "path" ? "path-level" : "operation-level";
+                      throw new OpenRpcTranslationError(
+                        "param_name_clash",
+                        `Parameter "${sanitizeSourceExcerpt(propName)}" clashes across ${inputScope} query parameter "input" (property "${sanitizeSourceExcerpt(propName)}") and ${siblingScope} query parameter "${sanitizeSourceExcerpt(propName)}" in ${opKey}`,
+                        { operation: opKey },
+                      );
+                    }
                     const propSchema = structuredClone(props[propName]);
                     const propDesc =
                       isPlainObject(propSchema) && typeof propSchema.description === "string"
@@ -829,13 +889,13 @@ export function unwrapTrpcOpenApiDocument(
                 continue;
               }
             }
-            nextParams.push(rawParam);
+            nextParams.push(entry.raw);
           }
           if (matchedQueryInput || hasPathLevelParams) {
             operation.parameters = nextParams;
           }
         } else if (hasPathLevelParams) {
-          operation.parameters = effectiveParams;
+          operation.parameters = effectiveParams.map((entry) => entry.raw);
         }
       }
 

@@ -2933,8 +2933,348 @@ describe("AC-5: Metadata preservation in trpc mode and @trpc/openapi 3.1.1 unwra
       expect(envErr.message).toContain("200");
     }
 
+    // 6i. F-TASK-05-10 regression: flattening a tRPC GET `input` wrapper marks inner required
+    // properties as required ONLY when the wrapper explicitly sets `required: true` (omitted and
+    // `false` leave every flattened property optional).
+    for (const wrapperRequired of [undefined, false, true] as const) {
+      const wrapperDoc = structuredClone(rawTrpcOpenApi);
+      const getAgentOp = (
+        wrapperDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+      )["/get_agent"]?.get;
+      expect(getAgentOp).toBeDefined();
+      const inputParam = (getAgentOp?.parameters as Record<string, unknown>[] | undefined)?.[0];
+      expect(inputParam).toBeDefined();
+      if (inputParam !== undefined) {
+        if (wrapperRequired === undefined) {
+          delete inputParam.required;
+        } else {
+          inputParam.required = wrapperRequired;
+        }
+      }
+      const emittedWrapper = emitOpenRpc(
+        { kind: "openapi", document: wrapperDoc },
+        { trpcOpenApi: true },
+      );
+      const parsedWrapper = await assertPassesLinterAndStrictReader(
+        emittedWrapper.json,
+        `ac5-f-task-05-10-wrapper-required-${String(wrapperRequired)}`,
+      );
+      const getAgentMethod = parsedWrapper.methods.find((m) => m.name === "get_agent");
+      expect(getAgentMethod?.params.map((p) => [p.name, p.required, p["x-http-in"]])).toEqual([
+        ["name", wrapperRequired === true, "query"],
+        ["offset", false, "query"],
+        ["limit", false, "query"],
+      ]);
+    }
+
+    // Path-level GET `input` with omitted `required` also leaves flattened properties optional.
+    const pathOptionalInputDoc = makeWidgetsRestWithErrorDoc();
+    const pathOptionalItem = (
+      pathOptionalInputDoc.paths as Record<string, Record<string, unknown>>
+    )["/widgets"];
+    expect(pathOptionalItem).toBeDefined();
+    if (pathOptionalItem !== undefined) {
+      const omittedReqInput = structuredClone(plainPageInputParam) as Record<string, unknown>;
+      delete omittedReqInput.required;
+      pathOptionalItem.parameters = [omittedReqInput];
+    }
+    const emittedPathOptionalInput = emitOpenRpc(
+      { kind: "openapi", document: pathOptionalInputDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedPathOptionalInput = await assertPassesLinterAndStrictReader(
+      emittedPathOptionalInput.json,
+      "ac5-f-task-05-10-path-optional",
+    );
+    expect(parsedPathOptionalInput.methods[0]?.params).toEqual([
+      {
+        name: "page",
+        required: false,
+        "x-http-in": "query",
+        schema: { type: "integer", minimum: 1 },
+      },
+    ]);
+
+    // 6j. F-TASK-05-11 regression: explicit tRPC translation requires `required: ["result"]` on
+    // the outer envelope and `required: ["data"]` on the inner data envelope, refusing omitted or
+    // empty `required` declarations at either level separately and together.
+    const missingRequiredEnvelopeCases: readonly {
+      readonly label: string;
+      readonly mutate: (schema: Record<string, unknown>) => void;
+    }[] = [
+      {
+        label: "missing-outer-required-only",
+        mutate: (schema) => {
+          delete schema.required;
+        },
+      },
+      {
+        label: "missing-inner-required-only",
+        mutate: (schema) => {
+          const resultObj = (schema.properties as Record<string, Record<string, unknown>>).result;
+          if (resultObj !== undefined) delete resultObj.required;
+        },
+      },
+      {
+        label: "missing-both-outer-and-inner-required",
+        mutate: (schema) => {
+          delete schema.required;
+          const resultObj = (schema.properties as Record<string, Record<string, unknown>>).result;
+          if (resultObj !== undefined) delete resultObj.required;
+        },
+      },
+      {
+        label: "empty-outer-required-array",
+        mutate: (schema) => {
+          schema.required = [];
+        },
+      },
+      {
+        label: "empty-inner-required-array",
+        mutate: (schema) => {
+          const resultObj = (schema.properties as Record<string, Record<string, unknown>>).result;
+          if (resultObj !== undefined) resultObj.required = [];
+        },
+      },
+    ];
+
+    for (const reqCase of missingRequiredEnvelopeCases) {
+      const reqDoc = structuredClone(rawTrpcOpenApi);
+      const resp200 = (
+        (reqDoc.paths as Record<string, Record<string, Record<string, unknown>>>)["/get_agent"]?.get
+          ?.responses as Record<string, Record<string, unknown>> | undefined
+      )?.["200"];
+      const jsonSchema = ((
+        resp200?.content as Record<string, Record<string, unknown>> | undefined
+      )?.["application/json"]?.schema ?? undefined) as Record<string, unknown> | undefined;
+      expect(jsonSchema).toBeDefined();
+      if (jsonSchema !== undefined) {
+        reqCase.mutate(jsonSchema);
+      }
+      const reqErr = expectTranslationError(() =>
+        emitOpenRpc({ kind: "openapi", document: reqDoc }, { trpcOpenApi: true }),
+      );
+      expect({ label: reqCase.label, code: reqErr.code }).toEqual({
+        label: reqCase.label,
+        code: "trpc_openapi_envelope",
+      });
+      expect(reqErr.message).toContain("GET /get_agent");
+      expect(reqErr.message).toContain("200");
+    }
+
+    // Empty-result `{ result: {} }` envelope also refuses omitted or empty outer `required`.
+    for (const outerRequired of [undefined, []] as const) {
+      const optionalEmptyEnvDoc = makeWidgetsRestWithErrorDoc();
+      const optionalEmptyGet = (
+        optionalEmptyEnvDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+      )["/widgets"]?.get;
+      expect(optionalEmptyGet).toBeDefined();
+      if (optionalEmptyGet !== undefined) {
+        optionalEmptyGet.responses = {
+          "200": {
+            description: "Optional outer result on empty envelope.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  ...(outerRequired !== undefined ? { required: outerRequired } : {}),
+                  properties: {
+                    result: { type: "object", properties: {} },
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      const emptyOuterErr = expectTranslationError(() =>
+        emitOpenRpc({ kind: "openapi", document: optionalEmptyEnvDoc }, { trpcOpenApi: true }),
+      );
+      expect(emptyOuterErr.code).toBe("trpc_openapi_envelope");
+      expect(emptyOuterErr.message).toContain("GET /widgets");
+      expect(emptyOuterErr.message).toContain("200");
+    }
+
+    // 6k. F-TASK-05-12 regression: flattening GET `input` detects collisions against sibling
+    // top-level query parameters (in either order, across path/operation levels, and via $ref)
+    // and refuses with `param_name_clash` naming both source locations instead of silently
+    // overwriting one declaration during merge.
+    for (const placement of ["after-input", "before-input"] as const) {
+      const clashDoc = structuredClone(rawTrpcOpenApi);
+      const getAgentOp = (
+        clashDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+      )["/get_agent"]?.get;
+      expect(getAgentOp).toBeDefined();
+      if (getAgentOp !== undefined) {
+        const existingParams = (getAgentOp.parameters as unknown[]) ?? [];
+        const siblingNameParam = { name: "name", in: "query", schema: { type: "boolean" } };
+        getAgentOp.parameters =
+          placement === "after-input"
+            ? [...existingParams, siblingNameParam]
+            : [siblingNameParam, ...existingParams];
+      }
+      const clashErr = expectTranslationError(() =>
+        emitOpenRpc({ kind: "openapi", document: clashDoc }, { trpcOpenApi: true }),
+      );
+      expect({ placement, code: clashErr.code }).toEqual({
+        placement,
+        code: "param_name_clash",
+      });
+      expect(clashErr.message).toContain("name");
+      expect(clashErr.message).toContain("input");
+      expect(clashErr.message).toContain("query");
+      expect(clashErr.message).toContain("GET /get_agent");
+    }
+
+    // Cross-level collisions (path-level `input` vs op-level sibling, and path-level sibling vs op-level `input`).
+    const pathInputVsOpSiblingDoc = makeWidgetsRestWithErrorDoc();
+    const pathInputVsOpItem = (
+      pathInputVsOpSiblingDoc.paths as Record<string, Record<string, unknown>>
+    )["/widgets"];
+    if (pathInputVsOpItem !== undefined) {
+      pathInputVsOpItem.parameters = [structuredClone(plainPageInputParam)];
+      (pathInputVsOpItem.get as Record<string, unknown>).parameters = [
+        { name: "page", in: "query", schema: { type: "string" } },
+      ];
+    }
+    const pathVsOpErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: pathInputVsOpSiblingDoc }, { trpcOpenApi: true }),
+    );
+    expect(pathVsOpErr.code).toBe("param_name_clash");
+    expect(pathVsOpErr.message).toContain("page");
+    expect(pathVsOpErr.message).toContain("path-level");
+    expect(pathVsOpErr.message).toContain("operation-level");
+    expect(pathVsOpErr.message).toContain("input");
+
+    const pathSiblingVsOpInputDoc = makeWidgetsRestWithErrorDoc();
+    const pathSiblingVsOpItem = (
+      pathSiblingVsOpInputDoc.paths as Record<string, Record<string, unknown>>
+    )["/widgets"];
+    if (pathSiblingVsOpItem !== undefined) {
+      pathSiblingVsOpItem.parameters = [{ name: "page", in: "query", schema: { type: "string" } }];
+      (pathSiblingVsOpItem.get as Record<string, unknown>).parameters = [
+        structuredClone(plainPageInputParam),
+      ];
+    }
+    const opVsPathErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: pathSiblingVsOpInputDoc }, { trpcOpenApi: true }),
+    );
+    expect(opVsPathErr.code).toBe("param_name_clash");
+    expect(opVsPathErr.message).toContain("page");
+    expect(opVsPathErr.message).toContain("operation-level");
+    expect(opVsPathErr.message).toContain("path-level");
+    expect(opVsPathErr.message).toContain("input");
+
+    // $ref sibling query parameter colliding with flattened `input` property is also refused.
+    const refSiblingClashDoc = structuredClone(rawTrpcOpenApi);
+    (refSiblingClashDoc.components as Record<string, unknown>).parameters = {
+      SiblingName: { name: "name", in: "query", schema: { type: "boolean" } },
+    };
+    const refClashGet = (
+      refSiblingClashDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/get_agent"]?.get;
+    if (refClashGet !== undefined) {
+      refClashGet.parameters = [
+        ...((refClashGet.parameters as unknown[]) ?? []),
+        { $ref: "#/components/parameters/SiblingName" },
+      ];
+    }
+    const refSiblingErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: refSiblingClashDoc }, { trpcOpenApi: true }),
+    );
+    expect(refSiblingErr.code).toBe("param_name_clash");
+    expect(refSiblingErr.message).toContain("name");
+    expect(refSiblingErr.message).toContain("input");
+
+    // Duplicate same-scope query parameter inside operation.parameters (without flattening) is also refused.
+    const dupSameScopeDoc = makeWidgetsRestWithErrorDoc();
+    const dupSameScopeGet = (
+      dupSameScopeDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (dupSameScopeGet !== undefined) {
+      dupSameScopeGet.parameters = [
+        { name: "tag", in: "query", schema: { type: "string" } },
+        { name: "tag", in: "query", schema: { type: "boolean" } },
+      ];
+    }
+    const dupSameScopeRestErr = expectTranslationError(() =>
+      emitOpenRpc({ kind: "openapi", document: dupSameScopeDoc }),
+    );
+    expect(dupSameScopeRestErr.code).toBe("param_name_clash");
+    expect(dupSameScopeRestErr.message).toContain("tag");
+
+    // Positive controls: non-plain `input` does NOT flatten so sibling `name` query param does not clash,
+    // and a stripped `Authorization` header does not clash with a flattened `Authorization` query property.
+    const nonPlainWithSiblingDoc = makeWidgetsRestWithErrorDoc();
+    const nonPlainWithSiblingGet = (
+      nonPlainWithSiblingDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (nonPlainWithSiblingGet !== undefined) {
+      nonPlainWithSiblingGet.parameters = [
+        {
+          name: "input",
+          in: "query",
+          required: true,
+          schema: {
+            type: "object",
+            minProperties: 1,
+            properties: { name: { type: "string" } },
+          },
+        },
+        { name: "name", in: "query", schema: { type: "boolean" } },
+      ];
+    }
+    const emittedNonPlainSibling = emitOpenRpc(
+      { kind: "openapi", document: nonPlainWithSiblingDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedNonPlainSibling = await assertPassesLinterAndStrictReader(
+      emittedNonPlainSibling.json,
+      "ac5-f-task-05-12-non-plain-sibling-ok",
+    );
+    expect(parsedNonPlainSibling.methods[0]?.params.map((p) => [p.name, p["x-http-in"]])).toEqual([
+      ["input", "query"],
+      ["name", "query"],
+    ]);
+
+    const strippedHeaderControlDoc = makeWidgetsRestWithErrorDoc();
+    const strippedHeaderControlGet = (
+      strippedHeaderControlDoc.paths as Record<string, Record<string, Record<string, unknown>>>
+    )["/widgets"]?.get;
+    if (strippedHeaderControlGet !== undefined) {
+      strippedHeaderControlGet.parameters = [
+        { name: "Authorization", in: "header", schema: { type: "string" } },
+        {
+          name: "input",
+          in: "query",
+          required: true,
+          schema: {
+            type: "object",
+            required: ["Authorization"],
+            properties: { Authorization: { type: "string" } },
+          },
+        },
+      ];
+    }
+    const emittedStrippedHeaderControl = emitOpenRpc(
+      { kind: "openapi", document: strippedHeaderControlDoc },
+      { trpcOpenApi: true },
+    );
+    const parsedStrippedHeaderControl = await assertPassesLinterAndStrictReader(
+      emittedStrippedHeaderControl.json,
+      "ac5-f-task-05-12-stripped-header-ok",
+    );
+    expect(parsedStrippedHeaderControl.methods[0]?.params).toEqual([
+      {
+        name: "Authorization",
+        required: true,
+        "x-http-in": "query",
+        schema: { type: "string" },
+      },
+    ]);
+
     console.log(
-      `AC-5 observation: verified trpc metadata+bounds preservation, explicit trpcOpenApi option on ${TRPC_OPENAPI_PATH} + POST-only + widgets docs (CLI & API), path-level GET input inheritance & override, strict empty/data envelope validation, REST-by-default without option (including dotted name refusal & marked copy), verb/envelope/invalid_option/CLI refusals, and missing-metadata refusal`,
+      `AC-5 observation: verified trpc metadata+bounds preservation, explicit trpcOpenApi option on ${TRPC_OPENAPI_PATH} + POST-only + widgets docs (CLI & API), path-level GET input inheritance & override, explicit input.required (omitted/false/true), mandatory outer/inner envelope required & strict empty/data validation, flattened query collision refusal, REST-by-default without option (including dotted name refusal & marked copy), verb/envelope/invalid_option/CLI refusals, and missing-metadata refusal`,
     );
   }, 60_000);
 });

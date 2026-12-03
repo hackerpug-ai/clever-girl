@@ -1532,43 +1532,61 @@ function translateOpenApiDocument(
         authSchemes = extractAuthSchemeNames(rootSecurity, methodName);
       }
 
-      // Merge path-level and operation-level parameters (operation overrides path-level by name+in).
+      // Merge path-level and operation-level parameters (operation overrides path-level by name+in,
+      // while duplicate (name, in) entries within the same parameter list fail with param_name_clash).
       const opParams = Array.isArray(rawOperation.parameters) ? rawOperation.parameters : [];
       const mergedRawParams: Record<string, unknown>[] = [];
       const mergedParamIndex = new Map<string, number>();
 
-      for (const candidate of [...pathLevelParams, ...opParams]) {
-        const resolvedParam = resolveOpenApiLocalRef(
-          candidate,
-          COMPONENT_PARAM_PREFIX,
-          sourceParams,
-          methodName,
-        );
-        if (!isPlainObject(resolvedParam)) {
-          throw new OpenRpcTranslationError(
-            "invalid_parameter",
-            `Parameter in operation "${sanitizeSourceExcerpt(methodName)}" must be an object`,
-            { operation: methodName },
+      const applyRawParams = (
+        candidates: readonly unknown[],
+        scopeLabel: "path-level" | "operation-level",
+      ) => {
+        const seenInScope = new Set<string>();
+        for (const candidate of candidates) {
+          const resolvedParam = resolveOpenApiLocalRef(
+            candidate,
+            COMPONENT_PARAM_PREFIX,
+            sourceParams,
+            methodName,
           );
+          if (!isPlainObject(resolvedParam)) {
+            throw new OpenRpcTranslationError(
+              "invalid_parameter",
+              `Parameter in operation "${sanitizeSourceExcerpt(methodName)}" must be an object`,
+              { operation: methodName },
+            );
+          }
+          const paramName = typeof resolvedParam.name === "string" ? resolvedParam.name : "";
+          const paramIn = typeof resolvedParam.in === "string" ? resolvedParam.in : "";
+          if (paramName.length === 0 || paramIn.length === 0) {
+            throw new OpenRpcTranslationError(
+              "invalid_parameter",
+              `Parameter in operation "${sanitizeSourceExcerpt(methodName)}" must declare non-empty name and in`,
+              { operation: methodName },
+            );
+          }
+          const key = `${paramIn}:${paramIn === "header" ? paramName.toLowerCase() : paramName}`;
+          if (seenInScope.has(key)) {
+            throw new OpenRpcTranslationError(
+              "param_name_clash",
+              `Duplicate ${scopeLabel} ${sanitizeSourceExcerpt(paramIn)} parameter "${sanitizeSourceExcerpt(paramName)}" in operation "${sanitizeSourceExcerpt(methodName)}"`,
+              { operation: methodName },
+            );
+          }
+          seenInScope.add(key);
+          const existingIdx = mergedParamIndex.get(key);
+          if (existingIdx !== undefined) {
+            mergedRawParams[existingIdx] = resolvedParam;
+          } else {
+            mergedParamIndex.set(key, mergedRawParams.length);
+            mergedRawParams.push(resolvedParam);
+          }
         }
-        const paramName = typeof resolvedParam.name === "string" ? resolvedParam.name : "";
-        const paramIn = typeof resolvedParam.in === "string" ? resolvedParam.in : "";
-        if (paramName.length === 0 || paramIn.length === 0) {
-          throw new OpenRpcTranslationError(
-            "invalid_parameter",
-            `Parameter in operation "${sanitizeSourceExcerpt(methodName)}" must declare non-empty name and in`,
-            { operation: methodName },
-          );
-        }
-        const key = `${paramIn}:${paramIn === "header" ? paramName.toLowerCase() : paramName}`;
-        const existingIdx = mergedParamIndex.get(key);
-        if (existingIdx !== undefined) {
-          mergedRawParams[existingIdx] = resolvedParam;
-        } else {
-          mergedParamIndex.set(key, mergedRawParams.length);
-          mergedRawParams.push(resolvedParam);
-        }
-      }
+      };
+
+      applyRawParams(pathLevelParams, "path-level");
+      applyRawParams(opParams, "operation-level");
 
       const pathParams: OpenRpcContentDescriptor[] = [];
       const queryParams: OpenRpcContentDescriptor[] = [];
