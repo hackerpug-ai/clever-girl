@@ -1,13 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import crypto from "node:crypto";
 import { createRoute, OpenAPIHono, z as oz } from "@hono/zod-openapi";
 import { callServiceOperation, createClientRegistry } from "../src/client.ts";
 import { validateConfig } from "../src/config.ts";
 import { inspectOpenApiApp, type OpenApiAppLike } from "../src/openapi.ts";
-
-function makeUuidV4(): string {
-  return crypto.randomUUID().toLowerCase();
-}
+import { makeUuidV4 } from "./e2e-helpers.ts";
 
 type RecordedRequest = {
   readonly method: string;
