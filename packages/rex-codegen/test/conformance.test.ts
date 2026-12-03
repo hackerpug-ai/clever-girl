@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import * as rexCodegenIndex from "../src/index.ts";
 import {
   cleanupTempDir,
   FIXTURE_CLI_PATH,
@@ -29,7 +30,149 @@ async function createTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
-describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MISBEHAVE negative controls", () => {
+type ConformanceReportJson = {
+  ok: boolean;
+  document: string;
+  cli: string[];
+  probes: Array<{ id: string; ok: boolean; detail?: string }>;
+  calls: Array<{
+    name: string;
+    method: string;
+    ok: boolean;
+    outcome: string;
+    code?: number;
+    detail?: string;
+  }>;
+  undeclared: Array<{ method: string; code: number }>;
+  failures: string[];
+};
+
+function makeHealthDoc(
+  resultSchema: unknown,
+  description: string,
+  schemas?: Record<string, unknown>,
+) {
+  return {
+    openrpc: "1.4.1",
+    info: {
+      title: "HealthDraft07Doc",
+      description,
+      version: "1.0.0",
+    },
+    methods: [
+      {
+        name: "health",
+        summary: "Health",
+        description: "Liveness check.",
+        paramStructure: "by-name",
+        "x-rex-mutating": false,
+        params: [],
+        result: {
+          name: "result",
+          description: "Health reply.",
+          schema: resultSchema,
+        },
+      },
+    ],
+    ...(schemas !== undefined ? { components: { schemas } } : {}),
+  };
+}
+
+function makePreflightDoc(
+  params: Array<{ name: string; schema: unknown; required?: boolean }>,
+  receivedSchema: unknown,
+  description: string,
+  schemas?: Record<string, unknown>,
+) {
+  return {
+    openrpc: "1.4.1",
+    info: {
+      title: "PreflightDraft07Doc",
+      description,
+      version: "1.0.0",
+    },
+    methods: [
+      {
+        name: "preflight.check",
+        summary: "Preflight check",
+        description: "Echoes params back under result.received.",
+        paramStructure: "by-name",
+        "x-rex-mutating": false,
+        params: params.map((p) => ({
+          name: p.name,
+          description: `Param ${p.name}.`,
+          required: p.required ?? false,
+          schema: p.schema,
+        })),
+        result: {
+          name: "result",
+          description: "Echoed payload.",
+          schema: {
+            type: "object",
+            properties: {
+              ok: { type: "boolean" },
+              received: receivedSchema,
+            },
+            required: ["ok", "received"],
+          },
+        },
+      },
+    ],
+    ...(schemas !== undefined ? { components: { schemas } } : {}),
+  };
+}
+
+async function runConformanceWithDoc(
+  tmp: string,
+  label: string,
+  doc: unknown,
+  calls: Array<{ name: string; method: string; params?: Record<string, unknown>; expect?: string }>,
+): Promise<{
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  reportPath: string;
+  reportText: string;
+  report: ConformanceReportJson;
+}> {
+  const docPath = path.join(tmp, `${label}.openrpc.json`);
+  const callsPath = path.join(tmp, `${label}-calls.json`);
+  const reportPath = path.join(tmp, `${label}-report.json`);
+  await writeFile(docPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+  await writeFile(callsPath, `${JSON.stringify({ calls }, null, 2)}\n`, "utf8");
+
+  const res = await runCmd(
+    [
+      "bun",
+      CONFORMANCE_BIN,
+      "--document",
+      docPath,
+      "--calls",
+      callsPath,
+      "--report",
+      reportPath,
+      "--",
+      "bun",
+      FIXTURE_CLI_PATH,
+    ],
+    {
+      env: { ...process.env, FIXTURE_DOC: docPath },
+    },
+  );
+  expect(await Bun.file(reportPath).exists()).toBe(true);
+  const reportText = await Bun.file(reportPath).text();
+  const report = JSON.parse(reportText) as ConformanceReportJson;
+  return {
+    exitCode: res.exitCode,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    reportPath,
+    reportText,
+    report,
+  };
+}
+
+describe("AC-7: Conformance checker CLI, framing probes, --report, and all 9 FIXTURE_MISBEHAVE negative controls", () => {
   test("passes framing probes on fixture-cli without running any product method and writes report", async () => {
     const tmp = await createTempDir("rcg-conf-ok-");
     const reportPath = path.join(tmp, "report.json");
@@ -56,11 +199,7 @@ describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MI
     // Framing probes must NEVER run any product method!
     expect(await readCallCount(countFile)).toBe(0);
 
-    const report = (await Bun.file(reportPath).json()) as {
-      ok: boolean;
-      probes: Array<{ id: string; ok: boolean }>;
-      failures: string[];
-    };
+    const report = (await Bun.file(reportPath).json()) as ConformanceReportJson;
     expect(report.ok).toBe(true);
     expect(report.failures).toEqual([]);
     expect(report.probes.length).toBeGreaterThanOrEqual(20);
@@ -71,197 +210,6 @@ describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MI
     console.log(
       `AC-7 framing observation: conformance.ts exit=0 probes=${report.probes.length}/${report.probes.length} product-calls=0`,
     );
-  }, 60_000);
-
-  test("validates --calls with z.fromJSONSchema (including tuples, integers, null unions, undeclared HTTP statuses) and writes report before failing exit", async () => {
-    const tmp = await createTempDir("rcg-conf-calls-");
-    const callsPath = path.join(tmp, "calls.json");
-    const reportPath = path.join(tmp, "report.json");
-    const countFile = path.join(tmp, "count.txt");
-
-    await writeFile(
-      callsPath,
-      JSON.stringify(
-        {
-          calls: [
-            { name: "health-ok", method: "health", params: {}, expect: "ok" },
-            {
-              name: "bind-ok",
-              method: "bind",
-              params: { role: "worker", roleVersion: "abcdef1" },
-              expect: "ok",
-            },
-            {
-              name: "bind-404",
-              method: "bind",
-              params: { role: "worker", roleVersion: "abcdef1", project: "__missing__" },
-              expect: "error",
-              expectCode: 404,
-            },
-            {
-              name: "bind-undeclared-418",
-              method: "bind",
-              params: { role: "worker", roleVersion: "abcdef1", project: "__undeclared__" },
-              expect: "error",
-              expectCode: 418,
-            },
-            { name: "refresh-ok", method: "refresh", params: {}, expect: "ok" },
-            { name: "close-204-null", method: "close", params: {}, expect: "ok" },
-          ],
-        },
-        null,
-        2,
-      ),
-      "utf8",
-    );
-
-    const res = await runCmd(
-      [
-        "bun",
-        CONFORMANCE_BIN,
-        "--document",
-        IDENTITY_DOC_PATH,
-        "--calls",
-        callsPath,
-        "--report",
-        reportPath,
-        "--",
-        "bun",
-        FIXTURE_CLI_PATH,
-      ],
-      {
-        env: { ...process.env, FIXTURE_CALL_COUNT_FILE: countFile },
-      },
-    );
-
-    expect(res.exitCode).toBe(0);
-    expect(await readCallCount(countFile)).toBe(6);
-
-    const report = (await Bun.file(reportPath).json()) as {
-      ok: boolean;
-      calls: Array<{ name: string; ok: boolean }>;
-      undeclared: Array<{ method: string; code: number }>;
-    };
-    expect(report.ok).toBe(true);
-    expect(report.calls.length).toBe(6);
-    expect(report.undeclared).toEqual([{ method: "bind", code: 418 }]);
-
-    // Draft-07 tuple, integer, and null union result validation via z.fromJSONSchema:
-    // verify BOTH passing valid responses (with null and string union arms) AND a float-as-int
-    // schema failure (with --report written before exit 1).
-    const tupleDocPath = path.join(tmp, "tuple.openrpc.json");
-    const tupleDoc = {
-      openrpc: "1.4.1",
-      info: { title: "TupleDoc", description: "Tuple and null union schema.", version: "1.0.0" },
-      methods: [
-        {
-          name: "tuple.sample",
-          summary: "Tuple check",
-          description: "Returns a 3-element tuple [string, integer, string|null].",
-          paramStructure: "by-name",
-          "x-rex-mutating": false,
-          params: [
-            {
-              name: "mode",
-              description: "Tuple result mode.",
-              required: false,
-              schema: { type: "string" },
-            },
-          ],
-          result: {
-            name: "result",
-            description: "Tuple with integer and null union.",
-            schema: {
-              type: "array",
-              items: [{ type: "string" }, { type: "integer" }, { type: ["string", "null"] }],
-              additionalItems: false,
-            },
-          },
-        },
-      ],
-    };
-    await writeFile(tupleDocPath, JSON.stringify(tupleDoc, null, 2), "utf8");
-
-    const okTupleCallsPath = path.join(tmp, "ok-tuple-calls.json");
-    const okTupleReportPath = path.join(tmp, "ok-tuple-report.json");
-    await writeFile(
-      okTupleCallsPath,
-      JSON.stringify({
-        calls: [
-          {
-            name: "tuple-with-null",
-            method: "tuple.sample",
-            params: { mode: "valid" },
-            expect: "ok",
-          },
-          {
-            name: "tuple-with-str",
-            method: "tuple.sample",
-            params: { mode: "valid-str" },
-            expect: "ok",
-          },
-        ],
-      }),
-      "utf8",
-    );
-    const okTupleRes = await runCmd(
-      [
-        "bun",
-        CONFORMANCE_BIN,
-        "--document",
-        tupleDocPath,
-        "--calls",
-        okTupleCallsPath,
-        "--report",
-        okTupleReportPath,
-        "--",
-        "bun",
-        FIXTURE_CLI_PATH,
-      ],
-      {
-        env: { ...process.env, FIXTURE_DOC: tupleDocPath },
-      },
-    );
-    expect(okTupleRes.exitCode).toBe(0);
-
-    const badCallsPath = path.join(tmp, "bad-calls.json");
-    const failReportPath = path.join(tmp, "fail-report.json");
-    await writeFile(
-      badCallsPath,
-      JSON.stringify({
-        calls: [
-          { name: "bad-tuple-float", method: "tuple.sample", params: { mode: "invalid-float" } },
-        ],
-      }),
-      "utf8",
-    );
-
-    const failRes = await runCmd(
-      [
-        "bun",
-        CONFORMANCE_BIN,
-        "--document",
-        tupleDocPath,
-        "--calls",
-        badCallsPath,
-        "--report",
-        failReportPath,
-        "--",
-        "bun",
-        FIXTURE_CLI_PATH,
-      ],
-      {
-        env: { ...process.env, FIXTURE_DOC: tupleDocPath },
-      },
-    );
-    expect(failRes.exitCode).toBe(1);
-    expect(await Bun.file(failReportPath).exists()).toBe(true);
-    const failReport = (await Bun.file(failReportPath).json()) as {
-      ok: boolean;
-      failures: string[];
-    };
-    expect(failReport.ok).toBe(false);
-    expect(failReport.failures.some((f) => f.includes("bad-tuple-float"))).toBe(true);
   }, 60_000);
 
   test("exits 1 naming the failing probe and writes report on every FIXTURE_MISBEHAVE mode", async () => {
@@ -341,10 +289,7 @@ describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MI
       expect(combinedOutput).toContain(tc.expectedProbeSubstring);
       expect(combinedOutput).toContain(tc.expectedReasonSubstring);
       expect(await Bun.file(reportPath).exists()).toBe(true);
-      const report = (await Bun.file(reportPath).json()) as {
-        ok: boolean;
-        failures: string[];
-      };
+      const report = (await Bun.file(reportPath).json()) as ConformanceReportJson;
       expect(report.ok).toBe(false);
       expect(
         report.failures.some(
@@ -376,12 +321,7 @@ describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MI
 
     expect(res.exitCode).toBe(1);
     expect(await Bun.file(reportPath).exists()).toBe(true);
-    const report = (await Bun.file(reportPath).json()) as {
-      ok: boolean;
-      cli: string[];
-      probes: Array<{ id: string; ok: boolean; detail?: string }>;
-      failures: string[];
-    };
+    const report = (await Bun.file(reportPath).json()) as ConformanceReportJson;
     expect(report.ok).toBe(false);
     expect(report.cli).toEqual([missingBin]);
     expect(report.probes.length).toBeGreaterThan(0);
@@ -396,101 +336,174 @@ describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MI
       `AC-7 missing-executable observation: conformance.ts exit=1 report-written=true failures=${report.failures.length}`,
     );
   }, 30_000);
+});
+
+describe("AC-8: Draft-07 result validation for --calls via Ajv 8.20.0", () => {
+  test("validates --calls (including tuples, integers, null unions, undeclared HTTP statuses) and writes report before failing exit", async () => {
+    const tmp = await createTempDir("rcg-conf-calls-");
+    const callsPath = path.join(tmp, "calls.json");
+    const reportPath = path.join(tmp, "report.json");
+    const countFile = path.join(tmp, "count.txt");
+
+    await writeFile(
+      callsPath,
+      JSON.stringify(
+        {
+          calls: [
+            { name: "health-ok", method: "health", params: {}, expect: "ok" },
+            {
+              name: "bind-ok",
+              method: "bind",
+              params: { role: "worker", roleVersion: "abcdef1" },
+              expect: "ok",
+            },
+            {
+              name: "bind-404",
+              method: "bind",
+              params: { role: "worker", roleVersion: "abcdef1", project: "__missing__" },
+              expect: "error",
+              expectCode: 404,
+            },
+            {
+              name: "bind-undeclared-418",
+              method: "bind",
+              params: { role: "worker", roleVersion: "abcdef1", project: "__undeclared__" },
+              expect: "error",
+              expectCode: 418,
+            },
+            { name: "refresh-ok", method: "refresh", params: {}, expect: "ok" },
+            { name: "close-204-null", method: "close", params: {}, expect: "ok" },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const res = await runCmd(
+      [
+        "bun",
+        CONFORMANCE_BIN,
+        "--document",
+        IDENTITY_DOC_PATH,
+        "--calls",
+        callsPath,
+        "--report",
+        reportPath,
+        "--",
+        "bun",
+        FIXTURE_CLI_PATH,
+      ],
+      {
+        env: { ...process.env, FIXTURE_CALL_COUNT_FILE: countFile },
+      },
+    );
+
+    expect(res.exitCode).toBe(0);
+    expect(await readCallCount(countFile)).toBe(6);
+
+    const report = (await Bun.file(reportPath).json()) as ConformanceReportJson;
+    expect(report.ok).toBe(true);
+    expect(report.calls.length).toBe(6);
+    expect(report.undeclared).toEqual([{ method: "bind", code: 418 }]);
+
+    // Draft-07 tuple, integer, and null union result validation via Ajv:
+    // verify BOTH passing valid responses (with null and string union arms) AND a float-as-int
+    // schema failure (with --report written before exit 1).
+    const tupleDoc = {
+      openrpc: "1.4.1",
+      info: { title: "TupleDoc", description: "Tuple and null union schema.", version: "1.0.0" },
+      methods: [
+        {
+          name: "tuple.sample",
+          summary: "Tuple check",
+          description: "Returns a 3-element tuple [string, integer, string|null].",
+          paramStructure: "by-name",
+          "x-rex-mutating": false,
+          params: [
+            {
+              name: "mode",
+              description: "Tuple result mode.",
+              required: false,
+              schema: { type: "string" },
+            },
+          ],
+          result: {
+            name: "result",
+            description: "Tuple with integer and null union.",
+            schema: {
+              type: "array",
+              items: [{ type: "string" }, { type: "integer" }, { type: ["string", "null"] }],
+              additionalItems: false,
+            },
+          },
+        },
+      ],
+    };
+
+    const okTuple = await runConformanceWithDoc(tmp, "ok-tuple", tupleDoc, [
+      { name: "tuple-with-null", method: "tuple.sample", params: { mode: "valid" }, expect: "ok" },
+      {
+        name: "tuple-with-str",
+        method: "tuple.sample",
+        params: { mode: "valid-str" },
+        expect: "ok",
+      },
+    ]);
+    expect(okTuple.exitCode).toBe(0);
+    expect(okTuple.report.ok).toBe(true);
+    expect(okTuple.report.probes.length).toBe(21);
+
+    const badTuple = await runConformanceWithDoc(tmp, "bad-tuple", tupleDoc, [
+      { name: "bad-tuple-float", method: "tuple.sample", params: { mode: "invalid-float" } },
+    ]);
+    expect(badTuple.exitCode).toBe(1);
+    expect(badTuple.report.ok).toBe(false);
+    expect(badTuple.report.calls[0]?.ok).toBe(false);
+    expect(badTuple.report.calls[0]?.detail).toContain("/1");
+    expect(badTuple.report.failures.some((f) => f.includes("bad-tuple-float"))).toBe(true);
+
+    console.log(
+      "AC-8 tuple/identity observation: identity 6/6 ok (undeclared 418 recorded), tuple null+string passed (exit=0), float-as-int rejected (exit=1)",
+    );
+  }, 60_000);
 
   test("preserves literal $schema and $ref property names in result schemas during --calls (F-TASK-02-6)", async () => {
     const tmp = await createTempDir("rcg-conf-litprop-");
-    const callsPath = path.join(tmp, "health-calls.json");
-    await writeFile(
-      callsPath,
-      JSON.stringify({
-        calls: [{ name: "health-check", method: "health", params: {}, expect: "ok" }],
-      }),
-      "utf8",
-    );
 
     for (const literalProp of ["$schema", "$ref"] as const) {
-      const docPath = path.join(tmp, `literal-${literalProp.slice(1)}.openrpc.json`);
-      const reportPath = path.join(tmp, `literal-${literalProp.slice(1)}-report.json`);
-      const doc = {
-        openrpc: "1.4.1",
-        info: {
-          title: "LiteralPropertyDoc",
-          description: `Requires literal ${literalProp} member.`,
-          version: "1.0.0",
-        },
-        methods: [
-          {
-            name: "health",
-            summary: "Health",
-            description: "Liveness check.",
-            paramStructure: "by-name",
-            "x-rex-mutating": false,
-            params: [],
-            result: {
-              name: "result",
-              description: "Reply requiring literal keyword-named property.",
-              schema: {
-                $schema: "http://json-schema.org/draft-07/schema#",
-                type: "object",
-                properties: {
-                  ok: { type: "boolean" },
-                  [literalProp]: { type: "string" },
-                },
-                required: ["ok", literalProp],
-              },
-            },
-          },
-        ],
-      };
-      await writeFile(docPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
-
-      const res = await runCmd(
-        [
-          "bun",
-          CONFORMANCE_BIN,
-          "--document",
-          docPath,
-          "--calls",
-          callsPath,
-          "--report",
-          reportPath,
-          "--",
-          "bun",
-          FIXTURE_CLI_PATH,
-        ],
+      const doc = makeHealthDoc(
         {
-          env: { ...process.env, FIXTURE_DOC: docPath },
+          $schema: "http://json-schema.org/draft-07/schema#",
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            [literalProp]: { type: "string" },
+          },
+          required: ["ok", literalProp],
         },
+        `Requires literal ${literalProp} member.`,
       );
+      const run = await runConformanceWithDoc(tmp, `literal-${literalProp.slice(1)}`, doc, [
+        { name: "health-check", method: "health", params: {}, expect: "ok" },
+      ]);
 
-      expect(res.exitCode).toBe(1);
-      expect(await Bun.file(reportPath).exists()).toBe(true);
-      const report = (await Bun.file(reportPath).json()) as {
-        ok: boolean;
-        calls: Array<{ name: string; ok: boolean; detail?: string }>;
-        failures: string[];
-      };
-      expect(report.ok).toBe(false);
-      expect(report.calls.length).toBe(1);
-      expect(report.calls[0]?.ok).toBe(false);
-      expect(report.calls[0]?.detail).toContain(literalProp);
+      expect(run.exitCode).toBe(1);
+      expect(run.report.ok).toBe(false);
+      expect(run.report.probes.length).toBe(21);
+      expect(run.report.calls.length).toBe(1);
+      expect(run.report.calls[0]?.ok).toBe(false);
+      expect(run.report.calls[0]?.detail).toContain(literalProp);
     }
 
     console.log(
-      "AC-7 literal-property observation: missing required $schema and $ref result properties rejected (exit=1)",
+      "AC-8 literal-property observation: missing required $schema and $ref result properties rejected (exit=1)",
     );
   }, 30_000);
 
-  test("preserves RFC 6901 escaping in rewritten component $ref pointers during --calls (F-TASK-02-7)", async () => {
+  test("preserves RFC 6901 escaping in component $ref pointers during --calls (F-TASK-02-7)", async () => {
     const tmp = await createTempDir("rcg-conf-escref-");
-    const callsPath = path.join(tmp, "health-calls.json");
-    await writeFile(
-      callsPath,
-      JSON.stringify({
-        calls: [{ name: "health-escaped-ref", method: "health", params: {}, expect: "ok" }],
-      }),
-      "utf8",
-    );
 
     const cases: Array<{ schemaName: string; refPointer: string; label: string }> = [
       {
@@ -506,77 +519,509 @@ describe("AC-7: Conformance checker CLI, --calls, --report, and all 9 FIXTURE_MI
     ];
 
     for (const tc of cases) {
-      const docPath = path.join(tmp, `escaped-${tc.label}.openrpc.json`);
-      const reportPath = path.join(tmp, `escaped-${tc.label}-report.json`);
-      const doc = {
-        openrpc: "1.4.1",
-        info: {
-          title: "EscapedRefDoc",
-          description: `References ${tc.refPointer}.`,
-          version: "1.0.0",
+      const doc = makeHealthDoc({ $ref: tc.refPointer }, `References ${tc.refPointer}.`, {
+        [tc.schemaName]: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
         },
-        methods: [
-          {
-            name: "health",
-            summary: "Health",
-            description: "Liveness check.",
-            paramStructure: "by-name",
-            "x-rex-mutating": false,
-            params: [],
-            result: {
-              name: "result",
-              description: "Escaped component ref reply.",
-              schema: {
-                $ref: tc.refPointer,
-              },
-            },
-          },
-        ],
-        components: {
-          schemas: {
-            [tc.schemaName]: {
-              type: "object",
-              properties: { ok: { type: "boolean" } },
-              required: ["ok"],
-            },
-          },
-        },
-      };
-      await writeFile(docPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+      });
+      const run = await runConformanceWithDoc(tmp, `escaped-${tc.label}`, doc, [
+        { name: "health-escaped-ref", method: "health", params: {}, expect: "ok" },
+      ]);
 
-      const res = await runCmd(
-        [
-          "bun",
-          CONFORMANCE_BIN,
-          "--document",
-          docPath,
-          "--calls",
-          callsPath,
-          "--report",
-          reportPath,
-          "--",
-          "bun",
-          FIXTURE_CLI_PATH,
-        ],
-        {
-          env: { ...process.env, FIXTURE_DOC: docPath },
-        },
-      );
-
-      expect(res.exitCode).toBe(0);
-      expect(await Bun.file(reportPath).exists()).toBe(true);
-      const report = (await Bun.file(reportPath).json()) as {
-        ok: boolean;
-        calls: Array<{ name: string; ok: boolean }>;
-      };
-      expect(report.ok).toBe(true);
-      expect(report.calls).toEqual([
+      expect(run.exitCode).toBe(0);
+      expect(run.report.ok).toBe(true);
+      expect(run.report.probes.length).toBe(21);
+      expect(run.report.calls).toEqual([
         expect.objectContaining({ name: "health-escaped-ref", ok: true }),
       ]);
     }
 
     console.log(
-      "AC-7 escaped-ref observation: #/components/schemas/Health~1Reply and Health~01~1Reply~00 validated through real child (exit=0)",
+      "AC-8 escaped-ref observation: #/components/schemas/Health~1Reply and Health~01~1Reply~00 validated through real child (exit=0)",
     );
   }, 30_000);
+
+  test("enforces Draft-07 dependencies (array and schema forms) on health --calls", async () => {
+    const tmp = await createTempDir("rcg-conf-d07-deps-");
+    const healthCall = [{ name: "health-check", method: "health", params: {}, expect: "ok" }];
+
+    // 1. dependencies array form failing: {"ok": ["extra"]} against {"ok": true}
+    const depsArrayFail = await runConformanceWithDoc(
+      tmp,
+      "deps-array-fail",
+      makeHealthDoc(
+        {
+          type: "object",
+          properties: { ok: { type: "boolean" }, extra: { type: "integer" } },
+          dependencies: { ok: ["extra"] },
+        },
+        "Array dependencies missing extra.",
+      ),
+      healthCall,
+    );
+    expect(depsArrayFail.exitCode).toBe(1);
+    expect(depsArrayFail.report.ok).toBe(false);
+    expect(depsArrayFail.report.probes.length).toBe(21);
+    expect(depsArrayFail.report.calls.length).toBe(1);
+    expect(depsArrayFail.report.calls[0]?.ok).toBe(false);
+    expect(depsArrayFail.report.calls[0]?.outcome).toBe("result");
+    expect(depsArrayFail.report.calls[0]?.detail).toContain("<root>");
+    expect(depsArrayFail.report.calls[0]?.detail).toContain("dependencies");
+
+    // 2. dependencies array form passing: {"ok": ["ok"]} against {"ok": true}
+    const depsArrayPass = await runConformanceWithDoc(
+      tmp,
+      "deps-array-pass",
+      makeHealthDoc(
+        {
+          type: "object",
+          properties: { ok: { type: "boolean" }, extra: { type: "integer" } },
+          dependencies: { ok: ["ok"] },
+        },
+        "Array dependencies satisfied.",
+      ),
+      healthCall,
+    );
+    expect(depsArrayPass.exitCode).toBe(0);
+    expect(depsArrayPass.report.ok).toBe(true);
+    expect(depsArrayPass.report.probes.length).toBe(21);
+    expect(depsArrayPass.report.calls[0]?.ok).toBe(true);
+
+    // 3. dependencies schema form failing: {"ok": {"required": ["extra"]}} against {"ok": true}
+    const depsSchemaFail = await runConformanceWithDoc(
+      tmp,
+      "deps-schema-fail",
+      makeHealthDoc(
+        {
+          type: "object",
+          properties: { ok: { type: "boolean" }, extra: { type: "string" } },
+          dependencies: { ok: { required: ["extra"] } },
+        },
+        "Schema dependencies missing extra.",
+      ),
+      healthCall,
+    );
+    expect(depsSchemaFail.exitCode).toBe(1);
+    expect(depsSchemaFail.report.ok).toBe(false);
+    expect(depsSchemaFail.report.probes.length).toBe(21);
+    expect(depsSchemaFail.report.calls[0]?.ok).toBe(false);
+
+    console.log(
+      "AC-8 dependencies observation: array-missing=exit(1,detail=dependencies) array-satisfied=exit(0) schema-missing=exit(1) probes=21/21",
+    );
+  }, 60_000);
+
+  test("enforces Draft-07 if/then/else, not, and typeless schemas on health --calls", async () => {
+    const tmp = await createTempDir("rcg-conf-d07-cond-");
+    const healthCall = [{ name: "health-check", method: "health", params: {}, expect: "ok" }];
+
+    // 1. if/then satisfied: if {"required":["ok"]} then {"required":["ok"]} -> exit 0, 21 probes
+    const ifThenPass = await runConformanceWithDoc(
+      tmp,
+      "if-then-pass",
+      makeHealthDoc(
+        JSON.parse(
+          '{"type":"object","properties":{"ok":{"type":"boolean"}},"if":{"required":["ok"]},"then":{"required":["ok"]}}',
+        ),
+        "Conditional if/then satisfied.",
+      ),
+      healthCall,
+    );
+    expect(ifThenPass.exitCode).toBe(0);
+    expect(ifThenPass.report.ok).toBe(true);
+    expect(ifThenPass.report.probes.length).toBe(21);
+    expect(ifThenPass.report.calls.length).toBe(1);
+    expect(ifThenPass.report.calls[0]?.ok).toBe(true);
+
+    // 2. if/then violated and if/else violated -> exit 1 with all 21 probes recorded
+    const ifThenFail = await runConformanceWithDoc(
+      tmp,
+      "if-then-fail",
+      makeHealthDoc(
+        JSON.parse(
+          '{"type":"object","properties":{"ok":{"type":"boolean"},"extra":{"type":"string"}},"if":{"required":["ok"]},"then":{"required":["extra"]}}',
+        ),
+        "Conditional if/then violated.",
+      ),
+      healthCall,
+    );
+    expect(ifThenFail.exitCode).toBe(1);
+    expect(ifThenFail.report.probes.length).toBe(21);
+    expect(ifThenFail.report.calls[0]?.ok).toBe(false);
+
+    const ifElseFail = await runConformanceWithDoc(
+      tmp,
+      "if-else-fail",
+      makeHealthDoc(
+        JSON.parse(
+          '{"type":"object","properties":{"ok":{"type":"boolean"}},"if":{"required":["absent"]},"then":{"required":["ok"]},"else":{"required":["mustExist"]}}',
+        ),
+        "Conditional if/else violated.",
+      ),
+      healthCall,
+    );
+    expect(ifElseFail.exitCode).toBe(1);
+    expect(ifElseFail.report.probes.length).toBe(21);
+    expect(ifElseFail.report.calls[0]?.ok).toBe(false);
+
+    // 3. not violated: {"type":"object","not":{"required":["ok"]}} -> exit 1
+    const notFail = await runConformanceWithDoc(
+      tmp,
+      "not-fail",
+      makeHealthDoc(
+        {
+          type: "object",
+          not: { required: ["ok"] },
+        },
+        "Negated schema fails health reply.",
+      ),
+      healthCall,
+    );
+    expect(notFail.exitCode).toBe(1);
+    expect(notFail.report.probes.length).toBe(21);
+    expect(notFail.report.calls[0]?.ok).toBe(false);
+
+    // 4. schema with no type: {"properties":{"ok":{"type":"string"}},"required":["ok"]} -> exit 1
+    const typelessFail = await runConformanceWithDoc(
+      tmp,
+      "typeless-fail",
+      makeHealthDoc(
+        {
+          properties: { ok: { type: "string" } },
+          required: ["ok"],
+        },
+        "Typeless schema fails boolean ok.",
+      ),
+      healthCall,
+    );
+    expect(typelessFail.exitCode).toBe(1);
+    expect(typelessFail.report.probes.length).toBe(21);
+    expect(typelessFail.report.calls[0]?.ok).toBe(false);
+    expect(typelessFail.report.calls[0]?.detail).toContain("/ok");
+
+    console.log(
+      "AC-8 conditional/not/typeless observation: if/then(pass=0,fail=1) if/else(fail=1) not(fail=1) typeless(fail=1) probes=21/21",
+    );
+  }, 60_000);
+
+  test("enforces remaining Draft-07 keywords (required absent from properties, patternProperties+additionalProperties, const/enum objects/arrays, u-flag pattern, recursive $ref) and ignores annotations (default, format)", async () => {
+    const tmp = await createTempDir("rcg-conf-d07-more-");
+    const healthCall = [{ name: "health-check", method: "health", params: {}, expect: "ok" }];
+
+    // 1. required naming a member absent from properties -> exit 1
+    const reqAbsent = await runConformanceWithDoc(
+      tmp,
+      "req-absent",
+      makeHealthDoc(
+        {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok", "undeclaredMember"],
+        },
+        "Required member absent from properties.",
+      ),
+      healthCall,
+    );
+    expect(reqAbsent.exitCode).toBe(1);
+    expect(reqAbsent.report.calls[0]?.ok).toBe(false);
+    expect(reqAbsent.report.calls[0]?.detail).toContain("undeclaredMember");
+
+    // 2. default annotation never stands in for a missing required member -> exit 1
+    const defaultNoFill = await runConformanceWithDoc(
+      tmp,
+      "default-no-fill",
+      makeHealthDoc(
+        {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            extra: { type: "string", default: "fallback" },
+          },
+          required: ["ok", "extra"],
+        },
+        "Default must not satisfy missing required member.",
+      ),
+      healthCall,
+    );
+    expect(defaultNoFill.exitCode).toBe(1);
+    expect(defaultNoFill.report.calls[0]?.ok).toBe(false);
+    expect(defaultNoFill.report.calls[0]?.detail).toContain("extra");
+
+    // 3. format annotation is not asserted (email, uri-reference) -> exit 0
+    const formatDoc = makePreflightDoc(
+      [
+        { name: "mail", schema: { type: "string" }, required: true },
+        { name: "ref", schema: { type: "string" }, required: true },
+      ],
+      {
+        type: "object",
+        properties: {
+          mail: { type: "string", format: "email" },
+          ref: { type: "string", format: "uri-reference" },
+        },
+        required: ["mail", "ref"],
+      },
+      "Format annotations are not asserted.",
+    );
+    const formatRun = await runConformanceWithDoc(tmp, "format-not-asserted", formatDoc, [
+      {
+        name: "format-ignored",
+        method: "preflight.check",
+        params: { mail: "not-an-email", ref: "not a valid uri :///" },
+        expect: "ok",
+      },
+    ]);
+    expect(formatRun.exitCode).toBe(0);
+    expect(formatRun.report.calls[0]?.ok).toBe(true);
+
+    // 4. patternProperties beside an additionalProperties schema
+    const patternPropsDoc = makePreflightDoc(
+      [{ name: "bag", schema: { type: "object" }, required: true }],
+      {
+        type: "object",
+        properties: {
+          bag: {
+            type: "object",
+            patternProperties: { "^x-": { type: "integer" } },
+            additionalProperties: { type: "string" },
+          },
+        },
+        required: ["bag"],
+      },
+      "patternProperties beside additionalProperties schema.",
+    );
+    const ppPass = await runConformanceWithDoc(tmp, "pp-pass", patternPropsDoc, [
+      {
+        name: "pp-ok",
+        method: "preflight.check",
+        params: { bag: { "x-count": 7, note: "hello" } },
+        expect: "ok",
+      },
+    ]);
+    expect(ppPass.exitCode).toBe(0);
+    const ppFailPattern = await runConformanceWithDoc(tmp, "pp-fail-pattern", patternPropsDoc, [
+      {
+        name: "pp-bad-int",
+        method: "preflight.check",
+        params: { bag: { "x-count": "not-int", note: "hello" } },
+        expect: "ok",
+      },
+    ]);
+    expect(ppFailPattern.exitCode).toBe(1);
+    expect(ppFailPattern.report.calls[0]?.ok).toBe(false);
+    const ppFailAdditional = await runConformanceWithDoc(
+      tmp,
+      "pp-fail-additional",
+      patternPropsDoc,
+      [
+        {
+          name: "pp-bad-additional",
+          method: "preflight.check",
+          params: { bag: { "x-count": 7, note: 123 } },
+          expect: "ok",
+        },
+      ],
+    );
+    expect(ppFailAdditional.exitCode).toBe(1);
+    expect(ppFailAdditional.report.calls[0]?.ok).toBe(false);
+
+    // 5. const and enum holding objects or arrays
+    const constEnumDoc = makePreflightDoc(
+      [
+        { name: "obj", schema: {}, required: true },
+        { name: "choice", schema: {}, required: true },
+      ],
+      {
+        type: "object",
+        properties: {
+          obj: { const: { a: 1, b: [2, 3] } },
+          choice: { enum: [[1, 2], { k: "v" }] },
+        },
+        required: ["obj", "choice"],
+      },
+      "const and enum holding objects and arrays.",
+    );
+    const cePass = await runConformanceWithDoc(tmp, "ce-pass", constEnumDoc, [
+      {
+        name: "ce-ok",
+        method: "preflight.check",
+        params: { obj: { b: [2, 3], a: 1 }, choice: { k: "v" } },
+        expect: "ok",
+      },
+    ]);
+    expect(cePass.exitCode).toBe(0);
+    const ceFail = await runConformanceWithDoc(tmp, "ce-fail", constEnumDoc, [
+      {
+        name: "ce-bad",
+        method: "preflight.check",
+        params: { obj: { a: 1, b: [2, 4] }, choice: [1, 3] },
+        expect: "ok",
+      },
+    ]);
+    expect(ceFail.exitCode).toBe(1);
+    expect(ceFail.report.calls[0]?.ok).toBe(false);
+
+    // 6. pattern with the u flag (Unicode category \p{L})
+    const unicodePatternDoc = makePreflightDoc(
+      [{ name: "word", schema: { type: "string" }, required: true }],
+      {
+        type: "object",
+        properties: {
+          word: { type: "string", pattern: "^\\p{L}+$" },
+        },
+        required: ["word"],
+      },
+      "pattern compiled with u flag.",
+    );
+    const uPass = await runConformanceWithDoc(tmp, "u-pass", unicodePatternDoc, [
+      {
+        name: "u-ok",
+        method: "preflight.check",
+        params: { word: "café" },
+        expect: "ok",
+      },
+    ]);
+    expect(uPass.exitCode).toBe(0);
+    const uFail = await runConformanceWithDoc(tmp, "u-fail", unicodePatternDoc, [
+      {
+        name: "u-bad",
+        method: "preflight.check",
+        params: { word: "abc123" },
+        expect: "ok",
+      },
+    ]);
+    expect(uFail.exitCode).toBe(1);
+    expect(uFail.report.calls[0]?.ok).toBe(false);
+
+    // 7. recursive $ref resolved directly via #/components/schemas/TreeNode
+    const recursiveDoc = makePreflightDoc(
+      [{ name: "tree", schema: {}, required: true }],
+      {
+        type: "object",
+        properties: {
+          tree: { $ref: "#/components/schemas/TreeNode" },
+        },
+        required: ["tree"],
+      },
+      "Recursive component schema ref.",
+      {
+        TreeNode: {
+          type: "object",
+          properties: {
+            label: { type: "string" },
+            next: { $ref: "#/components/schemas/TreeNode" },
+          },
+          required: ["label"],
+          additionalProperties: false,
+        },
+      },
+    );
+    const recPass = await runConformanceWithDoc(tmp, "rec-pass", recursiveDoc, [
+      {
+        name: "rec-ok",
+        method: "preflight.check",
+        params: { tree: { label: "r", next: { label: "c1", next: { label: "c2" } } } },
+        expect: "ok",
+      },
+    ]);
+    expect(recPass.exitCode).toBe(0);
+    const recFail = await runConformanceWithDoc(tmp, "rec-fail", recursiveDoc, [
+      {
+        name: "rec-bad",
+        method: "preflight.check",
+        params: { tree: { label: "r", next: { label: "c1", next: { label: 42 } } } },
+        expect: "ok",
+      },
+    ]);
+    expect(recFail.exitCode).toBe(1);
+    expect(recFail.report.calls[0]?.ok).toBe(false);
+    expect(recFail.report.calls[0]?.detail).toContain("/received/tree/next/next/label");
+
+    console.log(
+      "AC-8 extended Draft-07 observation: required-absent=1 default-no-fill=1 format-ignored=0 patternProperties+additionalProperties=enforced const/enum-deep=enforced pattern-u=enforced recursive-ref=enforced",
+    );
+  }, 90_000);
+
+  test("never leaks a failing reply canary value into --report, stdout, or stderr during --calls", async () => {
+    const tmp = await createTempDir("rcg-conf-canary-");
+    const canary = "CANARY_AC8_SECRET_9f3c7e1a";
+
+    const doc = makePreflightDoc(
+      [
+        { name: "badType", schema: { type: "string" }, required: true },
+        { name: "badPattern", schema: { type: "string" }, required: true },
+        { name: "badConst", schema: { type: "string" }, required: true },
+        { name: "badEnum", schema: { type: "string" }, required: true },
+        { name: "badMinLen", schema: { type: "string" }, required: true },
+      ],
+      {
+        type: "object",
+        properties: {
+          badType: { type: "integer" },
+          badPattern: { type: "string", pattern: "^[0-9]+$" },
+          badConst: { const: "expected-const" },
+          badEnum: { enum: ["alpha", "beta"] },
+          badMinLen: { type: "string", minLength: 128 },
+        },
+        required: ["badType", "badPattern", "badConst", "badEnum", "badMinLen"],
+      },
+      "Canary non-leak check across failing result schema keywords.",
+    );
+
+    const run = await runConformanceWithDoc(tmp, "canary-check", doc, [
+      {
+        name: "canary-echo",
+        method: "preflight.check",
+        params: {
+          badType: canary,
+          badPattern: canary,
+          badConst: canary,
+          badEnum: canary,
+          badMinLen: canary,
+        },
+        expect: "ok",
+      },
+    ]);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.report.ok).toBe(false);
+    expect(run.report.probes.length).toBe(21);
+    expect(run.report.calls.length).toBe(1);
+    expect(run.report.calls[0]?.ok).toBe(false);
+    expect(run.report.calls[0]?.detail).toContain("/received/badType");
+    expect(run.report.calls[0]?.detail).toContain("/received/badPattern");
+    expect(run.report.calls[0]?.detail).toContain("/received/badConst");
+    expect(run.report.calls[0]?.detail).toContain("/received/badEnum");
+    expect(run.report.calls[0]?.detail).toContain("/received/badMinLen");
+
+    expect(run.reportText).not.toContain(canary);
+    expect(run.stdout).not.toContain(canary);
+    expect(run.stderr).not.toContain(canary);
+
+    console.log(
+      `AC-8 canary observation: failing preflight.check reply exit=1 canary-in-report=0 canary-in-stdout=0 canary-in-stderr=0 report-bytes=${run.reportText.length}`,
+    );
+  }, 30_000);
+
+  test("pins ajv 8.20.0 in package.json and removes z.fromJSONSchema and Zod rewriter from conformance.ts and index.ts", async () => {
+    const pkg = (await Bun.file(path.join(PACKAGE_ROOT, "package.json")).json()) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(pkg.dependencies?.ajv).toBe("8.20.0");
+    expect(pkg.dependencies?.zod).toBeDefined();
+
+    const conformanceSrc = await Bun.file(CONFORMANCE_BIN).text();
+    expect(conformanceSrc).not.toContain("z.fromJSONSchema");
+    expect(conformanceSrc).not.toContain("compileOpenRpcSchemaToZod");
+    expect(conformanceSrc).not.toContain("rewriteSchemaNodeForZod");
+    expect(conformanceSrc).not.toContain("escapeJsonPointerSegment");
+
+    expect(Object.hasOwn(rexCodegenIndex, "compileOpenRpcSchemaToZod")).toBe(false);
+
+    console.log(
+      `AC-8 dependency observation: packages/rex-codegen/package.json dependencies.ajv=${pkg.dependencies?.ajv} dependencies.zod=${pkg.dependencies?.zod} z.fromJSONSchema-refs=0`,
+    );
+  });
 });

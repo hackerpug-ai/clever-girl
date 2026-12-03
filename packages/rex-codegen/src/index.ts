@@ -7,7 +7,6 @@ export {
   type ConformanceProbeResult,
   type ConformanceReport,
   type ConformanceUndeclaredCode,
-  compileOpenRpcSchemaToZod,
   parseConformanceCliArgs,
   runConformance,
 } from "./conformance.ts";

@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import Ajv, { type ErrorObject as AjvErrorObject, type ValidateFunction } from "ajv";
 import { z } from "zod";
 import {
   CLI_OWNED_ERROR_CODE_LIST,
@@ -9,8 +10,6 @@ import {
   STANDARD_JSONRPC_ERROR_CODES,
 } from "./model.ts";
 import {
-  type JsonSchema,
-  parseComponentRef,
   parseOpenRpcJson,
   type ResolvedMethodObject,
   type ResolvedOpenRpcDocument,
@@ -51,7 +50,7 @@ export type ConformanceCallResult = {
   readonly name: string;
   readonly method: string;
   readonly ok: boolean;
-  readonly outcome: "result" | "error" | "protocol_failure";
+  readonly outcome: "result" | "error" | "protocol_failure" | "schema_error";
   readonly code?: number;
   readonly undeclared?: boolean;
   readonly detail?: string;
@@ -127,116 +126,21 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
-const SINGLE_SCHEMA_KEYWORDS = new Set([
-  "additionalItems",
-  "contains",
-  "additionalProperties",
-  "propertyNames",
-  "if",
-  "then",
-  "else",
-  "not",
-]);
+type CompiledResultValidator =
+  | { readonly ok: true; readonly validate: ValidateFunction }
+  | { readonly ok: false; readonly detail: string };
 
-const SCHEMA_ARRAY_KEYWORDS = new Set(["allOf", "anyOf", "oneOf"]);
-
-const SCHEMA_MAP_KEYWORDS = new Set(["properties", "patternProperties"]);
-
-function defineOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function escapeJsonPointerSegment(segment: string): string {
-  return segment.replace(/~/g, "~0").replace(/\//g, "~1");
-}
-
-function rewriteSchemaNodeForZod(schema: unknown): unknown {
-  if (!isPlainObject(schema)) {
-    return schema;
+function formatAjvErrors(errors: readonly AjvErrorObject[] | null | undefined): string {
+  if (!errors || errors.length === 0) {
+    return "result failed schema validation";
   }
-  const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(schema)) {
-    if (key === "$schema") continue;
-    if (key === "$ref" && typeof val === "string") {
-      const parsed = parseComponentRef(val);
-      if (parsed !== null && parsed.kind === "schemas") {
-        defineOwnProperty(out, "$ref", `#/$defs/${escapeJsonPointerSegment(parsed.name)}`);
-        continue;
-      }
-    }
-    if (SINGLE_SCHEMA_KEYWORDS.has(key)) {
-      defineOwnProperty(out, key, rewriteSchemaNodeForZod(val));
-      continue;
-    }
-    if (SCHEMA_ARRAY_KEYWORDS.has(key) && Array.isArray(val)) {
-      defineOwnProperty(
-        out,
-        key,
-        val.map((entry) => rewriteSchemaNodeForZod(entry)),
-      );
-      continue;
-    }
-    if (key === "items") {
-      defineOwnProperty(
-        out,
-        key,
-        Array.isArray(val)
-          ? val.map((entry) => rewriteSchemaNodeForZod(entry))
-          : rewriteSchemaNodeForZod(val),
-      );
-      continue;
-    }
-    if (SCHEMA_MAP_KEYWORDS.has(key) && isPlainObject(val)) {
-      const mapOut: Record<string, unknown> = {};
-      for (const [propKey, propSchema] of Object.entries(val)) {
-        defineOwnProperty(mapOut, propKey, rewriteSchemaNodeForZod(propSchema));
-      }
-      defineOwnProperty(out, key, mapOut);
-      continue;
-    }
-    if (key === "dependencies" && isPlainObject(val)) {
-      const depsOut: Record<string, unknown> = {};
-      for (const [depKey, depVal] of Object.entries(val)) {
-        defineOwnProperty(
-          depsOut,
-          depKey,
-          Array.isArray(depVal) ? [...depVal] : rewriteSchemaNodeForZod(depVal),
-        );
-      }
-      defineOwnProperty(out, key, depsOut);
-      continue;
-    }
-    defineOwnProperty(out, key, val);
-  }
-  return out;
-}
-
-/**
- * Compiles a Draft-07 OpenRPC schema (with `#/components/schemas/<name>` refs) into a
- * runtime Zod validator using `z.fromJSONSchema`.
- */
-export function compileOpenRpcSchemaToZod(
-  schema: JsonSchema,
-  componentsSchemas: Readonly<Record<string, JsonSchema>> = {},
-): z.ZodType {
-  if (typeof schema === "boolean") {
-    return schema ? z.any() : z.never();
-  }
-  const rewritten = rewriteSchemaNodeForZod(schema) as Record<string, unknown>;
-  const defsEntries = Object.entries(componentsSchemas);
-  if (defsEntries.length > 0) {
-    const defs: Record<string, unknown> = {};
-    for (const [name, defSchema] of defsEntries) {
-      defineOwnProperty(defs, name, rewriteSchemaNodeForZod(defSchema));
-    }
-    defineOwnProperty(rewritten, "$defs", defs);
-  }
-  return z.fromJSONSchema(rewritten as Parameters<typeof z.fromJSONSchema>[0]);
+  return `result failed schema validation: ${errors
+    .map((err) => {
+      const loc = err.instancePath.length > 0 ? err.instancePath : "<root>";
+      const msg = err.message ?? "validation failed";
+      return `${loc}: ${msg} (${err.keyword})`;
+    })
+    .join("; ")}`;
 }
 
 function isPinnedCode(code: number): boolean {
@@ -667,7 +571,7 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
     recordProbe(probe.id, true, res.exitCode);
   }
 
-  // Optional --calls execution and Zod result-schema validation.
+  // Optional --calls execution and Ajv Draft-07 result-schema validation.
   const callResults: ConformanceCallResult[] = [];
   const undeclared: ConformanceUndeclaredCode[] = [];
   const methodStats = new Map<
@@ -677,7 +581,8 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
   const methodsByName = new Map<string, ResolvedMethodObject>(
     resolvedDocument.methods.map((m) => [m.name, m]),
   );
-  const compiledResultValidators = new Map<string, z.ZodType>();
+  const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: true });
+  const compiledResultValidators = new Map<string, CompiledResultValidator>();
 
   for (const method of resolvedDocument.methods) {
     methodStats.set(method.name, {
@@ -743,19 +648,40 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
       }
 
       if (check.hasResult) {
-        let validator = compiledResultValidators.get(spec.method);
-        if (validator === undefined) {
-          validator = compileOpenRpcSchemaToZod(
-            methodDef.result.schema,
-            resolvedDocument.components?.schemas ?? {},
-          );
-          compiledResultValidators.set(spec.method, validator);
+        let validatorEntry = compiledResultValidators.get(spec.method);
+        if (validatorEntry === undefined) {
+          try {
+            const validate = ajv.compile({
+              allOf: [methodDef.result.schema],
+              components: {
+                schemas: resolvedDocument.components?.schemas ?? {},
+              },
+            });
+            validatorEntry = { ok: true, validate };
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            validatorEntry = {
+              ok: false,
+              detail: `result schema compilation failed for method "${spec.method}": ${reason}`,
+            };
+          }
+          compiledResultValidators.set(spec.method, validatorEntry);
         }
-        const validated = validator.safeParse(check.result);
-        if (!validated.success) {
-          const detail = `result failed schema validation: ${validated.error.issues
-            .map((iss) => `${iss.path.join(".") || "<root>"}: ${iss.message}`)
-            .join("; ")}`;
+        if (!validatorEntry.ok) {
+          callResults.push({
+            name: callName,
+            method: spec.method,
+            ok: false,
+            outcome: "schema_error",
+            detail: validatorEntry.detail,
+            exitCode: res.exitCode,
+          });
+          failures.push(`call ${callName}: ${validatorEntry.detail}`);
+          continue;
+        }
+        const valid = validatorEntry.validate(check.result);
+        if (!valid) {
+          const detail = formatAjvErrors(validatorEntry.validate.errors);
           callResults.push({
             name: callName,
             method: spec.method,
