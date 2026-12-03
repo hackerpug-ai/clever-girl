@@ -1119,6 +1119,32 @@ function readOwnEnvEntry(env: Readonly<Record<string, unknown>>, name: string): 
   return { state: "present", value: raw };
 }
 
+function resolveUrl(
+  source: ResolvedValueSource,
+  env: Readonly<Record<string, unknown>>,
+  allowLoopbackHttp: boolean,
+  issues: ConfigRefusal[],
+): string {
+  if (source.kind === "value") {
+    return source.value;
+  }
+  const envUrl = readOwnEnvEntry(env, source.ref);
+  if (envUrl.state === "missing") {
+    issues.push(refusal("missing_env_var", "url"));
+    return "";
+  }
+  if (envUrl.state === "non_string") {
+    issues.push(refusal("invalid_url", "url"));
+    return "";
+  }
+  const check = validateDestinationUrl(envUrl.value, { allowLoopbackHttp });
+  if (check.ok) {
+    return check.url;
+  }
+  issues.push(refusal(check.code, "url"));
+  return "";
+}
+
 function resolveHeaderValues(
   sources: Readonly<Record<string, ResolvedHeaderSource>>,
   env: Readonly<Record<string, unknown>>,
@@ -1182,24 +1208,7 @@ export function resolveServiceRequestConfig(
     issues.push(refusal("tls_verification_disabled", "env.NODE_TLS_REJECT_UNAUTHORIZED"));
   }
 
-  let resolvedUrl = "";
-  if (validatedService.url.kind === "value") {
-    resolvedUrl = validatedService.url.value;
-  } else {
-    const envUrl = readOwnEnvEntry(env, validatedService.url.ref);
-    if (envUrl.state === "missing") {
-      issues.push(refusal("missing_env_var", "url"));
-    } else if (envUrl.state === "non_string") {
-      issues.push(refusal("invalid_url", "url"));
-    } else {
-      const check = validateDestinationUrl(envUrl.value, { allowLoopbackHttp });
-      if (check.ok) {
-        resolvedUrl = check.url;
-      } else {
-        issues.push(refusal(check.code, "url"));
-      }
-    }
-  }
+  const resolvedUrl = resolveUrl(validatedService.url, env, allowLoopbackHttp, issues);
 
   const headers = resolveHeaderValues(validatedService.headers, env, issues);
 
