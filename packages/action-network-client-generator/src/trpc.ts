@@ -34,7 +34,10 @@ export type TrpcRouterLike = {
 };
 
 export type InspectTrpcRouterOptions = {
-  /** Prefix for generated Rex action names, e.g. `identity` -> `identity_health`. */
+  /**
+   * Optional prefix placed in front of the operation segment (e.g. `identity` -> `identity_health`).
+   * The Lua generator still adds the service prefix in front of that to form the Rex action name.
+   */
   readonly actionPrefix?: string;
 };
 
