@@ -1,0 +1,262 @@
+{
+  "schema": "kb-prd-state/v1",
+  "prd": "imp-abstraction-translation-layer-rust-1796225683",
+  "home_branch": "improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust",
+  "pr_sequencing": false,
+  "concurrency": {
+    "max_running": 2,
+    "plan_ahead": 1
+  },
+  "sprints": [
+    {
+      "id": "imp-abstraction-translation-layer-rust-1796225683",
+      "number": 1,
+      "title": "Plan an abstraction of the translation layer in Rust as a build/verify/dev tool",
+      "dir": ".",
+      "depends_on": [],
+      "status": "in_progress",
+      "history": [
+        {
+          "status": "planned",
+          "at": "2026-12-03T07:33:42Z",
+          "by": "agent"
+        },
+        {
+          "status": "in_progress",
+          "at": "2026-12-03T07:39:59Z",
+          "by": "sprint_handoff register-implementer"
+        }
+      ],
+      "branch": null,
+      "pr": null,
+      "tasks": {
+        "TASK-01": {
+          "status": "landed",
+          "merge_sha": "f8403340ce85a1272e66fa2dd5d6a4878c50d4cc",
+          "attempts": [
+            {
+              "at": "2026-12-03T07:39:59.860148Z",
+              "kind": "implementer",
+              "ref": "9a7a8c3d-2b83-4b0c-908a-af57e47eac56",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T07:47:41.449606Z",
+              "kind": "implementer",
+              "ref": "cb510ddb-016c-48f2-bf0e-86b51e4a925f",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T08:22:44.195690Z",
+              "kind": "review_cycle",
+              "ref": "cb510ddb-016c-48f2-bf0e-86b51e4a925f:cycle-1",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T08:50:22.698195Z",
+              "kind": "implementer",
+              "ref": "477228e4-afee-4c35-bfd3-5f7736ddd38e",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T09:17:33.043857Z",
+              "kind": "review_cycle",
+              "ref": "477228e4-afee-4c35-bfd3-5f7736ddd38e:cycle-2",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T15:08:50.125695Z",
+              "kind": "review_cycle",
+              "ref": "477228e4-afee-4c35-bfd3-5f7736ddd38e:cycle-3",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T15:30:55.195980Z",
+              "kind": "implementer",
+              "ref": "43f752a3-5306-4f00-a3b8-7d0ce8e6ad32",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T15:59:52.545785Z",
+              "kind": "review_cycle",
+              "ref": "43f752a3-5306-4f00-a3b8-7d0ce8e6ad32:cycle-4",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T16:31:04.143584Z",
+              "kind": "review_cycle",
+              "ref": "43f752a3-5306-4f00-a3b8-7d0ce8e6ad32:cycle-5",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T17:31:04.237569Z",
+              "kind": "implementer",
+              "ref": "0eed1162-f7c8-4bba-8415-683ca5950063",
+              "by": "sprint_handoff register-implementer"
+            }
+          ],
+          "triage": [
+            {
+              "at": "2026-12-03T08:31:33.792311Z",
+              "route": "contract",
+              "reason": "AC-5 carries two contradictory mandatory clauses (T6 framing rule: -32600 always id null; error_code_table -32600: id null unless the request's id was valid) that TASK-01 cannot reconcile inside its write scope; plus three verify seams (AC-1 verify omits bun test, AC-2 verify is a bare binary that exits 127 pre-install, AC-4 leaves the definitions keyword unstated). Full verdict: .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-01/triage-1.json",
+              "by": "agent",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T08:48:45.754816Z",
+              "route": "revised",
+              "reason": "revise ask ask-1 published at d04bfc803af610baac9154c0a088e38e9d00ecc4",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T15:15:27.558981Z",
+              "route": "contract",
+              "reason": "Route contract holds because ask-1's revised TASK-01 AC-4 imposes two incompatible obligations on the pure-TypeScript reader: a concrete, bounded pattern rule (`new RegExp(p, \"u\")` plus refusing lookahead, lookbehind, and backreferences) alongside an unbounded universal oracle requiring the reader to reject every Draft-07 value that the external Go binary `openrpc-linter validate` 0.0.30 rejects (including internal Go `regexp/syntax` parser limits like `maxHeight=1000` on 999 capturing groups around `a+`), which forced two cycles of chasing Go RE2 internals in hand-written TypeScript (`F-TASK-01-7`) while already causing inverse false rejections (`^a{01001}$` and 1000 non-capturing groups). Revising TASK-01 should bound AC-4's pattern and differential contract (either to explicit documented regex rules plus the pinned differential corpus, or by authorizing a real RE2/linter validation mechanism) and simultaneously clarify the secondary AC-2/AC-3 boundary seam (`U-TASK-01-2`, where AC-2's positive-only test let a broken `^rpc\\.` rule pass while AC-3 caught it), without reopening any Round 1 ask-1 seams that are already closed and passing. Neither `world` (all tools and binaries run locally) nor `test` (all five frozen checks and all 77 tests exited 0 at `ab00f9f3`) holds. Full verdict: .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-01/triage-2.json",
+              "by": "agent",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T15:29:07.655445Z",
+              "route": "revised",
+              "reason": "revise ask ask-2 published at 82c61b3515f3af7a1405365525b485b0b9ea9f43",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T16:46:37.531134Z",
+              "route": "contract",
+              "reason": "Route contract holds because ask-2's TASK-01.md AC-4 both certified ab00f9f3's P5 scanner as already conformant (instructing the implementer to add only P2 and remove RE2_MAX_GROUP_DEPTH) and mandated an underspecified 'checks nothing else on patterns' P5 rule without defining exact-zero ({0}, {0,0}) versus unbounded ({0,}) repeat factors — so after Attempt 2 cleanly closed the unrelated Zod __proto__ bug (F-TASK-01-8), Attempt 3 blocked on F-TASK-01-9 (^((a{1000}){0}b){2}$) in untouched ab00f9f3 P5 code while all 5 checks, 78 tests, and AC-1/AC-2/AC-3/AC-5 passed. The next contract change on TASK-01 AC-4 must either (a) specify P5's exact quantifier-factor rules — matching Go regexp/syntax/parse.go:452-474 where {0}/{0,0} zero a subexpression's repeat contribution, {0,}/*/+/ ?/{0,1} have factor 1, and each atom's repeat contribution folds into its group max only after its trailing quantifier — while pinning ^((a{1000}){0}b){2}$ (pass) against ^((a{1000}){1}b){2}$ and ^((a{1000}){0,}b){2}$ (fail) and bounding non-rejection enforcement to the pinned positive controls (matching ask-2's false-accept stop-rule so adversarial regex edge cases cannot loop again), or (b) drop nested-repeat emulation from the pure-TS reader and enforce P1-P4 plus single-repeat <= 1000 alongside openrpc-linter validate; none of ask-1's, ask-2's, or F-TASK-01-8's closed seams need reopening. Neither world (all tools and binaries run locally) nor test (all five frozen checks and all 78 tests exited 0 at 664ce295, and openrpc.ts:1105 genuinely miscomputes the nested product as 2000) holds. Full verdict: .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-01/triage-3.json",
+              "by": "agent",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T17:30:19.562272Z",
+              "route": "revised",
+              "reason": "revise ask ask-3 published at da23b7207db5da5bcb9b2260ea1e0b31ad45086f",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ]
+        },
+        "TASK-02": {
+          "status": "pending",
+          "merge_sha": null
+        },
+        "TASK-03": {
+          "status": "pending",
+          "merge_sha": null
+        },
+        "TASK-04": {
+          "status": "pending",
+          "merge_sha": null
+        },
+        "TASK-05": {
+          "status": "pending",
+          "merge_sha": null
+        },
+        "TASK-06": {
+          "status": "pending",
+          "merge_sha": null
+        },
+        "TASK-07": {
+          "status": "pending",
+          "merge_sha": null
+        },
+        "TASK-08": {
+          "status": "pending",
+          "merge_sha": null
+        }
+      },
+      "questions": [
+        {
+          "qid": "q-01-01",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-01",
+          "role": "run",
+          "status": "withdrawn",
+          "asked_at": "2026-12-03T09:46:50-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": null,
+          "parked_at": null,
+          "resolved_at": "2026-12-03T09:47:35-07:00",
+          "category": null,
+          "resolution": {
+            "option": null,
+            "text_sha256": null,
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/q-01-01.json",
+            "reason": "re-asked as a limit question with the rung ladder's refusal quoted and an x-limit block",
+            "overturned": false,
+            "kind": "withdrawn",
+            "by": "t13s1"
+          },
+          "holds": null,
+          "delivered": null
+        },
+        {
+          "qid": "q-01-02",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-01",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-03T09:47:35-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "x-limit": {
+            "kind": "rewrites",
+            "work": "TASK-01",
+            "used": 2,
+            "limit": 2
+          },
+          "options": [
+            {
+              "id": "1",
+              "label": "Allow one more rewrite of the first task's contract, dropping the reader's nested-repeat check",
+              "why": "The planner rewrites the requirement so the reader no longer counts nested repeats by hand; it keeps its other pattern rules and a 1000 cap on any single repeat, and the linter reports nested-repeat errors. Then one implementer run and one review; on approval the other 7 tasks can start. You give up: the reader alone no longer refuses a pattern like (a{501}){2}; a module author gets that error from the linter instead. A later task could add the check back.",
+              "recommended": true,
+              "allow_replan": true
+            },
+            {
+              "id": "2",
+              "label": "Allow one more rewrite of the first task's contract, with the planner choosing how",
+              "why": "The planner picks between exact counting rules with pinned examples and dropping the check. If it keeps hand-written counting, review may find yet another edge case and the task could stall again at its attempt limit, needing your decision a fourth time.",
+              "recommended": false,
+              "allow_replan": true
+            },
+            {
+              "id": "3",
+              "label": "Allow no more rewrites: stop the first task here",
+              "why": "Nothing more is spent. The task stays unfinished with its work on its branch, the other 7 tasks cannot start, and the sprint ends blocked.",
+              "recommended": false
+            }
+          ],
+          "context": "Runner refusal, verbatim (rungs.py reset, kb-run-sprint): \"task TASK-01 already has two replans (round 2); the owner decides a third\" — repair: \"ask the owner and rerun with --owner-decision <the decision's reference>\". The refused work is a replan (a contract rewrite) of TASK-01; it has used 2 of its 2 rewrites. Goal of the task: build the strict reader that checks the OpenRPC documents (JSON descriptions of each module's methods) that the code generator reads. All 7 other tasks in this sprint build on it, so none can start until it lands. Problem: one requirement (AC-4) asks this TypeScript reader to refuse regular-expression patterns that the pinned OpenRPC linter (a Go program, @open-rpc/openrpc-linter 0.0.30) refuses. Copying Go's regex parser limits by hand has produced a new edge-case bug at almost every review. The first rewrite replaced 'match Go exactly' with five explicit rules; under those rules the third attempt found the reader wrongly refuses the valid pattern ^((a{1000}){0}b){2}$ because it miscounts a repeat of zero inside another repeat. Everything else passes: all five checks, 78 tests, the real linter on the three fixture documents, and eight earlier review findings are fixed. A fresh read-only reviewer judged the requirement, not the code, at fault and named two rewrites: (a) spell out the exact counting rule for nested repeats, including zero, with pinned pass/fail examples; (b) drop the nested-repeat check from the reader, keeping its other pattern rules plus a cap of 1000 on any single repeat count, and rely on the linter, which the task contract says runs on every module document in the tests, CI and the sprint's final check (I have not checked CI myself). Cost of a rewrite: one planner run, then one implementer run and one review, roughly one to two hours. The work so far stays on the task's branch either way. Details: work and task TASK-01; triage .kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-01/triage-3.json; last review cycle-5.verdict.json finding F-TASK-01-9 at commit 664ce295; earlier rewrites ask-1 (d04bfc8) and ask-2 (82c61b3).",
+          "recommendation": "1",
+          "forwarded_at": "2026-12-03T09:56:47-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-03T10:21:19-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "7853cde17d4b159c333363be6f417040b425b44b080af4267cf57ff91a7cb89d",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-02.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "Abstraction of the translation layer: one tool that reads any command-line program with a strongly typed interface and writes Rex Lua actions that match that interface and run the program through rex.exec.",
+            "gate_steps": [
+              "A maintainer can describe a service once — an OpenRPC document, … — and generate Rex Lua actions for it with the new rex-codegen package, run every generated action through an isolated Rex server against the pinned error table, and add a whole new module without touching the generator."
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        }
+      ]
+    }
+  ]
+}
