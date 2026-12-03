@@ -1119,6 +1119,36 @@ function readOwnEnvEntry(env: Readonly<Record<string, unknown>>, name: string): 
   return { state: "present", value: raw };
 }
 
+function resolveHeaderValues(
+  sources: Readonly<Record<string, ResolvedHeaderSource>>,
+  env: Readonly<Record<string, unknown>>,
+  issues: ConfigRefusal[],
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [name, source] of Object.entries(sources)) {
+    if (source.kind === "value") {
+      headers[name] = source.value;
+    } else {
+      const envHeader = readOwnEnvEntry(env, source.ref);
+      if (envHeader.state === "missing") {
+        if (!source.optional) {
+          issues.push(refusal("missing_env_var", `headers.${name}`));
+        }
+      } else if (envHeader.state === "non_string") {
+        issues.push(refusal("invalid_header_value", `headers.${name}`));
+      } else {
+        const err = validateHeaderValueString(envHeader.value);
+        if (err !== null) {
+          issues.push(refusal(err, `headers.${name}`));
+        } else {
+          headers[name] = envHeader.value;
+        }
+      }
+    }
+  }
+  return headers;
+}
+
 /**
  * Re-checks a validated service against the private strict validated-service
  * schema before any environment lookup, URL building or header handling, then
@@ -1171,28 +1201,7 @@ export function resolveServiceRequestConfig(
     }
   }
 
-  const headers: Record<string, string> = {};
-  for (const [name, source] of Object.entries(validatedService.headers)) {
-    if (source.kind === "value") {
-      headers[name] = source.value;
-    } else {
-      const envHeader = readOwnEnvEntry(env, source.ref);
-      if (envHeader.state === "missing") {
-        if (!source.optional) {
-          issues.push(refusal("missing_env_var", `headers.${name}`));
-        }
-      } else if (envHeader.state === "non_string") {
-        issues.push(refusal("invalid_header_value", `headers.${name}`));
-      } else {
-        const err = validateHeaderValueString(envHeader.value);
-        if (err !== null) {
-          issues.push(refusal(err, `headers.${name}`));
-        } else {
-          headers[name] = envHeader.value;
-        }
-      }
-    }
-  }
+  const headers = resolveHeaderValues(validatedService.headers, env, issues);
 
   const authSource = resolveServiceAuthSource(validatedService, operation);
   if (authSource !== undefined) {
