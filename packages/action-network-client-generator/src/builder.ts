@@ -28,7 +28,10 @@ import { inspectTrpcRouter } from "./trpc.ts";
 export type BuildClientInput = {
   readonly config: CleverGirlConfigInput;
   readonly outDir: string;
-  /** When false, generate the Lua only and skip `bun build --compile`. */
+  /**
+   * When false, skip `bun build --compile`; entry files are still written and `binaries`
+   * lists the paths the programs would have.
+   */
   readonly compile?: boolean;
   /** Overrides the program path written into the Lua command. */
   readonly commandPath?: string;
@@ -192,11 +195,9 @@ async function compileProgram(
   outfile: string,
   target: string | undefined,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
-  const controller = new AbortController();
   const proc = Bun.spawn(resolveCompileArgs(entryPath, outfile, target), {
     stdout: "pipe",
     stderr: "pipe",
-    signal: controller.signal,
     timeout: MAX_COMPILE_MS,
   });
   const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);

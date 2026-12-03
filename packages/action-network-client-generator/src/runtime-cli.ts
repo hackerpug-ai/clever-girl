@@ -116,7 +116,7 @@ function parseInput(
 
 /**
  * Runs one call. `argv` defaults to `Bun.argv`; the recognized shape is
- * `[runtime, "call", uuid, operation]` (the `call` word is optional).
+ * `[runtime, entry, "call", uuid, operation]` (the `call` word is optional).
  */
 export async function runRuntimeProgram(
   spec: RuntimeProgramSpec,
