@@ -3568,6 +3568,7 @@ describe("TASK-09: Strip repeated reserved headers before duplicate-parameter ch
   function buildWidgetsHeaderDoc(spec: {
     readonly scope: "operation" | "path";
     readonly parameters: readonly Record<string, unknown>[];
+    readonly pathParameters?: readonly Record<string, unknown>[];
     readonly componentsParameters?: Record<string, Record<string, unknown>>;
   }): Record<string, unknown> {
     const doc = makeWidgetsRestWithErrorDoc();
@@ -3579,6 +3580,9 @@ describe("TASK-09: Strip repeated reserved headers before duplicate-parameter ch
     if (spec.scope === "path") {
       pathItem.parameters = spec.parameters;
     } else {
+      if (spec.pathParameters !== undefined) {
+        pathItem.parameters = spec.pathParameters;
+      }
       const getOp = pathItem.get as Record<string, unknown> | undefined;
       if (getOp === undefined) {
         throw new Error("Expected GET /widgets operation in makeWidgetsRestWithErrorDoc()");
@@ -3705,6 +3709,7 @@ describe("TASK-09: Strip repeated reserved headers before duplicate-parameter ch
   test("TASK-09 AC-3: repeated non-reserved headers remain refused in REST and trpcOpenApi modes", () => {
     const refusedCases: readonly {
       readonly id: string;
+      readonly pathParameters?: readonly Record<string, unknown>[];
       readonly parameters: readonly Record<string, unknown>[];
       readonly reservedHeaderNames?: readonly string[];
       readonly expectedName: string;
@@ -3734,11 +3739,24 @@ describe("TASK-09: Strip repeated reserved headers before duplicate-parameter ch
         reservedHeaderNames: ["X-Managed"],
         expectedName: "X-Trace-Id",
       },
+      {
+        id: "inherited-query-plus-op-x-foo-repeat",
+        pathParameters: [{ name: "limit", in: "query", schema: { type: "string" } }],
+        parameters: [
+          { name: "X-Foo", in: "header", schema: { type: "string" } },
+          { name: "x-foo", in: "header", schema: { type: "string" } },
+        ],
+        expectedName: "x-foo",
+      },
     ];
 
     for (const trpcOpenApi of [false, true] as const) {
       for (const c of refusedCases) {
-        const doc = buildWidgetsHeaderDoc({ scope: "operation", parameters: c.parameters });
+        const doc = buildWidgetsHeaderDoc({
+          scope: "operation",
+          parameters: c.parameters,
+          ...(c.pathParameters !== undefined ? { pathParameters: c.pathParameters } : {}),
+        });
         const err = expectTranslationError(() =>
           emitOpenRpc(
             { kind: "openapi", document: doc },
@@ -3757,7 +3775,7 @@ describe("TASK-09: Strip repeated reserved headers before duplicate-parameter ch
     }
 
     console.log(
-      `TASK-09 AC-3 observation: verified ${refusedCases.length} non-reserved duplicate-header cases refused with param_name_clash in both REST and trpcOpenApi modes (6/6 real OpenAPI document refusals)`,
+      `TASK-09 AC-3 observation: verified ${refusedCases.length} non-reserved duplicate-header cases (including inherited path query param forcing tRPC merge rewrite) refused with param_name_clash in both REST and trpcOpenApi modes (${refusedCases.length * 2}/${refusedCases.length * 2} real OpenAPI document refusals)`,
     );
   });
 });

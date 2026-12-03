@@ -722,11 +722,6 @@ export function unwrapTrpcOpenApiDocument(
     return { document: doc, trpcOperations };
   }
 
-  const normalizedStrippedHeaders =
-    strippedHeaders.size === 0
-      ? strippedHeaders
-      : new Set(Array.from(strippedHeaders, (header) => header.toLowerCase()));
-
   const components = isPlainObject(doc.components) ? doc.components : undefined;
   const schemasBucket =
     components !== undefined && isPlainObject(components.schemas) ? components.schemas : undefined;
@@ -821,7 +816,7 @@ export function unwrapTrpcOpenApiDocument(
           opParams,
           paramsBucket,
           opKey,
-          normalizedStrippedHeaders,
+          strippedHeaders,
         );
         if (verb === "get") {
           const siblingQueryOriginByName = new Map<string, "path" | "operation">();
