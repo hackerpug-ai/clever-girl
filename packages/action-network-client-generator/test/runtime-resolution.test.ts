@@ -12,10 +12,7 @@ import {
   validateConfig,
 } from "../src/index.ts";
 import { inspectTrpcRouter } from "../src/trpc.ts";
-
-function makeUuidV4(): string {
-  return crypto.randomUUID().toLowerCase();
-}
+import { makeUuidV4 } from "./e2e-helpers.ts";
 
 function makeEnvReadCounter(env: Readonly<Record<string, string | undefined>>): {
   readonly options: ResolveServiceRequestOptions;
