@@ -126,6 +126,226 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
+function defineOwnProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/**
+ * Copies a decoded JSON value into a null-prototype plain-object tree so Ajv evaluates
+ * property membership (required, properties, dependencies) strictly against own JSON members
+ * without changing Ajv's prescribed `{ strict: false, validateFormats: false, allErrors: true }` options.
+ */
+function toNullProtoJson(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => toNullProtoJson(item));
+  }
+  if (isPlainObject(value)) {
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(value)) {
+      defineOwnProp(out, key, toNullProtoJson(value[key]));
+    }
+    return out;
+  }
+  return value;
+}
+
+const SINGLE_CHILD_SCHEMA_KEYS = new Set([
+  "additionalItems",
+  "contains",
+  "additionalProperties",
+  "propertyNames",
+  "if",
+  "then",
+  "else",
+  "not",
+]);
+
+const SCHEMA_LIST_KEYS = new Set(["allOf", "anyOf", "oneOf"]);
+
+function mergePatternEntry(
+  patternMap: Record<string, unknown>,
+  patternKey: string,
+  schema: unknown,
+): void {
+  if (Object.hasOwn(patternMap, patternKey)) {
+    defineOwnProp(patternMap, patternKey, { allOf: [patternMap[patternKey], schema] });
+  } else {
+    defineOwnProp(patternMap, patternKey, schema);
+  }
+}
+
+/**
+ * Ajv 8.20.0's `allSchemaProperties` and `splitDependencies` silently drop the literal key
+ * `"__proto__"` from `properties`, `patternProperties`, and `dependencies`. This schema-node
+ * pass preserves those Draft-07 assertions as equivalent Ajv-safe constructs (`^__proto__$` in
+ * `patternProperties`, `(?:__proto__)` in `patternProperties`, and an `allOf` conditional for
+ * `dependencies["__proto__"]`) without altering `$ref`, `$schema`, or data keywords.
+ */
+function preserveProtoKeywordsInSchema(schema: unknown): unknown {
+  if (!isPlainObject(schema)) {
+    return schema;
+  }
+  const out: Record<string, unknown> = {};
+  let hoistedProtoProp: { present: boolean; schema: unknown } = {
+    present: false,
+    schema: undefined,
+  };
+  let patternMap: Record<string, unknown> | undefined;
+  let extraAllOf: unknown[] | undefined;
+
+  for (const key of Object.keys(schema)) {
+    const val = schema[key];
+    if (SINGLE_CHILD_SCHEMA_KEYS.has(key)) {
+      defineOwnProp(out, key, preserveProtoKeywordsInSchema(val));
+      continue;
+    }
+    if (SCHEMA_LIST_KEYS.has(key) && Array.isArray(val)) {
+      defineOwnProp(
+        out,
+        key,
+        val.map((entry) => preserveProtoKeywordsInSchema(entry)),
+      );
+      continue;
+    }
+    if (key === "items") {
+      defineOwnProp(
+        out,
+        key,
+        Array.isArray(val)
+          ? val.map((entry) => preserveProtoKeywordsInSchema(entry))
+          : preserveProtoKeywordsInSchema(val),
+      );
+      continue;
+    }
+    if (key === "properties" && isPlainObject(val)) {
+      const propsOut: Record<string, unknown> = {};
+      for (const propKey of Object.keys(val)) {
+        const normalizedProp = preserveProtoKeywordsInSchema(val[propKey]);
+        if (propKey === "__proto__") {
+          hoistedProtoProp = { present: true, schema: normalizedProp };
+        } else {
+          defineOwnProp(propsOut, propKey, normalizedProp);
+        }
+      }
+      defineOwnProp(out, key, propsOut);
+      continue;
+    }
+    if (key === "patternProperties" && isPlainObject(val)) {
+      patternMap = {};
+      for (const patKey of Object.keys(val)) {
+        const normalizedPat = preserveProtoKeywordsInSchema(val[patKey]);
+        if (patKey === "__proto__") {
+          mergePatternEntry(patternMap, "(?:__proto__)", normalizedPat);
+        } else {
+          mergePatternEntry(patternMap, patKey, normalizedPat);
+        }
+      }
+      continue;
+    }
+    if (key === "dependencies" && isPlainObject(val)) {
+      const depsOut: Record<string, unknown> = {};
+      for (const depKey of Object.keys(val)) {
+        const depVal = val[depKey];
+        if (depKey === "__proto__") {
+          if (Array.isArray(depVal)) {
+            if (depVal.length > 0) {
+              const cond: Record<string, unknown> = {
+                if: { type: "object", required: ["__proto__"] },
+              };
+              defineOwnProp(cond, "then", { required: [...depVal] });
+              extraAllOf = [...(extraAllOf ?? []), cond];
+            }
+          } else {
+            const cond: Record<string, unknown> = {
+              if: { type: "object", required: ["__proto__"] },
+            };
+            defineOwnProp(cond, "then", preserveProtoKeywordsInSchema(depVal));
+            extraAllOf = [...(extraAllOf ?? []), cond];
+          }
+        } else {
+          defineOwnProp(
+            depsOut,
+            depKey,
+            Array.isArray(depVal) ? [...depVal] : preserveProtoKeywordsInSchema(depVal),
+          );
+        }
+      }
+      defineOwnProp(out, key, depsOut);
+      continue;
+    }
+    defineOwnProp(out, key, val);
+  }
+
+  if (hoistedProtoProp.present) {
+    patternMap = patternMap ?? {};
+    mergePatternEntry(patternMap, "^__proto__$", hoistedProtoProp.schema);
+  }
+  if (patternMap !== undefined) {
+    defineOwnProp(out, "patternProperties", patternMap);
+  }
+  if (extraAllOf !== undefined) {
+    const existing = Array.isArray(out.allOf) ? out.allOf : [];
+    defineOwnProp(out, "allOf", [...existing, ...extraAllOf]);
+  }
+  return out;
+}
+
+function normalizeComponentSchemas(
+  schemas: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (schemas === undefined) return out;
+  for (const name of Object.keys(schemas)) {
+    defineOwnProp(out, name, preserveProtoKeywordsInSchema(schemas[name]));
+  }
+  return out;
+}
+
+function createDraft07Ajv(): Ajv {
+  const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: true });
+  // Replace Ajv's fast-deep-equal-backed keywords with own-property/null-prototype-safe
+  // Draft-07 deep equality (fast-deep-equal checks `.constructor` and calls `.valueOf()`).
+  ajv.removeKeyword("const");
+  ajv.addKeyword({
+    keyword: "const",
+    validate(schema: unknown, data: unknown) {
+      return deepEqual(data, schema);
+    },
+    error: { message: "must be equal to constant" },
+  });
+  ajv.removeKeyword("enum");
+  ajv.addKeyword({
+    keyword: "enum",
+    schemaType: "array",
+    validate(schema: unknown, data: unknown) {
+      return Array.isArray(schema) && schema.some((item) => deepEqual(data, item));
+    },
+    error: { message: "must be equal to one of the allowed values" },
+  });
+  ajv.removeKeyword("uniqueItems");
+  ajv.addKeyword({
+    keyword: "uniqueItems",
+    type: "array",
+    schemaType: "boolean",
+    validate(schema: unknown, data: unknown) {
+      if (schema !== true || !Array.isArray(data)) return true;
+      for (let i = 0; i < data.length; i += 1) {
+        for (let j = i + 1; j < data.length; j += 1) {
+          if (deepEqual(data[i], data[j])) return false;
+        }
+      }
+      return true;
+    },
+    error: { message: "must NOT have duplicate items" },
+  });
+  return ajv;
+}
+
 type CompiledResultValidator =
   | { readonly ok: true; readonly validate: ValidateFunction }
   | { readonly ok: false; readonly detail: string };
@@ -581,7 +801,10 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
   const methodsByName = new Map<string, ResolvedMethodObject>(
     resolvedDocument.methods.map((m) => [m.name, m]),
   );
-  const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: true });
+  const ajv = createDraft07Ajv();
+  const normalizedComponentSchemas = normalizeComponentSchemas(
+    resolvedDocument.components?.schemas,
+  );
   const compiledResultValidators = new Map<string, CompiledResultValidator>();
 
   for (const method of resolvedDocument.methods) {
@@ -652,9 +875,9 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
         if (validatorEntry === undefined) {
           try {
             const validate = ajv.compile({
-              allOf: [methodDef.result.schema],
+              allOf: [preserveProtoKeywordsInSchema(methodDef.result.schema)],
               components: {
-                schemas: resolvedDocument.components?.schemas ?? {},
+                schemas: normalizedComponentSchemas,
               },
             });
             validatorEntry = { ok: true, validate };
@@ -679,7 +902,7 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
           failures.push(`call ${callName}: ${validatorEntry.detail}`);
           continue;
         }
-        const valid = validatorEntry.validate(check.result);
+        const valid = validatorEntry.validate(toNullProtoJson(check.result));
         if (!valid) {
           const detail = formatAjvErrors(validatorEntry.validate.errors);
           callResults.push({

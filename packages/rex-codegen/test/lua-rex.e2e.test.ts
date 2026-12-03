@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, test as bunTest, describe, expect } from "bun:test";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -416,6 +416,8 @@ async function discoverFixtureDoc(docPath: string): Promise<unknown> {
   return parsed.result;
 }
 
+const test = bunTest.skipIf(luaToolSkip(REX_BIN));
+
 describe("AC-1: OpenRPC-to-action mapping, metadata, rex config check, verbatim results, determinism", () => {
   test("maps rpc.discover document, enforces action naming/metadata/categories, passes rex config check, returns verbatim results, and is byte-identical", async () => {
     const tmp = await createTempDir("rcg-ac1-");
@@ -507,8 +509,6 @@ describe("AC-1: OpenRPC-to-action mapping, metadata, rex config check, verbatim 
       expect(msg).toContain("foo.bar");
       expect(msg).toContain("foo_bar");
     }
-
-    if (luaToolSkip(REX_BIN)) return;
 
     const luaPath = path.join(tmp, "actions.lua");
     await writeFile(luaPath, lua1, "utf8");
@@ -652,8 +652,6 @@ describe("AC-2: Request encoding, null refusal, empty table schema disambiguatio
     // No HTTP verbs/paths in emitted Lua argv.
     expect(unbLua).not.toContain('"/bind"');
     expect(unbLua).not.toContain('"POST"');
-
-    if (luaToolSkip(REX_BIN)) return;
 
     const unbPath = path.join(tmp, "unb.lua");
     const bndPath = path.join(tmp, "bnd.lua");
@@ -813,7 +811,6 @@ describe("AC-3: Response checks and error code table mapping", () => {
     });
 
     const lua = generateRexLua([model, missingModel]);
-    if (luaToolSkip(REX_BIN)) return;
 
     const luaPath = path.join(tmp, "ac3.lua");
     await writeFile(luaPath, lua, "utf8");
@@ -959,7 +956,6 @@ describe("AC-4: Allowlisted error shape and zero canary leaks in Lua errors and 
     });
 
     const lua = generateRexLua([model]);
-    if (luaToolSkip(REX_BIN)) return;
 
     const luaPath = path.join(tmp, "ac4.lua");
     await writeFile(luaPath, lua, "utf8");
@@ -1039,7 +1035,6 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
     });
 
     const lua = generateRexLua([modelWithEnv]);
-    if (luaToolSkip(REX_BIN)) return;
 
     const luaPath = path.join(tmp, "ac5.lua");
     await writeFile(luaPath, lua, "utf8");
@@ -1645,8 +1640,6 @@ describe("AC-6: Argv runner, dash boundaries, key=value, byte escaper, and comma
     expect(lua).not.toMatch(/\\u[0-9a-fA-F]{4}/);
     expect(lua).toContain("\\195\\169");
     expect(lua).toContain("\\007");
-
-    if (luaToolSkip(REX_BIN)) return;
 
     const luaPath = path.join(luaDir, "argv.lua");
     await writeFile(luaPath, lua, "utf8");

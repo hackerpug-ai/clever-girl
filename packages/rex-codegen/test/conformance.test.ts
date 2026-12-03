@@ -1005,6 +1005,313 @@ describe("AC-8: Draft-07 result validation for --calls via Ajv 8.20.0", () => {
     );
   }, 30_000);
 
+  test("validates required, properties, and dependencies against own JSON properties only, rejecting inherited Object.prototype members (F-TASK-02-9)", async () => {
+    const tmp = await createTempDir("rcg-conf-ownprop-");
+    const healthCall = [{ name: "health-check", method: "health", params: {}, expect: "ok" }];
+
+    // 1. required: ["toString"] MUST fail on {"ok": true} (inherited Object.prototype.toString is absent from JSON).
+    const reqToString = await runConformanceWithDoc(
+      tmp,
+      "req-toString",
+      makeHealthDoc(
+        {
+          type: "object",
+          required: ["toString"],
+        },
+        "Requires own toString JSON member.",
+      ),
+      healthCall,
+    );
+    expect(reqToString.exitCode).toBe(1);
+    expect(reqToString.report.ok).toBe(false);
+    expect(reqToString.report.probes.length).toBe(21);
+    expect(reqToString.report.calls.length).toBe(1);
+    expect(reqToString.report.calls[0]?.ok).toBe(false);
+    expect(reqToString.report.calls[0]?.detail).toContain("<root>");
+    expect(reqToString.report.calls[0]?.detail).toContain("toString");
+
+    // 2. required with constructor, valueOf, hasOwnProperty, __proto__ MUST fail on {"ok": true}.
+    const reqProtoNames = await runConformanceWithDoc(
+      tmp,
+      "req-proto-names",
+      makeHealthDoc(
+        {
+          type: "object",
+          required: ["constructor", "valueOf", "hasOwnProperty", "__proto__"],
+        },
+        "Requires own prototype-named JSON members.",
+      ),
+      healthCall,
+    );
+    expect(reqProtoNames.exitCode).toBe(1);
+    expect(reqProtoNames.report.calls[0]?.ok).toBe(false);
+    expect(reqProtoNames.report.calls[0]?.detail).toContain("constructor");
+    expect(reqProtoNames.report.calls[0]?.detail).toContain("valueOf");
+    expect(reqProtoNames.report.calls[0]?.detail).toContain("hasOwnProperty");
+    expect(reqProtoNames.report.calls[0]?.detail).toContain("__proto__");
+
+    // 3. dependencies requiring inherited member name MUST fail on {"ok": true}.
+    const depsToString = await runConformanceWithDoc(
+      tmp,
+      "deps-toString",
+      makeHealthDoc(
+        {
+          type: "object",
+          dependencies: { ok: ["toString"] },
+        },
+        "Dependency requires own toString.",
+      ),
+      healthCall,
+    );
+    expect(depsToString.exitCode).toBe(1);
+    expect(depsToString.report.calls[0]?.ok).toBe(false);
+    expect(depsToString.report.calls[0]?.detail).toContain("dependencies");
+    expect(depsToString.report.calls[0]?.detail).toContain("toString");
+
+    // 4. Optional properties/dependencies mentioning inherited names MUST NOT trigger when absent.
+    const absentOptionalProto = await runConformanceWithDoc(
+      tmp,
+      "absent-opt-proto",
+      makeHealthDoc(
+        {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            toString: { type: "string" },
+          },
+          dependencies: { toString: ["extra"] },
+        },
+        "Absent toString property and dependency must not see Object.prototype.toString.",
+      ),
+      healthCall,
+    );
+    expect(absentOptionalProto.exitCode).toBe(0);
+    expect(absentOptionalProto.report.calls[0]?.ok).toBe(true);
+
+    // 5. Own JSON member named "toString" satisfies required: ["toString"].
+    const ownToStringDoc = makePreflightDoc(
+      [{ name: "obj", schema: { type: "object" }, required: true }],
+      {
+        type: "object",
+        properties: {
+          obj: {
+            type: "object",
+            properties: { toString: { type: "string" } },
+            required: ["toString"],
+          },
+        },
+        required: ["obj"],
+      },
+      "Own toString JSON member passes required and properties.",
+    );
+    const ownToStringPass = await runConformanceWithDoc(tmp, "own-toString-pass", ownToStringDoc, [
+      {
+        name: "own-toString",
+        method: "preflight.check",
+        params: { obj: { toString: "literal-string" } },
+        expect: "ok",
+      },
+    ]);
+    expect(ownToStringPass.exitCode).toBe(0);
+    expect(ownToStringPass.report.calls[0]?.ok).toBe(true);
+
+    console.log(
+      "AC-8 own-properties observation: required(toString/constructor/valueOf/hasOwnProperty/__proto__)=exit(1) dependencies(toString)=exit(1) absent-optional(toString)=exit(0) own-toString=exit(0)",
+    );
+  }, 60_000);
+
+  test("preserves literal __proto__ assertions in properties, component refs, dependencies, additionalProperties, const, and uniqueItems (F-TASK-02-10)", async () => {
+    const tmp = await createTempDir("rcg-conf-proto-prop-");
+
+    // 1. Exact reviewer trigger (no additionalProperties): own __proto__ string value under integer schema MUST fail alongside ordinary control key.
+    const protoOpenDoc = makePreflightDoc(
+      [{ name: "obj", schema: { type: "object" }, required: true }],
+      JSON.parse(
+        '{"type":"object","properties":{"obj":{"type":"object","properties":{"__proto__":{"type":"integer"},"control":{"type":"integer"}}}},"required":["obj"]}',
+      ),
+      "Literal __proto__ and control integer properties without additionalProperties.",
+    );
+    const protoOpenFail = await runConformanceWithDoc(tmp, "proto-open-fail", protoOpenDoc, [
+      {
+        name: "literal-key",
+        method: "preflight.check",
+        params: JSON.parse('{"obj":{"__proto__":"text"}}') as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "control-key",
+        method: "preflight.check",
+        params: { obj: { control: "text" } },
+        expect: "ok",
+      },
+    ]);
+    expect(protoOpenFail.exitCode).toBe(1);
+    expect(protoOpenFail.report.ok).toBe(false);
+    expect(protoOpenFail.report.probes.length).toBe(21);
+    expect(protoOpenFail.report.calls.length).toBe(2);
+    expect(protoOpenFail.report.calls[0]?.name).toBe("literal-key");
+    expect(protoOpenFail.report.calls[0]?.ok).toBe(false);
+    expect(protoOpenFail.report.calls[0]?.detail).toContain("/received/obj/__proto__");
+    expect(protoOpenFail.report.calls[0]?.detail).toContain("integer");
+    expect(protoOpenFail.report.calls[1]?.name).toBe("control-key");
+    expect(protoOpenFail.report.calls[1]?.ok).toBe(false);
+    expect(protoOpenFail.report.calls[1]?.detail).toContain("/received/obj/control");
+
+    // 2. With additionalProperties: false, valid own __proto__ integer passes and invalid string fails with type error (not additionalProperties).
+    const protoPropDoc = makePreflightDoc(
+      [{ name: "obj", schema: { type: "object" }, required: true }],
+      JSON.parse(
+        '{"type":"object","properties":{"obj":{"type":"object","properties":{"__proto__":{"type":"integer"},"control":{"type":"integer"}},"additionalProperties":false}},"required":["obj"]}',
+      ),
+      "Literal __proto__ and control integer properties with additionalProperties=false.",
+    );
+    const protoClosedFail = await runConformanceWithDoc(tmp, "proto-prop-fail", protoPropDoc, [
+      {
+        name: "literal-key",
+        method: "preflight.check",
+        params: JSON.parse('{"obj":{"__proto__":"text"}}') as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "control-key",
+        method: "preflight.check",
+        params: { obj: { control: "text" } },
+        expect: "ok",
+      },
+    ]);
+    expect(protoClosedFail.exitCode).toBe(1);
+    expect(protoClosedFail.report.calls[0]?.ok).toBe(false);
+    expect(protoClosedFail.report.calls[0]?.detail).toContain("/received/obj/__proto__");
+    expect(protoClosedFail.report.calls[0]?.detail).toContain("integer");
+    expect(protoClosedFail.report.calls[1]?.ok).toBe(false);
+    expect(protoClosedFail.report.calls[1]?.detail).toContain("/received/obj/control");
+
+    const protoPassRun = await runConformanceWithDoc(tmp, "proto-prop-pass", protoPropDoc, [
+      {
+        name: "literal-key-valid",
+        method: "preflight.check",
+        params: JSON.parse('{"obj":{"__proto__":7}}') as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "control-key-valid",
+        method: "preflight.check",
+        params: { obj: { control: 7 } },
+        expect: "ok",
+      },
+    ]);
+    expect(protoPassRun.exitCode).toBe(0);
+    expect(protoPassRun.report.ok).toBe(true);
+
+    // 3. Literal __proto__ property inside a referenced component schema (#/components/schemas/ProtoHolder).
+    const protoRefDoc = makePreflightDoc(
+      [{ name: "obj", schema: { type: "object" }, required: true }],
+      {
+        type: "object",
+        properties: {
+          obj: { $ref: "#/components/schemas/ProtoHolder" },
+        },
+        required: ["obj"],
+      },
+      "Component schema holding literal __proto__ property.",
+      {
+        ProtoHolder: JSON.parse(
+          '{"type":"object","properties":{"__proto__":{"type":"integer"}},"additionalProperties":false}',
+        ),
+      },
+    );
+    const protoRefFail = await runConformanceWithDoc(tmp, "proto-ref-fail", protoRefDoc, [
+      {
+        name: "ref-proto-bad",
+        method: "preflight.check",
+        params: JSON.parse('{"obj":{"__proto__":"bad"}}') as Record<string, unknown>,
+        expect: "ok",
+      },
+    ]);
+    expect(protoRefFail.exitCode).toBe(1);
+    expect(protoRefFail.report.calls[0]?.ok).toBe(false);
+    expect(protoRefFail.report.calls[0]?.detail).toContain("/received/obj/__proto__");
+
+    // 4. Literal __proto__ key in dependencies (array form) + valueOf in const + __proto__ in uniqueItems.
+    const protoDepsDoc = makePreflightDoc(
+      [{ name: "obj", schema: { type: "object" }, required: true }],
+      {
+        type: "object",
+        properties: {
+          obj: JSON.parse('{"type":"object","dependencies":{"__proto__":["extra"]}}'),
+        },
+        required: ["obj"],
+      },
+      "Dependencies keyed by literal __proto__.",
+    );
+    const protoDepsFail = await runConformanceWithDoc(tmp, "proto-deps-fail", protoDepsDoc, [
+      {
+        name: "proto-dep-missing",
+        method: "preflight.check",
+        params: JSON.parse('{"obj":{"__proto__":1}}') as Record<string, unknown>,
+        expect: "ok",
+      },
+    ]);
+    expect(protoDepsFail.exitCode).toBe(1);
+    expect(protoDepsFail.report.calls[0]?.ok).toBe(false);
+
+    const protoDepsPass = await runConformanceWithDoc(tmp, "proto-deps-pass", protoDepsDoc, [
+      {
+        name: "proto-dep-satisfied",
+        method: "preflight.check",
+        params: JSON.parse('{"obj":{"__proto__":1,"extra":true}}') as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "proto-dep-absent",
+        method: "preflight.check",
+        params: { obj: { other: 1 } },
+        expect: "ok",
+      },
+    ]);
+    expect(protoDepsPass.exitCode).toBe(0);
+
+    const specialEqualDoc = makePreflightDoc(
+      [
+        { name: "val", schema: {}, required: true },
+        { name: "tags", schema: { type: "array" }, required: true },
+      ],
+      {
+        type: "object",
+        properties: {
+          val: { const: { valueOf: 42 } },
+          tags: { type: "array", items: { type: "string" }, uniqueItems: true },
+        },
+        required: ["val", "tags"],
+      },
+      "const with valueOf key and uniqueItems with __proto__ entries.",
+    );
+    const specialPass = await runConformanceWithDoc(tmp, "special-eq-pass", specialEqualDoc, [
+      {
+        name: "special-ok",
+        method: "preflight.check",
+        params: { val: { valueOf: 42 }, tags: ["__proto__", "other"] },
+        expect: "ok",
+      },
+    ]);
+    expect(specialPass.exitCode).toBe(0);
+
+    const specialFail = await runConformanceWithDoc(tmp, "special-eq-fail", specialEqualDoc, [
+      {
+        name: "special-dupe-proto",
+        method: "preflight.check",
+        params: { val: { valueOf: 42 }, tags: ["__proto__", "__proto__"] },
+        expect: "ok",
+      },
+    ]);
+    expect(specialFail.exitCode).toBe(1);
+    expect(specialFail.report.calls[0]?.ok).toBe(false);
+
+    console.log(
+      "AC-8 literal-__proto__ observation: literal-key+control-key=both-fail(exit=1) valid-__proto__+additionalProperties=exit(0) ref-__proto__=exit(1) dependencies-__proto__=enforced const(valueOf)+uniqueItems(__proto__)=enforced",
+    );
+  }, 60_000);
+
   test("pins ajv 8.20.0 in package.json and removes z.fromJSONSchema and Zod rewriter from conformance.ts and index.ts", async () => {
     const pkg = (await Bun.file(path.join(PACKAGE_ROOT, "package.json")).json()) as {
       dependencies?: Record<string, string>;
