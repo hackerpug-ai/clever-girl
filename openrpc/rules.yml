@@ -17,9 +17,28 @@ rules:
   # Internal service and module OpenRPC documents do not require an info.license block.
   info-license:
     severity: ignore
-  # By-name params, which rex-method-contract requires, carry no ordering cost; Identity's bind has 6.
+  # By-name params, which rex-method-contract requires, carry no ordering cost; Identity's bind has 7.
   param-count-limit:
     severity: ignore
+  # {} is the empty schema: any JSON value. A module emits it when its source declares no
+  # result type (a tRPC procedure without .output()). Any other schema still needs a type or a
+  # composition keyword, as in recommended.
+  schema-type:
+    description: Schema should have a type (or a composition keyword like oneOf/anyOf/allOf/enum/const/$ref), or be the empty schema {}.
+    given: $..schema
+    severity: warn
+    then:
+      function: schema
+      functionOptions:
+        anyOf:
+          - required: [type]
+          - required: [oneOf]
+          - required: [anyOf]
+          - required: [allOf]
+          - required: [enum]
+          - required: [const]
+          - required: [$ref]
+          - maxProperties: 0
 
   rex-method-contract:
     description: Every Rex module method must declare summary, description, result, paramStructure by-name, boolean x-rex-mutating, and a non-rpc.* name.
