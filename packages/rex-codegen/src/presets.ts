@@ -105,6 +105,44 @@ function scopedLua(chunk: string): string {
   return `do end\n;(function()\n${chunk}\nend)()`;
 }
 
+const luaEscapes: Readonly<Record<string, string>> = {
+  a: "\x07",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+};
+
+function decodeLuaQuotedString(token: string): string {
+  return token.slice(1, -1).replace(/\\(\d{1,3}|\r\n|\n\r|[\s\S])/g, (_, escaped: string) => {
+    if (/^\d/.test(escaped)) return String.fromCharCode(Number(escaped));
+    if (escaped.startsWith("\r") || escaped.startsWith("\n")) return "\n";
+    return luaEscapes[escaped] ?? escaped;
+  });
+}
+
+export function* baseActionNames(source: string): Iterable<string> {
+  // Tokenize comments and complete strings first, so their contents never look like fields.
+  const tokens =
+    /(--)?\[(=*)\[([\s\S]*?)\]\2\]|--[^\r\n]*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[a-zA-Z_][a-zA-Z_0-9]*|==|[^ \t\n\r\v\f]/g;
+  let previous = "";
+  let beforePrevious = "";
+  for (const [token, , , longString] of source.matchAll(tokens)) {
+    if (token.startsWith("--")) continue;
+    if (beforePrevious === "name" && previous === "=") {
+      if (longString !== undefined) {
+        yield longString.replace(/\r\n|\n\r|\r/g, "\n").replace(/^\n/, "");
+      } else if (token.startsWith('"') || token.startsWith("'")) {
+        yield decodeLuaQuotedString(token);
+      }
+    }
+    beforePrevious = previous;
+    previous = token;
+  }
+}
+
 export function wrapBundle(parts: readonly string[], baseLua?: string): string {
   const base =
     baseLua === undefined

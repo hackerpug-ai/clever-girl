@@ -18,7 +18,7 @@ import {
   parseModuleResponse,
 } from "./module-protocol.ts";
 import { normalizeActionName } from "./plugins/rex-lua/index.ts";
-import { expandOutputs, type OutputJob, wrapBundle } from "./presets.ts";
+import { baseActionNames, expandOutputs, type OutputJob, wrapBundle } from "./presets.ts";
 import {
   combinePluginOutputs,
   createDefaultRegistry,
@@ -221,7 +221,17 @@ export function createGenerator() {
     if (job.config.preset === "bundle") {
       const parts = [];
       for (const id of job.ids) parts.push(await renderPlugins(modelsFor([id])));
-      return wrapBundle(parts, job.baseLua && (await Bun.file(job.baseLua).text()));
+      if (!job.baseLua) return wrapBundle(parts);
+      const baseLua = await Bun.file(job.baseLua).text();
+      for (const name of baseActionNames(baseLua)) {
+        const generated = seenNames.get(name);
+        if (generated !== undefined) {
+          throw new Error(
+            `${job.path}: Duplicate Rex action name "${name}" from ${job.baseLua} and ${generated}`,
+          );
+        }
+      }
+      return wrapBundle(parts, baseLua);
     }
     return renderPlugins(modelsFor(job.ids));
   }

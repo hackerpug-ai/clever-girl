@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdir, readdir, symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, lstat, mkdir, readdir, symlink } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { createGenerator } from "../src/engine.ts";
 import { openRpcToCliModel, parseOpenRpcJson } from "../src/index.ts";
 import {
@@ -285,6 +285,73 @@ preset_config.groups = { z = ["z", "a"], a = ["a"] }
   30000,
 );
 
+test("AC-2 rejects literal base collisions before writing or running hooks", async () => {
+  const p = await project();
+  const base = join(p.dir, "base.lua");
+  const bundle = join(p.dir, "actions.lua");
+  const hook = join(p.dir, "hook");
+  const marker = join(p.dir, "marker");
+  await Bun.write(
+    hook,
+    `#!${process.execPath} --no-env-file
+await Bun.write(${q(marker)}, "ran");
+`,
+  );
+  await chmod(hook, 0o700);
+  await Bun.write(
+    p.config,
+    input("live") +
+      `[generates."actions.lua"]
+preset = "bundle"
+preset_config.base_lua = "base.lua"
+[hooks]
+before_all_write = ["./hook"]
+`,
+  );
+  const baseWith = (literal: string) => `return {actions = {{name = ${literal}}}}\n`;
+  const rejectCollision = async (...args: string[]) => {
+    const result = await generate(p.config, ...args);
+    expect(result.exitCode, result.stderr).toBe(1);
+    expect(result.stderr).toContain("live_health");
+    expect(result.stderr).toContain(base);
+    expect(await Bun.file(marker).exists()).toBe(false);
+  };
+
+  await Bun.write(base, baseWith('"live_health"'));
+  await rejectCollision();
+  expect(await Bun.file(bundle).exists()).toBe(false);
+
+  await Bun.write(
+    base,
+    `-- name = "live_health"
+--[[ name = "live_health" ]]
+local description = [==[name = "live_health"]==]
+return {actions = {{name = 'base_health', description = description}}}
+`,
+  );
+  expect(await generate(p.config)).toMatchObject({ exitCode: 0, stderr: "" });
+  expect(await Bun.file(marker).text()).toBe("ran");
+  await Bun.file(marker).delete();
+  const bundleState = async () => ({
+    hash: Bun.hash(await Bun.file(bundle).text()),
+    mtime: Bun.file(bundle).lastModified,
+  });
+  const before = await bundleState();
+
+  await Bun.write(base, baseWith('"live\\95health"'));
+  await rejectCollision("--check");
+  expect(await bundleState()).toEqual(before);
+  await rejectCollision();
+  expect(await bundleState()).toEqual(before);
+
+  await Bun.write(base, baseWith("[=[\nlive_health]=]"));
+  await rejectCollision();
+  expect(await bundleState()).toEqual(before);
+  console.log(
+    `RECEIPT base collision=${base} preserved bundle hash=${before.hash} mtime=${before.mtime} with no hook marker`,
+  );
+});
+
 // Observe launches after calling Bun's real spawn functions. The preload runs in
 // the generator and in the module CLI so executable resolution cannot hide a build.
 async function observeLaunches() {
@@ -338,12 +405,8 @@ for (const api of ["spawn", "spawnSync"]) {
   };
 }
 
-test("AC-3 check observes every module selector, detects drift and preserves clean files", async () => {
-  const p = await project();
-  const trace = await observeLaunches();
-  const run = (...args: string[]) => runGenerator(p.config, ["--preload", trace.preload], args);
+async function writeTwoServiceModule(p: Awaited<ReturnType<typeof project>>) {
   const modulePath = join(p.dir, "module");
-  const moduleEnv = join(p.dir, "fixture-env.json");
   await Bun.write(
     modulePath,
     `#!${process.execPath} --no-env-file
@@ -369,6 +432,15 @@ await Bun.write(Bun.stdout, JSON.stringify({
     wrapper.replace("...fixtureEnv", "FIXTURE_SERVICE_ID: Bun.argv[2], ...fixtureEnv"),
   );
   await chmod(modulePath, 0o700);
+  return modulePath;
+}
+
+test("AC-3 check observes every module selector, detects drift and preserves clean files", async () => {
+  const p = await project();
+  const trace = await observeLaunches();
+  const run = (...args: string[]) => runGenerator(p.config, ["--preload", trace.preload], args);
+  const moduleEnv = join(p.dir, "fixture-env.json");
+  await writeTwoServiceModule(p);
   await Bun.write(
     p.config,
     '[inputs.module]\nloader = "module"\ncommand = "./module"\nmodule_config.compile = true\n[generates."actions.lua"]\npreset = "bundle"\n',
@@ -461,16 +533,229 @@ preset = "bundle"
     runGenerator(p.config, ["--preload", trace.preload], args, envNames);
   expect(await run()).toMatchObject({ exitCode: 0, stderr: "" });
   await trace.check("network generate");
+  await expectNoBinaries(p.dir);
   const lua = await Bun.file(join(p.dir, "actions.lua")).text();
   for (const name of envNames) expect(lua).toContain(name);
   expect(await run("--check")).toMatchObject({ exitCode: 0, stderr: "" });
   await trace.check("network --check");
+  await expectNoBinaries(p.dir);
   expect(await Bun.file(join(p.dir, "network/inherited.openrpc.json")).exists()).toBe(true);
   expect(await Bun.file(join(p.dir, "network/override.openrpc.json")).exists()).toBe(true);
   console.log(
     `RECEIPT real network module generated and checked bundled selectors inherited and override with ${envNames.join(", ")} unset`,
   );
 }, 30000);
+
+const executableMagic = new Set([
+  "feedface",
+  "feedfacf",
+  "cefaedfe",
+  "cffaedfe",
+  "cafebabe",
+  "7f454c46",
+]);
+
+async function expectNoBinaries(dir: string) {
+  for (const entry of await readdir(dir, { recursive: true })) {
+    const path = join(dir, entry);
+    if (!(await lstat(path)).isFile()) continue;
+    const header = Buffer.from(await Bun.file(path).slice(0, 4).arrayBuffer());
+    expect(executableMagic.has(header.toString("hex")), path).toBe(false);
+  }
+  console.log(`RECEIPT no Mach-O or ELF files under ${dir}`);
+}
+
+type Launch = { call: string; path: string; argv: string[] };
+type OwnedLaunch = {
+  kind: string;
+  executable: string;
+  args: readonly string[];
+  bunScript?: true;
+};
+
+function classifyLaunch(launch: Launch, allowed: readonly OwnedLaunch[]) {
+  if (!isAbsolute(launch.path) || launch.call === "fork" || launch.call === "vfork") return;
+  if (launch.argv[0] !== launch.path) return;
+  const [, first, script, ...args] = launch.argv;
+  if (launch.path === process.execPath && first === "--no-env-file") {
+    return allowed.find(
+      (entry) => entry.bunScript && script === entry.executable && Bun.deepEquals(args, entry.args),
+    )?.kind;
+  }
+  return allowed.find(
+    (entry) => entry.executable === launch.path && Bun.deepEquals(launch.argv.slice(1), entry.args),
+  )?.kind;
+}
+
+async function readEngineLaunches(traceFile: string, enginePid: number) {
+  const lines = (await Bun.file(traceFile).text()).split("\n").filter(Boolean);
+  return lines.flatMap((line): Launch[] => {
+    const [pid, call, path, argv, ...extra] = line.split("\t");
+    if (pid !== String(enginePid)) return [];
+    if (!call || path === undefined || argv === undefined || extra.length) {
+      throw new Error(`Invalid engine trace line: ${line}`);
+    }
+    return [{ call, path, argv: argv.split("\x1f") }];
+  });
+}
+
+test.skipIf(process.env.CI === "true" && process.platform !== "darwin")(
+  "AC-3 traces direct engine launches and detects build controls in both modes",
+  async () => {
+    const p = await project();
+    const modulePath = await writeTwoServiceModule(p);
+    const traceDir = await makeShortTempDir("cg-dyld-");
+    dirs.push(traceDir);
+    const library = join(traceDir, "launch-trace.dylib");
+    const source = join(PACKAGE_ROOT, "test/fixtures/launch-trace.c");
+    const build = await runCmd([
+      "xcrun",
+      "clang",
+      "-dynamiclib",
+      "-O2",
+      "-Wall",
+      "-o",
+      library,
+      source,
+    ]);
+    expect(build.exitCode, build.stderr).toBe(0);
+    console.log(`RECEIPT xcrun clang -dynamiclib built ${library} from ${source}`);
+
+    const hook = join(p.dir, "hook");
+    const marker = join(p.dir, "hook-marker");
+    await Bun.write(
+      hook,
+      `#!${process.execPath} --no-env-file
+await Bun.write(${q(marker)}, Bun.argv.slice(2).join(" "));
+`,
+    );
+    await chmod(hook, 0o700);
+    await Bun.write(
+      p.config,
+      input("live", "openrpc-discover") +
+        `[inputs.module]
+loader = "module"
+command = "./module"
+[generates."actions.lua"]
+preset = "bundle"
+[hooks]
+after_all_write = ["./hook", "after"]
+`,
+    );
+
+    const base: OwnedLaunch[] = [
+      { kind: "discover", executable: p.command, args: [], bunScript: true },
+      { kind: "module", executable: modulePath, args: [] },
+    ];
+    const generateOnly: OwnedLaunch = { kind: "hook", executable: hook, args: ["after"] };
+    const checkOnly = ["one", "two"].map(
+      (selector): OwnedLaunch => ({
+        kind: selector,
+        executable: p.command,
+        args: [selector],
+        bunScript: true,
+      }),
+    );
+
+    const controls = [
+      ["PATH bun", 'Bun.spawnSync(["bun", "build", "--help"], { stdout: "ignore" })'],
+      [
+        "absolute Bun.spawnSync",
+        'Bun.spawnSync([process.execPath, "build", "--help"], { stdout: "ignore" })',
+      ],
+      ["absolute Bun.$", `await Bun.$\`\${process.execPath} build --help\`.quiet()`],
+    ] as const;
+
+    for (const check of [false, true]) {
+      const mode = check ? "--check" : "generate";
+      const allowed = [...base, ...(check ? checkOnly : [generateOnly])];
+      const run = async (preload?: string) => {
+        const tmpDir = await makeShortTempDir("cg-engine-tmp-");
+        dirs.push(tmpDir);
+        const traceFile = join(traceDir, "engine.trace");
+        await Bun.write(traceFile, "");
+        const timeout = 15000;
+        await using child = Bun.spawn(
+          [
+            process.execPath,
+            ...(preload ? ["--preload", preload] : []),
+            cli,
+            "generate",
+            "--config",
+            p.config,
+            ...(check ? ["--check"] : []),
+          ],
+          {
+            cwd: p.dir,
+            env: {
+              ...process.env,
+              DYLD_INSERT_LIBRARIES: library,
+              LAUNCH_TRACE_FILE: traceFile,
+              TMPDIR: tmpDir,
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+            signal: AbortSignal.timeout(timeout),
+            timeout,
+            killSignal: "SIGKILL",
+          },
+        );
+        const [exitCode, stdout, stderr] = await Promise.all([
+          child.exited,
+          child.stdout.text(),
+          child.stderr.text(),
+        ]);
+        expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+        expect(JSON.parse(stdout).pid).toBe(child.pid);
+        const launches = await readEngineLaunches(traceFile, child.pid);
+        expect(launches.length, `${mode} trace for engine pid ${child.pid}`).toBeGreaterThan(0);
+        const kinds = launches.map((launch) => classifyLaunch(launch, allowed));
+        const forbidden = launches.filter((_, i) => kinds[i] === undefined);
+        return { pid: child.pid, launches, kinds, forbidden, tmpDir };
+      };
+
+      const clean = await run();
+      expect(clean.forbidden, q(clean.launches)).toEqual([]);
+      for (const kind of ["discover", "module", ...(check ? [] : ["hook"])]) {
+        expect(clean.kinds.filter((found) => found === kind)).toHaveLength(1);
+      }
+      if (check) {
+        expect(clean.kinds).toContain("one");
+        expect(clean.kinds).toContain("two");
+        expect(await Bun.file(marker).exists()).toBe(false);
+      } else {
+        expect(await Bun.file(marker).text()).toBe("after");
+        await Bun.file(marker).delete();
+      }
+      const examples = Object.fromEntries(
+        allowed.map(({ kind }) => [kind, clean.launches[clean.kinds.indexOf(kind)]]),
+      );
+      console.log(
+        `RECEIPT ${mode} engine pid=${clean.pid} owned=${clean.launches.length} forbidden=[] trace=${q(examples)}; module accepted release:false`,
+      );
+      await expectNoBinaries(p.dir);
+      await expectNoBinaries(clean.tmpDir);
+
+      const cleanOwned = clean.kinds.filter((kind) => kind !== undefined);
+      for (const [label, launch] of controls) {
+        const preload = join(traceDir, "control.ts");
+        await Bun.write(
+          preload,
+          `const control = ${launch};\nif (control.exitCode !== 0) throw new Error("build help control failed");\n`,
+        );
+        const control = await run(preload);
+        expect(control.kinds.filter((kind) => kind !== undefined)).toEqual(cleanOwned);
+        expect(control.forbidden, q(control.launches)).toHaveLength(1);
+        expect(control.forbidden[0]?.argv.slice(1)).toEqual(["build", "--help"]);
+        console.log(
+          `RECEIPT ${mode} ${label} engine pid=${control.pid} forbidden=${q(control.forbidden)}`,
+        );
+      }
+      if (!check) await Bun.file(marker).delete();
+    }
+  },
+  60000,
+);
 
 async function waitForEvents(events: readonly unknown[], count: number) {
   const deadline = performance.now() + 3000;
