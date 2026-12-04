@@ -16,7 +16,8 @@ Package layout and project rules: [docs/code-quality/profile.md](../../../docs/c
   (shared by config refusals in `config.ts` and validation issues in `client.ts`).
 - **`destination-url.ts`** owns destination URL parsing, canonicalization, size cap, and loopback transport rules (split from `config.ts`).
 - **`client-transport.ts`** owns HTTP `fetch`, timeout, redirect refusal, bounded reply reading, and lost-reply classification (split from `client.ts`).
-- **`rex-action-name.ts`** owns Rex action-name normalization (`actionNameSegment`, `MAX_ACTION_SEGMENT_LENGTH`) and pattern validation (`isRexActionName`) for both readers (`trpc.ts`, `openapi.ts`) and `lua-generator.ts`; `trpc.ts` re-exports `actionNameSegment` for `./trpc` and `index.ts` without owning the rule.
+- **`rex-action-name.ts`** owns Rex action-name normalization (`actionNameSegment`, `MAX_ACTION_SEGMENT_LENGTH`) and pattern validation (`isRexActionName`) for both readers (`trpc.ts`, `openapi.ts`), `lua-generator.ts`, and `rex-module.ts` (its module action-name check); `trpc.ts` re-exports `actionNameSegment` for `./trpc` and `index.ts` without owning the rule.
+- **`rex-module.ts`** owns the Kamino Rex module contract (`REX_MODULE_NAME`, `REX_MODULE_ENTRY`, `REX_MODULE_MAX_ACTIONS`, `REX_FILE_MAX_BYTES`, `REX_FOLDER_MAX_BYTES`, `REX_MODULE_MANIFEST`, `DEFAULT_KAMINO_BUN_PATH`) and `findExtraManagedModuleFiles`, the one managed-file listing used by both `buildRexModule`'s write and `cli.ts module --check`.
 
 ## Review rules
 

@@ -514,6 +514,42 @@ describe("Kamino Rex modules", () => {
     expect(apiRes.actions).toEqual([...EXPECTED_MODULE_ACTIONS]);
     expect(apiRes.files).toHaveLength(3);
 
+    const expectedFileOrder = [
+      "manifest.json",
+      "fixture-actions.lua",
+      "fixture-actions.js",
+    ] as const;
+    const expectedApiFiles = await Promise.all(
+      expectedFileOrder.map(async (fileName) => {
+        const filePath = path.join(apiOutDir, fileName);
+        const diskBytes = await Bun.file(filePath).bytes();
+        return { path: filePath, bytes: diskBytes, sha256: sha256BytesHex(diskBytes) };
+      }),
+    );
+    expect(apiRes.files.map((f) => ({ path: f.path, sha256: f.sha256 }))).toEqual(
+      expectedApiFiles.map((f) => ({ path: f.path, sha256: f.sha256 })),
+    );
+    for (const [i, expectedFile] of expectedApiFiles.entries()) {
+      const actualFile = apiRes.files[i];
+      expect(actualFile).toBeDefined();
+      if (actualFile !== undefined) {
+        expect(Buffer.compare(actualFile.bytes, expectedFile.bytes)).toBe(0);
+      }
+    }
+
+    const expectedCliFiles = await Promise.all(
+      expectedFileOrder.map(async (fileName) => {
+        const filePath = path.join(cliOutDir, fileName);
+        const diskBytes = await Bun.file(filePath).bytes();
+        return {
+          path: filePath,
+          sha256: sha256BytesHex(diskBytes),
+          bytes: diskBytes.byteLength,
+        };
+      }),
+    );
+    expect(cliJson.files).toEqual(expectedCliFiles);
+
     // Module folder holds exactly 3 files, no .entries or extra file.
     const cliEntries = (await readdir(cliOutDir)).sort();
     const apiEntries = (await readdir(apiOutDir)).sort();
@@ -581,6 +617,11 @@ describe("Kamino Rex modules", () => {
     expect(luaText).not.toContain(runtimeToken);
     expect(jsText).not.toContain(runtimeToken);
     expect(jsText).toContain("CG_MODULE_TOKEN");
+    expect(jsText).not.toContain("./router.ts");
+    expect(jsText).not.toContain("CG_ID_HEALTH_TOKEN");
+    expect(jsText).not.toContain("CG_ID_BIND_TOKEN");
+    expect(jsText).toContain("CG_ID_CLOSE_TOKEN");
+    expect(jsText).toContain("CG_ID_REFRESH_TOKEN");
 
     // Bundle execution with real Bun, --no-install, cwd="/", empty env={}.
     const versionRes = await runCmd([process.execPath, "--no-install", jsPath, "--version"], {
@@ -684,6 +725,7 @@ describe("Kamino Rex modules", () => {
       label: string,
       args: string[],
       outDir: string,
+      expectedError: string,
       expectedNeedles: readonly string[],
       initialFiles: readonly string[] = [],
       forbiddenNeedles: readonly string[] = [],
@@ -700,7 +742,7 @@ describe("Kamino Rex modules", () => {
         message?: unknown;
       };
       expect(parsed.ok).toBe(false);
-      expect(typeof parsed.error).toBe("string");
+      expect(parsed.error).toBe(expectedError);
       expect(typeof parsed.message).toBe("string");
       const message = String(parsed.message);
       for (const needle of expectedNeedles) {
@@ -721,6 +763,7 @@ describe("Kamino Rex modules", () => {
       "exclude-ghost",
       [...baseArgs, "--exclude", "identity_ghost"],
       path.join(fixture.rootDir, "refuse-1"),
+      "unknown_excluded_action",
       ["identity_ghost"],
     );
 
@@ -737,6 +780,7 @@ describe("Kamino Rex modules", () => {
         "identity_close",
       ],
       path.join(fixture.rootDir, "refuse-2"),
+      "reserved_action_conflict",
       ["identity_close"],
     );
 
@@ -774,6 +818,7 @@ describe("Kamino Rex modules", () => {
       "too-many-actions",
       ["bun", CLI_PATH, "module", "--name", "fixture-actions", "--config", cfg129Path],
       path.join(fixture.rootDir, "refuse-3"),
+      "too_many_actions",
       ["129"],
     );
 
@@ -810,6 +855,7 @@ describe("Kamino Rex modules", () => {
       "action-too-long",
       ["bun", CLI_PATH, "module", "--name", "fixture-actions", "--config", cfgLongPath],
       path.join(fixture.rootDir, "refuse-4"),
+      "invalid_action_name",
       [expectedLongAction],
     );
 
@@ -818,6 +864,7 @@ describe("Kamino Rex modules", () => {
       "bad-name",
       ["bun", CLI_PATH, "module", "--name", "Bad_Name", "--config", fixture.configPaths[0]],
       path.join(fixture.rootDir, "refuse-5"),
+      "invalid_module_name",
       ["Bad_Name"],
     );
 
@@ -826,6 +873,7 @@ describe("Kamino Rex modules", () => {
       "relative-bun",
       [...baseArgs, "--bun", "bun", "--exclude", "identity_health", "--exclude", "identity_bind"],
       path.join(fixture.rootDir, "refuse-6"),
+      "invalid_bun_path",
       ["--bun"],
     );
 
@@ -858,6 +906,7 @@ describe("Kamino Rex modules", () => {
         cfgDupUuidPath,
       ],
       path.join(fixture.rootDir, "refuse-7"),
+      "duplicate_service_uuid",
       [fixture.uuids.alpha],
     );
 
@@ -887,6 +936,7 @@ describe("Kamino Rex modules", () => {
       "inline-credential",
       ["bun", CLI_PATH, "module", "--name", "fixture-actions", "--config", cfgInlinePath],
       path.join(fixture.rootDir, "refuse-8"),
+      "invalid_config",
       ["inline_auth_forbidden"],
       [],
       [inlineSecret],
@@ -939,6 +989,7 @@ describe("Kamino Rex modules", () => {
       message?: string;
     };
     expect(hugeParsed.ok).toBe(false);
+    expect(hugeParsed.error).toBe("file_too_large");
     expect(hugeParsed.message).toContain("fixture-actions.lua");
     const byteMatch = hugeParsed.message?.match(/\b(\d{6,})\b/);
     expect(byteMatch).not.toBeNull();
@@ -961,6 +1012,7 @@ describe("Kamino Rex modules", () => {
         "identity",
       ],
       staleDir,
+      "unexpected_module_files",
       ["stale.js"],
       ["stale.js"],
     );
@@ -982,6 +1034,7 @@ describe("Kamino Rex modules", () => {
         "alpha_echo",
       ],
       path.join(fixture.rootDir, "refuse-11"),
+      "empty_actions",
       ["0"],
     );
 
@@ -1018,6 +1071,7 @@ describe("Kamino Rex modules", () => {
       "module-over-folder-cap",
       ["bun", CLI_PATH, "module", "--name", "fixture-actions", "--config", cfgOverFolderPath],
       path.join(fixture.rootDir, "refuse-12"),
+      "module_too_large",
       [String(MAX_FOLDER_BYTES)],
     );
 
@@ -1056,6 +1110,7 @@ describe("Kamino Rex modules", () => {
         cfgDupActionPath,
       ],
       path.join(fixture.rootDir, "refuse-13"),
+      "duplicate_action_name",
       ["alpha_ping"],
     );
 
@@ -1682,7 +1737,7 @@ describe("Kamino Rex modules", () => {
     expect(checkWithReadme.exitCode).toBe(0);
     await Bun.file(readmePath).delete();
 
-    // Save originals so we restore between the 5 drift scenarios.
+    // Save originals so we restore between the 6 drift scenarios.
     const origFiles = new Map<string, Uint8Array>();
     for (const fileName of ["manifest.json", "fixture-actions.lua", "fixture-actions.js"]) {
       origFiles.set(fileName, await Bun.file(path.join(outA, fileName)).bytes());
@@ -1727,19 +1782,19 @@ describe("Kamino Rex modules", () => {
     await assertDrift("extra-stale-js", ["stale.js"]);
     await Bun.file(stalePath).delete();
 
-    // Missing file detection (writes nothing).
+    // Drift 5: missing file detection (writes nothing).
     const origManifest = origFiles.get("manifest.json");
     if (origManifest === undefined) throw new Error("Missing original manifest.json");
     await Bun.file(path.join(outA, "manifest.json")).delete();
     await assertDrift("missing-manifest", ["manifest.json"]);
     await Bun.write(path.join(outA, "manifest.json"), origManifest);
 
-    // Drift 5: router input schema changed without rebuilding -> both .lua and .js drift.
+    // Drift 6: router input schema changed without rebuilding -> both .lua and .js drift.
     await Bun.write(setA.routerPaths.alpha, renderAlphaRouterSource(true));
     await assertDrift("schema-change", ["fixture-actions.lua", "fixture-actions.js"]);
 
     console.log(
-      `AC-29 observation: equalSha256=${JSON.stringify(snapA)} cleanCheckExit=0 driftCases=5`,
+      `AC-29 observation: equalSha256=${JSON.stringify(snapA)} cleanCheckExit=0 driftCases=6`,
     );
   }, 120_000);
 });

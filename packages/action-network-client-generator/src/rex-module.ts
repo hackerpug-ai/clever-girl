@@ -14,6 +14,7 @@ import {
   validateConfig,
 } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
+import { hasAsciiControl } from "./destination-url.ts";
 import { generateLua, type LuaActionTarget, serviceActionPrefix } from "./lua-generator.ts";
 import { isRexActionName, MAX_ACTION_SEGMENT_LENGTH } from "./rex-action-name.ts";
 import type { RuntimeProgramSpec, RuntimeServiceSpec } from "./runtime-cli.ts";
@@ -25,7 +26,8 @@ import type { RuntimeProgramSpec, RuntimeServiceSpec } from "./runtime-cli.ts";
  * The module rules and caps mirror Kamino's exports (`REX_MODULE_NAME`,
  * `REX_MODULE_ENTRY`, `REX_MODULE_MAX_ACTIONS`, `REX_FILE_MAX_BYTES`,
  * `REX_FOLDER_MAX_BYTES`). All three files are assembled and validated in memory
- * before anything is written to disk.
+ * before any of them is written to outDir (bundling uses a temporary entry file
+ * under os.tmpdir(), removed afterwards).
  */
 
 export const DEFAULT_KAMINO_BUN_PATH = "/usr/local/libexec/kamino-bun/bun";
@@ -99,17 +101,10 @@ function isManagedModuleFile(name: string): boolean {
   return REX_MODULE_MANAGED_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
 /**
  * Lists every `.lua`, `.js`, `.mjs` or `.json` file under `outDir` whose relative
- * POSIX path is not in `expectedRelativePaths`, sorted by code point.
+ * POSIX path is not in `expectedRelativePaths`, sorted by UTF-16 code unit
+ * (JavaScript string `<`).
  */
 export async function findExtraManagedModuleFiles(
   outDir: string,
@@ -188,7 +183,7 @@ function validateModuleInputs(input: BuildRexModuleInput):
     };
   }
   const bunPath = input.bunPath ?? DEFAULT_KAMINO_BUN_PATH;
-  if (typeof bunPath !== "string" || !bunPath.startsWith("/") || hasControlChar(bunPath)) {
+  if (typeof bunPath !== "string" || !bunPath.startsWith("/") || hasAsciiControl(bunPath)) {
     return {
       ok: false,
       error: "invalid_bun_path",
@@ -242,6 +237,24 @@ function collectResolvedInlineAuthIssues(
   return issues;
 }
 
+function refusedSource(
+  sourceIndex: number,
+  issues: readonly ConfigRefusal[],
+): {
+  readonly ok: false;
+  readonly error: "invalid_config";
+  readonly message: string;
+  readonly issues: readonly ConfigRefusal[];
+} {
+  const detail = issues.map((issue) => `${issue.code} at ${issue.field}`).join("; ");
+  return {
+    ok: false,
+    error: "invalid_config",
+    message: `Configuration at source[${sourceIndex}] was refused: ${detail}`,
+    issues,
+  };
+}
+
 function validateAndCollectServices(sources: readonly RexModuleSource[]):
   | { readonly ok: true; readonly entries: readonly ResolvedModuleEntry[] }
   | {
@@ -255,16 +268,10 @@ function validateAndCollectServices(sources: readonly RexModuleSource[]):
   for (const [sourceIndex, source] of sources.entries()) {
     const validated = validateConfig(source.config);
     if (!validated.ok) {
-      const detail = validated.issues.map((issue) => `${issue.code} at ${issue.field}`).join("; ");
-      return {
-        ok: false,
-        error: "invalid_config",
-        message: `Configuration at source[${sourceIndex}] was refused: ${detail}`,
-        issues: validated.issues,
-      };
+      return refusedSource(sourceIndex, validated.issues);
     }
     // Rex modules never embed literal bearer values, even when a config opts into
-    // `allowInlineAuthValues` for legacy `generate`.
+    // `allowInlineAuthValues` for `generate`.
     const inlineIssues: ConfigRefusal[] = [];
     if (validated.config.allowInlineAuthValues) {
       const strictCheck = validateConfig(withoutInlineAuthOptIn(source.config));
@@ -276,13 +283,7 @@ function validateAndCollectServices(sources: readonly RexModuleSource[]):
       inlineIssues.push(...collectResolvedInlineAuthIssues(validated.config.services));
     }
     if (inlineIssues.length > 0) {
-      const detail = inlineIssues.map((issue) => `${issue.code} at ${issue.field}`).join("; ");
-      return {
-        ok: false,
-        error: "invalid_config",
-        message: `Configuration at source[${sourceIndex}] was refused: ${detail}`,
-        issues: inlineIssues,
-      };
+      return refusedSource(sourceIndex, inlineIssues);
     }
     for (const service of validated.config.services) {
       if (seenUuids.has(service.uuid)) {
@@ -403,14 +404,14 @@ function filterAndValidateActions(
   return { ok: true, prepared, actions: keptActions };
 }
 
-async function bundleRuntimeModule(
+export async function bundleRuntimeModule(
   spec: RuntimeProgramSpec,
   moduleName: string,
+  runtimeModulePath: string = fileURLToPath(import.meta.resolve("./runtime-cli.ts")),
 ): Promise<
   | { readonly ok: true; readonly bytes: Uint8Array }
   | { readonly ok: false; readonly error: string; readonly message: string }
 > {
-  const runtimeModulePath = fileURLToPath(import.meta.resolve("./runtime-cli.ts"));
   const entrySource = renderRuntimeEntry(spec, runtimeModulePath, moduleName);
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "cg-rex-module-"));
   try {
