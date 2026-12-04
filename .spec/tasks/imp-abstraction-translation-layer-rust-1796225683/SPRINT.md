@@ -25,6 +25,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 | TASK-09 | [Strip repeated reserved headers before the duplicate-parameter check](TASK-09.md) | bun-implementer | P1 |
 | TASK-10 | [Check multipleOf exactly and close the list of Ajv overrides in conformance --calls](TASK-10.md) | bun-implementer | P1 |
 | TASK-11 | [Type nested empty tables through allOf, sibling combinators, if/then/else and schema-form dependencies](TASK-11.md) | bun-implementer | P1 |
+| TASK-12 | [Check script mode and binary bytes in --check, and decide multipleOf exactly in the network CLI](TASK-12.md) | bun-implementer | P1 |
 
 ## Dependencies
 
@@ -39,6 +40,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 - TASK-09 depends on: TASK-05 (needs its landed translator code, which this task changes)
 - TASK-10 depends on: TASK-02 (needs its landed conformance code, which this task changes)
 - TASK-11 depends on: TASK-02 (needs its landed Lua preflight code, which this task changes)
+- TASK-12 depends on: TASK-06 (needs its landed network-module.ts, jsonrpc-cli.ts and network-module.test.ts, which this task changes)
 
 ## Human Testing Gate
 
@@ -66,7 +68,7 @@ Pre-steps (one-time, before step 1):
 
 ## Where each bound criterion went
 
-The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; each chunk is one task here, carrying its sub-criteria verbatim as AC-1..AC-n. Gate step N observes chunk N's deliverable. Since ask-13, T5 spans two tasks: TASK-05 and its split remainder, TASK-09. Since ask-14, T2 spans two tasks: TASK-02 and its split remainder, TASK-10. Since ask-19, T2 also spans TASK-11, the remainder of a second TASK-02 split. The bound text is kept word for word in the binding scope and in ~/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.proposal.md.
+The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; each chunk is one task here, carrying its sub-criteria verbatim as AC-1..AC-n. Gate step N observes chunk N's deliverable. Since ask-13, T5 spans two tasks: TASK-05 and its split remainder, TASK-09. Since ask-14, T2 spans two tasks: TASK-02 and its split remainder, TASK-10. Since ask-19, T2 also spans TASK-11, the remainder of a second TASK-02 split. Since ask-23, T6 spans two tasks: TASK-06 and its split remainder, TASK-12. The bound text is kept word for word in the binding scope and in ~/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.proposal.md.
 
 | Bound chunk | What it covers | Task |
 |---|---|---|
@@ -79,6 +81,7 @@ The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; e
 | T5 | The network module's translation half: OpenAPI and tRPC to OpenRPC goldens | TASK-05 |
 | T5 (remainder of the ask-13 split) | A reserved header declared more than once in one parameter list, in any letter case, is stripped before the duplicate-parameter check | TASK-09 |
 | T6 | The network module's runtime half: the JSON-RPC CLI, module-run, packaging, env refs and hooks | TASK-06 |
+| T6 (remainder of the ask-23 split) | Check mode's comparison of each emitted script's 0755 mode and of each release binary's bytes with the SHA-256 generate records beside it, and exact decimal multipleOf in the CLI's inline validator | TASK-12 |
 | T7 | The end-to-end proof through Rex, live Agent Content and Identity, and the receipt | TASK-07 |
 | T8 | The four docs, the README rows and the docs test that keeps them true | TASK-08 |
 
