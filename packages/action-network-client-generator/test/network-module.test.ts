@@ -3223,4 +3223,132 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
       `TASK-12 multipleOf observation: loopback=${srv.url} sent=4 refused=4 totalHttpRequests=${srv.requestCount()}`,
     );
   }, 120_000);
+
+  test("TASK-12 binary hash collision: module-run refuses unbundled binary names differing only by .sha256 before writing and accepts near-miss names", async () => {
+    const workDir = await makeTempDir("cg-task12-collision-");
+    const identityOpenApiPath = path.join(FIXTURES_DIR, "identity.openapi.json");
+    const source = { kind: "openapi", path: identityOpenApiPath };
+    const outCol = path.join(workDir, "out-col");
+    const distCol = path.join(workDir, "dist-col");
+
+    const refusedCases: ReadonlyArray<{
+      readonly label: string;
+      readonly mode: "generate" | "check";
+      readonly release: boolean;
+      readonly compile: boolean;
+      readonly alpha: string;
+      readonly beta: string;
+    }> = [
+      {
+        label: "exact",
+        mode: "generate",
+        release: true,
+        compile: true,
+        alpha: "id-cli",
+        beta: "id-cli.sha256",
+      },
+      {
+        label: "reversed",
+        mode: "generate",
+        release: true,
+        compile: true,
+        alpha: "id-cli.sha256",
+        beta: "id-cli",
+      },
+      {
+        label: "case-folded",
+        mode: "generate",
+        release: true,
+        compile: true,
+        alpha: "id-cli",
+        beta: "ID-CLI.SHA256",
+      },
+      {
+        label: "check",
+        mode: "check",
+        release: true,
+        compile: true,
+        alpha: "id-cli",
+        beta: "id-cli.sha256",
+      },
+      {
+        label: "compile-false",
+        mode: "generate",
+        release: false,
+        compile: false,
+        alpha: "id-cli",
+        beta: "id-cli.sha256",
+      },
+    ];
+
+    const refusedSummary: string[] = [];
+    for (const c of refusedCases) {
+      const { res } = await invokeModuleRun({
+        protocol: "clever-girl-module/v1",
+        mode: c.mode,
+        input_id: "id_col",
+        config_dir: workDir,
+        release: c.release,
+        module_config: {
+          packaging: "unbundled",
+          target: "out-col",
+          dist_dir: "dist-col",
+          compile: c.compile,
+          services: {
+            alpha: { source, url: "https://a.example.com", binary_name: c.alpha },
+            beta: { source, url: "https://b.example.com", binary_name: c.beta },
+          },
+        },
+      });
+      expect(res.exitCode, `${c.label}: expected exit 1, stderr=${res.stderr}`).toBe(1);
+      expect(res.stdout, `${c.label}: expected empty stdout`).toBe("");
+      expect(res.stderr).toBe(
+        `Invalid network module_config:\n/module_config/services/beta/binary_name: Binary name "${c.beta}" and another binary name differ only by the .sha256 checksum suffix, ignoring letter case\n`,
+      );
+      expect(existsSync(outCol), `${c.label}: out-col must not exist`).toBe(false);
+      expect(existsSync(distCol), `${c.label}: dist-col must not exist`).toBe(false);
+      refusedSummary.push(`${c.label}=exit:${res.exitCode}`);
+    }
+
+    const nearConfig = {
+      packaging: "unbundled",
+      target: "out-near",
+      dist_dir: "dist-near",
+      compile: true,
+      services: {
+        alpha: { source, url: "https://a.example.com", binary_name: "id-cli" },
+        beta: { source, url: "https://b.example.com", binary_name: "id-cli.sha256.bak" },
+      },
+    };
+    const nearGenerated = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_near",
+      mode: "generate",
+      release: true,
+      moduleConfig: nearConfig,
+    });
+    const nearBinAlpha = path.join(workDir, "dist-near", "id-cli");
+    const nearBinBeta = path.join(workDir, "dist-near", "id-cli.sha256.bak");
+    expect(nearGenerated.services.map((s) => s.command)).toEqual([nearBinAlpha, nearBinBeta]);
+
+    const alphaRecord = await Bun.file(`${nearBinAlpha}.sha256`).text();
+    const betaRecord = await Bun.file(`${nearBinBeta}.sha256`).text();
+    expect(alphaRecord).toBe(`${sha256Hex(await Bun.file(nearBinAlpha).bytes())}  id-cli\n`);
+    expect(betaRecord).toBe(
+      `${sha256Hex(await Bun.file(nearBinBeta).bytes())}  id-cli.sha256.bak\n`,
+    );
+
+    const nearCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_near",
+      mode: "check",
+      release: true,
+      moduleConfig: nearConfig,
+    });
+    expect(nearCheck.drifted_files).toEqual([]);
+
+    console.log(
+      `TASK-12 binary hash collision observation: refused=[${refusedSummary.join(", ")}] outColExists=${existsSync(outCol)} distColExists=${existsSync(distCol)} nearCommands=${JSON.stringify(nearGenerated.services.map((s) => s.command))} nearRecords=[${alphaRecord.trim()}, ${betaRecord.trim()}] nearCheck=${JSON.stringify(nearCheck.drifted_files)}`,
+    );
+  }, 180_000);
 });

@@ -845,6 +845,16 @@ export function validateNetworkModuleConfig(
       } else {
         seenBinaryLower.add(binKey);
       }
+      if (
+        seenBinaryLower.has(`${binKey}.sha256`) ||
+        (binKey.endsWith(".sha256") && seenBinaryLower.has(binKey.slice(0, -".sha256".length)))
+      ) {
+        issues.push({
+          pointer: formatPointer(["module_config", "services", svc.service_id, "binary_name"]),
+          code: "binary_name_hash_record_collision",
+          message: `Binary name "${resolvedBinName}" and another binary name differ only by the .sha256 checksum suffix, ignoring letter case`,
+        });
+      }
     }
   }
 
