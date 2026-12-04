@@ -4,6 +4,10 @@ import type { NormalizedOperation, NormalizedServiceContract } from "./contract.
 import { actionNameSegment } from "./trpc.ts";
 
 /**
+ * @deprecated Direct Lua generation from `action-network-client-generator` is deprecated.
+ * Use `@hackerpug-ai/rex-codegen` with `action-network-client-generator module-run` to
+ * generate OpenRPC 1.4.1 contracts, self-contained JSON-RPC 2.0 CLIs, and Rex Lua actions.
+ *
  * Deterministic Lua 5.1 generator for Rex actions.
  *
  * Every action starts the compiled Bun program through `rex.exec` with the service's
@@ -12,12 +16,14 @@ import { actionNameSegment } from "./trpc.ts";
  * state-changing call is `unknown_outcome`.
  */
 
+/** @deprecated Use `@hackerpug-ai/rex-codegen` with `module-run` instead. */
 export type LuaActionTarget = {
   readonly service: ResolvedServiceConfig;
   readonly contract: NormalizedServiceContract;
   readonly command: readonly string[];
 };
 
+/** @deprecated Use `@hackerpug-ai/rex-codegen` with `module-run` instead. */
 export type GenerateLuaOptions = {
   readonly category?: string;
 };
@@ -41,6 +47,8 @@ function escapeLuaByte(byte: number): string {
 }
 
 /**
+ * @deprecated Use `@hackerpug-ai/rex-codegen` instead.
+ *
  * Dedicated Lua 5.1 string literal escaper using 3-digit decimal `\ddd` escapes for
  * control and non-ASCII bytes. Never uses `JSON.stringify` (`\uXXXX` is invalid in Lua
  * 5.1 and silently corrupts bytes in gopher-lua).
@@ -98,7 +106,10 @@ function toLuaLiteral(value: unknown, indentLevel: number): string {
   throw new Error(`Unsupported Lua literal value of type ${typeof value}`);
 }
 
-/** Builds the Rex arguments table from the operation's Zod input schema. */
+/**
+ * @deprecated Use `@hackerpug-ai/rex-codegen` instead.
+ * Builds the Rex arguments table from the operation's Zod input schema.
+ */
 export function actionArgsJsonSchema(
   operation: NormalizedOperation,
   io: "input" | "output" = "input",
@@ -198,6 +209,8 @@ const RUN_ACTION_HELPER = [
 ].join("\n");
 
 /**
+ * @deprecated Use `@hackerpug-ai/rex-codegen` with `action-network-client-generator module-run`.
+ *
  * Generates one Lua 5.1 file of Rex actions for every target. Output depends only on
  * the targets and options, so two runs of the same input are byte-identical.
  */
@@ -243,7 +256,10 @@ export function generateLua(
   return `${header}\n\n${blocks.join("\n\n")}\n`;
 }
 
-/** Convenience wrapper for one service. */
+/**
+ * @deprecated Use `@hackerpug-ai/rex-codegen` with `action-network-client-generator module-run`.
+ * Convenience wrapper for one service.
+ */
 export function generateServiceLua(
   target: LuaActionTarget,
   options: GenerateLuaOptions = {},
