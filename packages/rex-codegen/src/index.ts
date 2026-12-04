@@ -1,4 +1,10 @@
 export {
+  type GeneratorConfig,
+  type InputConfig,
+  type OutputConfig,
+  readGeneratorConfig,
+} from "./config.ts";
+export {
   type ConformanceCallResult,
   type ConformanceCallSpec,
   type ConformanceCliArgs,
@@ -10,6 +16,7 @@ export {
   parseConformanceCliArgs,
   runConformance,
 } from "./conformance.ts";
+export { createGenerator, type GenerationSummary, type Generator } from "./engine.ts";
 export {
   type ActionParamSpec,
   type ActionProtocol,
