@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import Ajv, { type ErrorObject as AjvErrorObject, type ValidateFunction } from "ajv";
+import Ajv, { type ErrorObject as AjvErrorObject, str, type ValidateFunction } from "ajv";
 import { z } from "zod";
 import {
   CLI_OWNED_ERROR_CODE_LIST,
@@ -341,6 +341,30 @@ function findPercentRef(value: unknown, visited = new Set<object>()): string | u
   return undefined;
 }
 
+function toDecimal(n: number): { digits: bigint; exp: number } {
+  const [mantissa = "0", expPart = "0"] = Math.abs(n).toString().split("e");
+  const [whole = "", frac = ""] = mantissa.split(".");
+  return {
+    digits: BigInt(whole + frac),
+    exp: Number(expPart) - frac.length,
+  };
+}
+
+function isDecimalMultipleOf(data: number, divisor: number): boolean {
+  if (!Number.isFinite(data) || !Number.isFinite(divisor) || divisor <= 0) {
+    return false;
+  }
+  if (data === 0) {
+    return true;
+  }
+  const a = toDecimal(data);
+  const b = toDecimal(divisor);
+  const minExp = Math.min(a.exp, b.exp);
+  const scaledData = a.digits * 10n ** BigInt(a.exp - minExp);
+  const scaledDivisor = b.digits * 10n ** BigInt(b.exp - minExp);
+  return scaledData % scaledDivisor === 0n;
+}
+
 function createDraft07Ajv(): Ajv {
   const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: true });
   // Replace Ajv's fast-deep-equal-backed keywords with own-property/null-prototype-safe
@@ -377,6 +401,18 @@ function createDraft07Ajv(): Ajv {
       return true;
     },
     error: { message: "must NOT have duplicate items" },
+  });
+  ajv.removeKeyword("multipleOf");
+  ajv.addKeyword({
+    keyword: "multipleOf",
+    type: "number",
+    schemaType: "number",
+    validate(schema: unknown, data: unknown) {
+      return (
+        typeof schema !== "number" || typeof data !== "number" || isDecimalMultipleOf(data, schema)
+      );
+    },
+    error: { message: ({ schemaCode }) => str`must be multiple of ${schemaCode}` },
   });
   return ajv;
 }
