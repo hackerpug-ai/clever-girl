@@ -1944,3 +1944,304 @@ describe("AC-6: Argv runner, dash boundaries, key=value, byte escaper, and comma
     );
   }, 60_000);
 });
+
+type Task11Case = {
+  readonly param: string;
+  readonly value: unknown;
+  readonly sent: string;
+};
+
+async function runTask11Cases(
+  label: string,
+  params: Record<string, unknown>,
+  cases: readonly Task11Case[],
+  components?: Record<string, unknown>,
+): Promise<void> {
+  const tmp = await createTempDir(`t11-${label}-`);
+  const buildDoc = (openSchemas: boolean): Record<string, unknown> => ({
+    openrpc: "1.4.1",
+    info: {
+      title: `Task 11 ${label}`,
+      description: `Nested empty-table encoding test for ${label}.`,
+      version: "1.0.0",
+    },
+    methods: [
+      {
+        name: "echo.request",
+        summary: "Echo request stdin and argv",
+        description: "Returns raw stdin bytes and argv array received by fixture-cli.",
+        paramStructure: "by-name",
+        "x-rex-mutating": false,
+        params: Object.entries(params).map(([name, schema]) => ({
+          name,
+          description: `Optional param ${name}.`,
+          required: false,
+          schema: openSchemas ? {} : schema,
+        })),
+        result: {
+          name: "result",
+          description: "Captured stdin and argv.",
+          schema: { type: "object" },
+        },
+      },
+    ],
+    ...(components !== undefined ? { components: { schemas: components } } : {}),
+  });
+
+  const strictDoc = buildDoc(false);
+  const openDoc = buildDoc(true);
+  const strictDocPath = path.join(tmp, "strict.openrpc.json");
+  const openDocPath = path.join(tmp, "open.openrpc.json");
+  await writeFile(strictDocPath, `${JSON.stringify(strictDoc, null, 2)}\n`, "utf8");
+  await writeFile(openDocPath, `${JSON.stringify(openDoc, null, 2)}\n`, "utf8");
+
+  const resolved = parseOpenRpcDocument(strictDoc);
+  const model = openRpcToCliModel(resolved, {
+    inputId: "t11",
+    command: FIXTURE_CLI_PATH,
+  });
+  const luaPath = path.join(tmp, "actions.lua");
+  await writeFile(luaPath, generateRexLua([model]), "utf8");
+
+  const check = await runRexConfigCheck(luaPath, path.join(tmp, "hc"));
+  expect(check.exitCode, check.stderr).toBe(0);
+  expect(check.parsed.diagnostics ?? []).toEqual([]);
+
+  const rexOpen = await startIsolatedRex({
+    configPath: luaPath,
+    tempDir: path.join(tmp, "o"),
+    env: { FIXTURE_DOC: openDocPath },
+  });
+  activeRexServers.push(rexOpen);
+
+  const rexStrict = await startIsolatedRex({
+    configPath: luaPath,
+    tempDir: path.join(tmp, "s"),
+    env: { FIXTURE_DOC: strictDocPath },
+  });
+  activeRexServers.push(rexStrict);
+
+  for (const { param, value, sent } of cases) {
+    const expectedLine = `{"jsonrpc":"2.0","id":1,"method":"echo.request","params":{${JSON.stringify(param)}:${sent}}}\n`;
+    for (const [docKind, server] of [
+      ["open", rexOpen],
+      ["strict", rexStrict],
+    ] as const) {
+      const res = await server.doAction("t11_echo_request", { [param]: value });
+      expect(res.exitCode, `${label}/${docKind}/${param}: ${res.stderr}`).toBe(0);
+      const echo = JSON.parse(unwrapRexStringStdout(res.stdout)) as { rawStdin: string };
+      expect(echo.rawStdin, `${label}/${docKind}/${param}`).toBe(expectedLine);
+      console.log(
+        `TASK-11 ${label} [${docKind} socket=${server.socketPath}] ${param}: ${echo.rawStdin.trimEnd()}`,
+      );
+    }
+  }
+}
+
+describe("TASK-11: nested empty-table encoding through combinators and conditionals", () => {
+  test("TASK-11 allOf: every conjunct that names the member decides", async () => {
+    const O = { type: "object", properties: { items: {} } };
+    const A = { type: "object", properties: { items: { type: "array" } } };
+    const B = { type: "object", properties: { items: { type: "object" } } };
+    await runTask11Cases(
+      "allof",
+      {
+        allOfArrSecond: { allOf: [O, A] },
+        allOfArrFirst: { allOf: [A, O] },
+        allOfObj: { allOf: [O, B] },
+        allOfRefs: {
+          allOf: [
+            { $ref: "#/components/schemas/OpenItems" },
+            { $ref: "#/components/schemas/ArrItems" },
+          ],
+        },
+        allOfElems: {
+          type: "array",
+          allOf: [{ items: {} }, { items: { type: "array" } }],
+        },
+      },
+      [
+        { param: "allOfArrSecond", value: { items: [] }, sent: '{"items":[]}' },
+        { param: "allOfArrFirst", value: { items: [] }, sent: '{"items":[]}' },
+        { param: "allOfObj", value: { items: {} }, sent: '{"items":{}}' },
+        { param: "allOfRefs", value: { items: [] }, sent: '{"items":[]}' },
+        { param: "allOfElems", value: [[]], sent: "[[]]" },
+      ],
+      { OpenItems: O, ArrItems: A },
+    );
+  }, 60_000);
+
+  test("TASK-11 siblings: member named in properties, additionalProperties or items and a sibling combinator", async () => {
+    await runTask11Cases(
+      "sibs",
+      {
+        propsAnyOf: {
+          type: "object",
+          properties: { items: {} },
+          anyOf: [{ properties: { items: { type: "array" } } }],
+        },
+        propsAllOf: {
+          type: "object",
+          properties: { items: {} },
+          allOf: [{ properties: { items: { type: "array" } } }],
+        },
+        propsOneOf: {
+          type: "object",
+          properties: { kind: { type: "string" }, items: {} },
+          oneOf: [
+            {
+              properties: { kind: { const: "list" }, items: { type: "array" } },
+              required: ["kind"],
+            },
+            {
+              properties: { kind: { const: "map" }, items: { type: "object" } },
+              required: ["kind"],
+            },
+          ],
+        },
+        addlAllOf: {
+          type: "object",
+          additionalProperties: {},
+          allOf: [{ properties: { items: { type: "array" } } }],
+        },
+        itemsAnyOf: {
+          type: "array",
+          items: {},
+          anyOf: [{ items: { type: "array" } }],
+        },
+      },
+      [
+        { param: "propsAnyOf", value: { items: [] }, sent: '{"items":[]}' },
+        { param: "propsAllOf", value: { items: [] }, sent: '{"items":[]}' },
+        {
+          param: "propsOneOf",
+          value: { kind: "list", items: [] },
+          sent: '{"items":[],"kind":"list"}',
+        },
+        {
+          param: "propsOneOf",
+          value: { kind: "map", items: {} },
+          sent: '{"items":{},"kind":"map"}',
+        },
+        { param: "addlAllOf", value: { items: [] }, sent: '{"items":[]}' },
+        { param: "itemsAnyOf", value: [[]], sent: "[[]]" },
+      ],
+    );
+  }, 60_000);
+
+  test("TASK-11 conditionals: if/then/else and schema-form dependencies", async () => {
+    const ifThenSchema: unknown = JSON.parse(
+      '{"type":"object","properties":{"kind":{"type":"string"},"items":{}},"if":{"properties":{"kind":{"const":"list"}},"required":["kind"]},"then":{"properties":{"items":{"type":"array"}}},"else":{"properties":{"items":{"type":"object"}}}}',
+    );
+    const ifElseSchema: unknown = JSON.parse(
+      '{"type":"object","properties":{"kind":{"type":"string"},"items":{}},"if":{"properties":{"kind":{"const":"map"}},"required":["kind"]},"then":{"properties":{"items":{"type":"object"}}},"else":{"properties":{"items":{"type":"array"}}}}',
+    );
+    await runTask11Cases(
+      "cond",
+      {
+        ifThen: ifThenSchema,
+        ifElse: ifElseSchema,
+        depSchema: {
+          type: "object",
+          properties: { kind: { type: "string" }, items: {} },
+          dependencies: {
+            kind: { properties: { items: { type: "array" } } },
+          },
+        },
+      },
+      [
+        {
+          param: "ifThen",
+          value: { kind: "list", items: [] },
+          sent: '{"items":[],"kind":"list"}',
+        },
+        {
+          param: "ifThen",
+          value: { kind: "map", items: {} },
+          sent: '{"items":{},"kind":"map"}',
+        },
+        {
+          param: "ifElse",
+          value: { kind: "list", items: [] },
+          sent: '{"items":[],"kind":"list"}',
+        },
+        {
+          param: "ifElse",
+          value: { kind: "map", items: {} },
+          sent: '{"items":{},"kind":"map"}',
+        },
+        {
+          param: "depSchema",
+          value: { kind: "list", items: [] },
+          sent: '{"items":[],"kind":"list"}',
+        },
+        { param: "depSchema", value: { items: [] }, sent: '{"items":{}}' },
+      ],
+    );
+  }, 60_000);
+
+  test("TASK-11 guaranteed: shapes guaranteed previously keep their exact bytes", async () => {
+    await runTask11Cases(
+      "guar",
+      {
+        props: {
+          type: "object",
+          properties: { items: { type: "array" }, dict: { type: "object" } },
+        },
+        addlArr: { type: "object", additionalProperties: { type: "array" } },
+        addlObj: { type: "object", additionalProperties: { type: "object" } },
+        itemsArr: { type: "array", items: { type: "array" } },
+        itemsObj: { type: "array", items: { type: "object" } },
+        tuple: {
+          type: "array",
+          items: [{ type: "string" }, { type: "array" }, { type: "object" }],
+        },
+        addlItems: {
+          type: "array",
+          items: [{ type: "string" }],
+          additionalItems: { type: "array" },
+        },
+        holder: { $ref: "#/components/schemas/Holder" },
+        list: { $ref: "#/components/schemas/List" },
+        node: { $ref: "#/components/schemas/Node" },
+        open: { type: "object" },
+      },
+      [
+        { param: "props", value: { items: [], dict: {} }, sent: '{"dict":{},"items":[]}' },
+        { param: "addlArr", value: { x: [] }, sent: '{"x":[]}' },
+        { param: "addlObj", value: { x: {} }, sent: '{"x":{}}' },
+        { param: "itemsArr", value: [[]], sent: "[[]]" },
+        { param: "itemsObj", value: [{}], sent: "[{}]" },
+        { param: "tuple", value: ["a", [], {}], sent: '["a",[],{}]' },
+        { param: "addlItems", value: ["a", []], sent: '["a",[]]' },
+        { param: "holder", value: { items: [], dict: {} }, sent: '{"dict":{},"items":[]}' },
+        { param: "list", value: [], sent: "[]" },
+        {
+          param: "node",
+          value: { children: [{ children: [{ children: [] }] }] },
+          sent: '{"children":[{"children":[{"children":[]}]}]}',
+        },
+        { param: "open", value: { x: [] }, sent: '{"x":{}}' },
+      ],
+      {
+        Holder: {
+          type: "object",
+          properties: {
+            items: { $ref: "#/components/schemas/List" },
+            dict: { type: "object" },
+          },
+        },
+        List: { type: "array" },
+        Node: {
+          type: "object",
+          properties: {
+            children: {
+              type: "array",
+              items: { $ref: "#/components/schemas/Node" },
+            },
+          },
+        },
+      },
+    );
+  }, 60_000);
+});
