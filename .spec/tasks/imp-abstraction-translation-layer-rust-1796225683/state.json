@@ -423,8 +423,8 @@
           ]
         },
         "TASK-06": {
-          "status": "pending",
-          "merge_sha": null,
+          "status": "landed",
+          "merge_sha": "1e03b43443c90007cd1da5a1cd16957a52f805ba",
           "attempts": [
             {
               "at": "2026-12-04T01:57:30.965531Z",
@@ -443,6 +443,12 @@
               "kind": "review_cycle",
               "ref": "186d2f53-74ea-442c-9947-0069b1fe1ef4:cycle-2",
               "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-04T04:56:25.558847Z",
+              "kind": "implementer",
+              "ref": "e3b22081-bd63-4817-8757-55002fac29ba",
+              "by": "sprint_handoff register-implementer"
             }
           ],
           "triage": [
@@ -451,6 +457,13 @@
               "route": "contract",
               "reason": "Route contract holds (neither world nor test holds — all 8 frozen checks, 8 mutation controls, 21/21 framing probes plus live Hono conformance, and 123/123 workspace tests exited 0 locally on 9adaa26 — and code is refused at attempt 3) because TASK-06 leaves AC-1's check-mode drift contract open-ended ('Check mode writes nothing and reports drift') and leaves AC-6's inline node:*-only Draft-07 validator unbounded and ambiguous ('an integer outside +/-(2^53-1)' does not state whether it applies only to type:\"integer\" schemas as in TASK-02's landed preflight.ts:445-446 or to every numeric param including type:\"number\", where every IEEE-754 double |v| >= 2^53 satisfies Number.isInteger(v)), so each cycle closed every prior finding (F-TASK-06-1, F-TASK-06-2) only to trigger new drift (F-TASK-06-3) and numeric (F-TASK-06-4, F-TASK-06-5) expectations. Both ACs can and must state closed, structurally checkable rules with stop rules: AC-1 must enumerate exact no-write/no-compile drift properties — regular-file UTF-8 byte equality for emitted OpenRPC files, regular-file UTF-8 byte equality plus 0755 executable mode for emitted CLI scripts (cli/*.ts), and for release=true && compile=true binaries a deterministic SHA-256 build-integrity sidecar written inside dist/ only at release compile time and verified without recompiling or executing the binary (preserving cross-compile compile_target support and keeping non-release outputs and TASK-07's 6-file check clean, with a stop rule excluding simultaneous binary-and-sidecar tampering); AC-6 must enumerate the closed list of 32 Draft-07 validation/applicator keywords plus $ref and boolean schemas guaranteed by jsonrpc-cli.ts (ignoring annotations such as format), require exact BigInt decimal multipleOf on Number.prototype.toString() matching TASK-10 AC-1 (zero floating-point division, zero tolerance fallback, zero npm deps, closing F-TASK-06-4), pin unambiguously whether +/-(2^53-1) applies only to type:\"integer\" (matching TASK-02 preflight.ts) or to every numeric param value at the param boundary while keeping result validation under Draft-07 number semantics (resolving F-TASK-06-5), and add a stop rule placing unpinned Draft-07/JS corner cases (such as object-literal __proto__ schema keys, %-encoded $ref tokens, and format assertions) out of scope. The attempts also prove a clean split seam that can land now: narrowing TASK-06 AC-1 and AC-6 to what 9adaa26 already proved lets verified commit 9adaa26 (AC-2/3/4/5/7/8 PASS, all 8 checks and mutations green, 123/123 workspace tests) land immediately to unblock TASK-07 and TASK-08 (none of openrpc/fixtures/*.json or loopback-services.ts uses multipleOf or type:\"number\", and TASK-07/TASK-08 do not test chmod script drift or replaced release binaries), moving the closed AC-1 drift rule (F-TASK-06-3) and closed AC-6 validator/numeric rules (F-TASK-06-4, F-TASK-06-5) into a small 3-file follow-up task (packages/action-network-client-generator/src/network-module.ts, src/jsonrpc-cli.ts, and test/network-module.test.ts, completely file-disjoint from TASK-03, TASK-04, TASK-07, TASK-08, TASK-10, and TASK-11) — or, if the owner prefers not to split, the same AC-1 and AC-6 contract amendments close all three findings in place on top of 9adaa26 in one cycle.",
               "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-04T04:55:49.291414Z",
+              "route": "revised",
+              "reason": "revise ask ask-23 published at 9c4e3a28c6f2556338938aa7576f27dfddb0853d",
+              "by": "sprint_handoff publish-plan",
               "covers": []
             }
           ]
@@ -515,7 +528,7 @@
           ]
         },
         "TASK-11": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "08971014db474a5a12bfdb523b7122d033102586",
           "attempts": [
             {

@@ -613,3 +613,32 @@ remainder of split: check mode also compares each emitted CLI script's mode (dri
 **Not changed:** the objective, the text of AC-2 to AC-5, AC-7 and AC-8, all eight verify commands, the Test Criteria table, the `reproduction` fixture, the 8 write paths, the dependencies on TASK-01, TASK-02 and TASK-05, and the AGENT line.
 
 **What this sprint accepts until the follow-up lands.** A param with more than 12 decimal places can pass multipleOf when Draft-07 refuses it, so 1e-13 under multipleOf 1 is sent to the service. `--check` reports clean output for an emitted script that lost its execute bit, which Rex then cannot start, and for a compiled binary replaced by a newer non-empty executable. No fixture, gate step, or check in TASK-07 or TASK-08 runs into any of these.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-06",
+  "commit_sha": "737b4a600b7c950ea7de2302be37942efa837c41",
+  "done": "Re-verified clean branch tip 737b4a600b7c950ea7de2302be37942efa837c41 (the clean ask-23 trunk merge onto cycle-2 candidate 9adaa26767de2e54485412cfbc17979e58c3fdab with zero diff in packages/action-network-client-generator) against the narrowed TASK-06 contract with zero repository modifications. All eight AC verification commands passed twice deterministically on 737b4a600b7c950ea7de2302be37942efa837c41 (AC-1, AC-3 including T2 conformance against updated packages/rex-codegen/src/conformance.ts, AC-4, and AC-8 in implementer-cycle-3/green/ac-{1,3,4,8}.log; AC-2, AC-5, AC-6, and AC-7 in implementer-cycle-3/green/ac-{2,5,6,7}-run2.log beside the retained earlier host-load timeout logs), narrow real-process probes verified AC-1's extra comparison (c) cases and AC-6's integer-vs-number pin (implementer-cycle-3/diag-execve-latency.log), and all five AGENTS.md gates exited 0 on clean 737b4a600b7c950ea7de2302be37942efa837c41 (bun install --frozen-lockfile, Biome 2.6.9 lint, TypeScript typecheck across both packages, full workspace bun test reporting 0 fail, and bash scripts/check-workflows.sh in implementer-cycle-3/green/gates.log).",
+  "deviations": [
+    "Per TASK-06.md Agent instructions #1-#2, made zero code or test edits on clean branch tip 737b4a600b7c950ea7de2302be37942efa837c41; cycle-1 and cycle-2 RED logs remain intact under implementer-cycle-1/red/ and implementer-cycle-2/red/, and fresh cycle-3 deterministic GREEN receipts for AC-2, AC-5, AC-6, and AC-7 are written with a -run2.log suffix beside the retained earlier host-load timeout logs under implementer-cycle-3/green/."
+  ],
+  "concerns": [
+    "Emitted CLI TypeScript files are formatted by formatTsLiteral in packages/action-network-client-generator/src/network-module.ts and pass clever-girl's Biome 2.6.9; TASK-07 should also verify them against home-one's Biome 2.6.8.",
+    "Until the ask-23 follow-up task lands, check mode does not report permission-only script drift or replaced release-binary bytes (packages/action-network-client-generator/src/network-module.ts:1066-1109,1305-1338), and isMultipleOf (packages/action-network-client-generator/src/jsonrpc-cli.ts:361-383) retains its tolerance fallback for sub-1e-12 remainders.",
+    "Under heavy concurrent macOS host load, first-execve() provenance scanning on freshly written 0755 scripts and compiled binaries can take 3-5s before JS starts, which can occasionally trip packages/action-network-client-generator/test/network-module.test.ts:2643-2657 (unwarmed 3000ms/<2500ms check on badFileCases[0]) and default 5000ms per-test timeouts at :270, :781, :1612, and :2277.",
+    "Pre-send vs post-send transport error classification in packages/action-network-client-generator/src/jsonrpc-cli.ts relies on Bun 1.4.2 fetch() error codes and should be re-verified when upgrading Bun."
+  ],
+  "findings": [
+    "Clean branch tip 737b4a600b7c950ea7de2302be37942efa837c41 is byte-identical to 9adaa26767de2e54485412cfbc17979e58c3fdab across all 8 write_allowed files in packages/action-network-client-generator/ (`git diff --stat 9adaa26767de2e54485412cfbc17979e58c3fdab HEAD -- packages/action-network-client-generator` is empty) and the merge-base-to-HEAD diff touches exactly those 8 files.",
+    "review_rules.py list against all 8 write_allowed paths returned root AGENTS.md with status no-section and zero rules.",
+    "Narrow real-process probes on 737b4a600b7c950ea7de2302be37942efa837c41 (implementer-cycle-3/diag-execve-latency.log) verified AC-1 comparison (c) extra cases (OpenRPC document newer than binary, symlink binary, empty 0755 binary each reported as drift without writing/modifying; clean release=false returned []) and AC-6's integer-vs-number pin (type 'integer' sent 9007199254740991 and refused 9007199254740992, -9007199254740992, and 1e21 with integer_out_of_range and 0 requests; type 'number' and ['number','integer'] sent 9007199254740992 and 1e21 with 1 request each).",
+    "Earlier cycle-3 timing failures under concurrent macOS host load (retained in implementer-cycle-3/recovery-note.md and driver-cycle-3/recovery-note.md) were traced via timestamped probes to pre-JS macOS first-execve() scanning (3189ms-5280ms pre-JS vs 0-1ms JS runtime and 8-15ms warm execve()); after load settled, AC-2, AC-5, AC-6, and AC-7 each passed twice deterministically in implementer-cycle-3/green/ac-{2,5,6,7}-run2.log.",
+    "All five AGENTS.md gates exited 0 on clean 737b4a600b7c950ea7de2302be37942efa837c41 in implementer-cycle-3/green/gates.log: bun install --frozen-lockfile (no changes), bun run lint (Biome 2.6.9 Checked 56 files, 0 fixes), bun run typecheck (exit 0 across both workspaces), full workspace bun test (0 fail), and bash scripts/check-workflows.sh (exit 0).",
+    "Installed @trpc/server 11.35.1 exports TRPC_ERROR_CODES_BY_KEY from @trpc/server/rpc with 21 keys, none colliding with -32090, -32091, -32092, -32097, -32098, or 400..599."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
