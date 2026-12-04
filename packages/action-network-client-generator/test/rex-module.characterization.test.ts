@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   type BuildRexModuleInput,
   buildRexModule,
+  bundleRuntimeModule,
   findExtraManagedModuleFiles,
 } from "../src/rex-module.ts";
 import {
@@ -630,6 +631,47 @@ describe("rex-module characterization", () => {
           message: "Configuration must declare at least one service",
         },
       ],
+    });
+  });
+
+  test("bundleRuntimeModule rejects with AggregateError (not bundle_failed) when runtime module has a syntax error", async () => {
+    // Defect: docs/configuration.md:318 documents bundle_failed when Bun.build fails; today
+    // Bun.build throws AggregateError so bundleRuntimeModule rejects instead of returning.
+    const tmp = await makeTempDir("cg-rex-char-bundle-syntax-");
+    const badRuntimePath = path.join(tmp, "bad-runtime.ts");
+    await Bun.write(badRuntimePath, "export async function runRuntimeProgram( { broken\n");
+
+    let caught: unknown;
+    try {
+      await bundleRuntimeModule({ userAgent: "x", services: [] }, "m", badRuntimePath);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(AggregateError);
+    expect((caught as AggregateError).message).toBe("Bundle failed");
+  });
+
+  test("bundleRuntimeModule returns bundle_failed when runtime module imports bare builtin fs", async () => {
+    // Defect: docs/configuration.md:281,318 refuse external package imports only; today a bare
+    // builtin import like "fs" is refused because only node: and bun: prefixes are allowed.
+    const tmp = await makeTempDir("cg-rex-char-bundle-fs-");
+    const fsRuntimePath = path.join(tmp, "fs-runtime.ts");
+    await Bun.write(
+      fsRuntimePath,
+      [
+        'import fs from "fs";',
+        "export async function runRuntimeProgram(): Promise<number> {",
+        '  return typeof fs.existsSync === "function" ? 0 : 1;',
+        "}",
+        "",
+      ].join("\n"),
+    );
+
+    const res = await bundleRuntimeModule({ userAgent: "x", services: [] }, "m", fsRuntimePath);
+    expect(res).toEqual({
+      ok: false,
+      error: "bundle_failed",
+      message: "Module bundle retained external package import(s): fs",
     });
   });
 });
