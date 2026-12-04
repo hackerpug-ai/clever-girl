@@ -1063,6 +1063,22 @@ async function compileCliBinary(
   }
 }
 
+/** The SHA-256 record generate writes beside a compiled binary: `<hex>  <name>\n` (shasum -c format). */
+async function binaryHashRecord(binaryPath: string): Promise<string> {
+  const hex = new Bun.CryptoHasher("sha256")
+    .update(await Bun.file(binaryPath).bytes())
+    .digest("hex");
+  return `${hex}  ${path.basename(binaryPath)}\n`;
+}
+
+async function hasMode(filePath: string, mode: number): Promise<boolean> {
+  try {
+    return ((await stat(filePath)).mode & 0o7777) === mode;
+  } catch {
+    return false;
+  }
+}
+
 async function fileMatchesContent(filePath: string, expected: string): Promise<boolean> {
   const file = Bun.file(filePath);
   if (!(await file.exists())) return false;
@@ -1105,7 +1121,7 @@ async function isCompiledBinaryFresh(
       return false;
     }
   }
-  return true;
+  return fileMatchesContent(`${binaryPath}.sha256`, await binaryHashRecord(binaryPath));
 }
 
 /**
@@ -1316,7 +1332,7 @@ export async function runNetworkModule(rawRequest: unknown): Promise<ModuleRespo
     }
     for (const cli of plannedClis) {
       const scriptFresh = await fileMatchesContent(cli.scriptPath, cli.content);
-      if (!scriptFresh) {
+      if (!scriptFresh || !(await hasMode(cli.scriptPath, 0o755))) {
         driftedFiles.push(cli.scriptPath);
       }
       if (useCompiledBinary) {
@@ -1350,6 +1366,7 @@ export async function runNetworkModule(rawRequest: unknown): Promise<ModuleRespo
       await mkdir(distDir, { recursive: true });
       for (const cli of plannedClis) {
         await compileCliBinary(cli.scriptPath, cli.binaryPath, config.compile_target);
+        await Bun.write(`${cli.binaryPath}.sha256`, await binaryHashRecord(cli.binaryPath));
       }
     }
   }

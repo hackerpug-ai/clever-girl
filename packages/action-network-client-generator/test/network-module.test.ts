@@ -2886,3 +2886,341 @@ describe("AC-8: Legacy compatibility, @deprecated lua-generator, zero service-sp
     );
   });
 });
+
+async function readMode(filePath: string): Promise<number> {
+  return (await stat(filePath)).mode & 0o7777;
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+describe("TASK-12: check-mode script mode, release binary sha256 record, and exact multipleOf", () => {
+  test("TASK-12 script mode: check mode reports non-0755 script permissions without chmodding or listing the binary", async () => {
+    const workDir = await makeTempDir("cg-task12-mode-");
+    const identityOpenApiPath = path.join(FIXTURES_DIR, "identity.openapi.json");
+    const source = { kind: "openapi", path: identityOpenApiPath };
+
+    // 1. Unbundled single-service dev (release=false)
+    const devConfig = {
+      packaging: "unbundled",
+      target: "out-dev",
+      url: "https://api.example.com",
+      source,
+    };
+    const devGenerated = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_dev",
+      mode: "generate",
+      release: false,
+      moduleConfig: devConfig,
+    });
+    const devScript = path.join(workDir, "out-dev", "cli", "index.ts");
+    expect(must(devGenerated.services[0], "dev service").command).toBe(devScript);
+    expect(await readMode(devScript)).toBe(0o755);
+
+    const observedDevModes: string[] = [];
+    for (const mode of [0o644, 0o775, 0o700]) {
+      chmodSync(devScript, mode);
+      const check = await emitServiceViaModuleRun({
+        configDir: workDir,
+        inputId: "id_dev",
+        mode: "check",
+        release: false,
+        moduleConfig: devConfig,
+      });
+      expect(check.drifted_files).toEqual([devScript]);
+      expect(check.services[0]?.command).toBe(devScript);
+      const afterMode = await readMode(devScript);
+      expect(afterMode).toBe(mode);
+      observedDevModes.push(`0${afterMode.toString(8)}=>${JSON.stringify(check.drifted_files)}`);
+    }
+
+    chmodSync(devScript, 0o755);
+    const devClean = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_dev",
+      mode: "check",
+      release: false,
+      moduleConfig: devConfig,
+    });
+    expect(devClean.drifted_files).toEqual([]);
+    expect(devClean.services[0]?.command).toBe(devScript);
+    expect(await readMode(devScript)).toBe(0o755);
+
+    // 2. Two services in one unbundled input (alpha + beta)
+    const multiConfig = {
+      packaging: "unbundled",
+      target: "out-multi",
+      binary_name: "idm",
+      services: {
+        alpha: { source, url: "https://a.example.com" },
+        beta: { source, url: "https://b.example.com" },
+      },
+    };
+    await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_multi",
+      mode: "generate",
+      release: false,
+      moduleConfig: multiConfig,
+    });
+    const betaScript = path.join(workDir, "out-multi", "cli", "idm-beta.ts");
+    chmodSync(betaScript, 0o644);
+    const multiCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_multi",
+      mode: "check",
+      release: false,
+      moduleConfig: multiConfig,
+    });
+    expect(multiCheck.drifted_files).toEqual([betaScript]);
+    expect(await readMode(betaScript)).toBe(0o644);
+
+    // 3. Release build (release=true, compile=true): script mode drift never lists binary
+    const relConfig = {
+      packaging: "unbundled",
+      target: "out-rel",
+      dist_dir: "dist-rel",
+      binary_name: "id-cli",
+      compile: true,
+      url: "https://api.example.com",
+      source,
+    };
+    const relGenerated = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "generate",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    const relScript = path.join(workDir, "out-rel", "cli", "index.ts");
+    const relBin = path.join(workDir, "dist-rel", "id-cli");
+    expect(must(relGenerated.services[0], "release service").command).toBe(relBin);
+
+    chmodSync(relScript, 0o644);
+    const relCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(relCheck.drifted_files).toEqual([relScript]);
+    expect(relCheck.services[0]?.command).toBe(relBin);
+    expect(await readMode(relScript)).toBe(0o644);
+
+    console.log(
+      `TASK-12 script mode observation: dev=[${observedDevModes.join(", ")}] clean=${JSON.stringify(devClean.drifted_files)} multi=${JSON.stringify(multiCheck.drifted_files)} rel=${JSON.stringify(relCheck.drifted_files)} relCommand=${relCheck.services[0]?.command}`,
+    );
+  }, 180_000);
+
+  test("TASK-12 binary hash: generate writes sha256 record beside release binary and check detects replaced binary or bad record without running or rewriting it", async () => {
+    const workDir = await makeTempDir("cg-task12-hash-");
+    const identityOpenApiPath = path.join(FIXTURES_DIR, "identity.openapi.json");
+    const relConfig = {
+      packaging: "unbundled",
+      target: "out-rel",
+      dist_dir: "dist-rel",
+      binary_name: "id-cli",
+      compile: true,
+      url: "https://api.example.com",
+      source: { kind: "openapi", path: identityOpenApiPath },
+    };
+
+    const generated = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "generate",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    const bin = must(generated.services[0], "release service").command;
+    expect(bin).toBe(path.join(workDir, "dist-rel", "id-cli"));
+    const recordPath = `${bin}.sha256`;
+    const compiledBytes = await Bun.file(bin).bytes();
+
+    // 1. Clean check reports no drift
+    const cleanCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(cleanCheck.drifted_files).toEqual([]);
+    expect(cleanCheck.services[0]?.command).toBe(bin);
+
+    // 2. Replace binary with newer 0755 script that touches a marker and exits 7
+    const markerPath = path.join(workDir, "binary-executed.marker");
+    const fakeScript = `#!/bin/sh\ntouch '${markerPath}'\nexit 7\n`;
+    await Bun.write(bin, fakeScript);
+    chmodSync(bin, 0o755);
+    const futureDate = new Date(Date.now() + 60_000);
+    await utimes(bin, futureDate, futureDate);
+    const fakeMtimeBefore = (await stat(bin)).mtimeMs;
+
+    const replacedCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(replacedCheck.drifted_files).toEqual([bin]);
+    expect(replacedCheck.services[0]?.command).toBe(bin);
+    expect(existsSync(markerPath)).toBe(false);
+    expect(await Bun.file(bin).text()).toBe(fakeScript);
+    expect((await stat(bin)).mtimeMs).toBe(fakeMtimeBefore);
+
+    // 3. Verify sha256 record line matches shasum -a 256 -c format
+    const expectedRecord = `${sha256Hex(compiledBytes)}  id-cli\n`;
+    const actualRecord = await Bun.file(recordPath).text();
+    expect(actualRecord).toBe(expectedRecord);
+
+    // 4. Write compiled bytes back with the same future mtime -> clean check
+    await Bun.write(bin, compiledBytes);
+    chmodSync(bin, 0o755);
+    await utimes(bin, futureDate, futureDate);
+    const restoredCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(restoredCheck.drifted_files).toEqual([]);
+
+    // 5. Delete record -> reports binary drift without recreating record
+    await rm(recordPath);
+    const missingRecordCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(missingRecordCheck.drifted_files).toEqual([bin]);
+    expect(existsSync(recordPath)).toBe(false);
+
+    // 6. Write 64 zeros to record -> reports binary drift without modifying record
+    const zeroRecord = `${"0".repeat(64)}  id-cli\n`;
+    await Bun.write(recordPath, zeroRecord);
+    const zeroRecordCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(zeroRecordCheck.drifted_files).toEqual([bin]);
+    expect(await Bun.file(recordPath).text()).toBe(zeroRecord);
+
+    console.log(
+      `TASK-12 binary hash observation: clean=${JSON.stringify(cleanCheck.drifted_files)} replaced=${JSON.stringify(replacedCheck.drifted_files)} markerExists=${existsSync(markerPath)} record=${actualRecord.trim()} restored=${JSON.stringify(restoredCheck.drifted_files)} missingRecord=${JSON.stringify(missingRecordCheck.drifted_files)} zeroRecord=${JSON.stringify(zeroRecordCheck.drifted_files)}`,
+    );
+  }, 180_000);
+
+  test("TASK-12 multipleOf: inline validator decides multipleOf exactly via BigInt decimals with 0 HTTP requests on refusal", async () => {
+    const workDir = await makeTempDir("cg-task12-mult-");
+    const openApiPath = path.join(workDir, "mult.openapi.json");
+    const openApiDoc = {
+      openapi: "3.1.0",
+      info: {
+        title: "MultipleOf Service",
+        description: "Exact multipleOf validation fixture.",
+        version: "1.0.0",
+      },
+      paths: {
+        "/m": {
+          post: {
+            operationId: "mult",
+            summary: "Check multipleOf values",
+            description: "Echoes the JSON body when numeric params satisfy multipleOf.",
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      one: { type: "number", multipleOf: 1 },
+                      tenth: { type: "number", multipleOf: 0.1 },
+                      three: { type: "number", multipleOf: 3 },
+                      cent: { type: "number", multipleOf: 0.01 },
+                      tiny: { type: "number", multipleOf: 1e-7 },
+                    },
+                  },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "Echoed raw request body.",
+                content: { "application/json": { schema: {} } },
+              },
+            },
+          },
+        },
+      },
+    };
+    await Bun.write(openApiPath, JSON.stringify(openApiDoc, null, 2));
+
+    const srv = await startCustomHttpServer(async (req) =>
+      Response.json({ rawBody: await req.text() }),
+    );
+
+    const emitted = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "mult_svc",
+      moduleConfig: {
+        packaging: "unbundled",
+        target: "out",
+        url: srv.url,
+        allow_loopback_http: true,
+        source: { kind: "openapi", path: openApiPath },
+      },
+    });
+    const cliCommand = must(emitted.services[0], "mult service").command;
+
+    const cases: ReadonlyArray<{
+      readonly param: string;
+      readonly text: string;
+      readonly expectSent: boolean;
+    }> = [
+      { param: "one", text: "1e-13", expectSent: false },
+      { param: "one", text: "1e21", expectSent: true },
+      { param: "tenth", text: "0.3", expectSent: true },
+      { param: "tenth", text: "0.31", expectSent: false },
+      { param: "tenth", text: "0.30000000000000004", expectSent: false },
+      { param: "three", text: "1e17", expectSent: false },
+      { param: "cent", text: "1.15", expectSent: true },
+      { param: "tiny", text: "3e-7", expectSent: true },
+    ];
+
+    for (const c of cases) {
+      const beforeCount = srv.requestCount();
+      const out = await invokeEmittedCli(
+        [cliCommand],
+        `{"jsonrpc":"2.0","id":1,"method":"mult","params":{"${c.param}":${c.text}}}\n`,
+      );
+      expect(out.raw.exitCode, `${c.param}=${c.text}: ${out.raw.stderr}`).toBe(0);
+      if (c.expectSent) {
+        expect(out.reply?.error, `${c.param}=${c.text} should send`).toBeUndefined();
+        expect(srv.requestCount()).toBe(beforeCount + 1);
+        expect((out.reply?.result as { rawBody?: string } | undefined)?.rawBody).toBe(
+          JSON.stringify({ [c.param]: Number(c.text) }),
+        );
+      } else {
+        expect(out.reply?.error?.code, `${c.param}=${c.text} should refuse`).toBe(-32602);
+        expect(out.reply?.error?.data?.issues).toEqual([{ field: c.param, code: "multiple_of" }]);
+        expect(srv.requestCount()).toBe(beforeCount);
+      }
+    }
+
+    expect(srv.requestCount()).toBe(4);
+    console.log(
+      `TASK-12 multipleOf observation: loopback=${srv.url} sent=4 refused=4 totalHttpRequests=${srv.requestCount()}`,
+    );
+  }, 120_000);
+});
