@@ -514,6 +514,42 @@ describe("Kamino Rex modules", () => {
     expect(apiRes.actions).toEqual([...EXPECTED_MODULE_ACTIONS]);
     expect(apiRes.files).toHaveLength(3);
 
+    const expectedFileOrder = [
+      "manifest.json",
+      "fixture-actions.lua",
+      "fixture-actions.js",
+    ] as const;
+    const expectedApiFiles = await Promise.all(
+      expectedFileOrder.map(async (fileName) => {
+        const filePath = path.join(apiOutDir, fileName);
+        const diskBytes = await Bun.file(filePath).bytes();
+        return { path: filePath, bytes: diskBytes, sha256: sha256BytesHex(diskBytes) };
+      }),
+    );
+    expect(apiRes.files.map((f) => ({ path: f.path, sha256: f.sha256 }))).toEqual(
+      expectedApiFiles.map((f) => ({ path: f.path, sha256: f.sha256 })),
+    );
+    for (const [i, expectedFile] of expectedApiFiles.entries()) {
+      const actualFile = apiRes.files[i];
+      expect(actualFile).toBeDefined();
+      if (actualFile !== undefined) {
+        expect(Buffer.compare(actualFile.bytes, expectedFile.bytes)).toBe(0);
+      }
+    }
+
+    const expectedCliFiles = await Promise.all(
+      expectedFileOrder.map(async (fileName) => {
+        const filePath = path.join(cliOutDir, fileName);
+        const diskBytes = await Bun.file(filePath).bytes();
+        return {
+          path: filePath,
+          sha256: sha256BytesHex(diskBytes),
+          bytes: diskBytes.byteLength,
+        };
+      }),
+    );
+    expect(cliJson.files).toEqual(expectedCliFiles);
+
     // Module folder holds exactly 3 files, no .entries or extra file.
     const cliEntries = (await readdir(cliOutDir)).sort();
     const apiEntries = (await readdir(apiOutDir)).sort();
@@ -581,6 +617,11 @@ describe("Kamino Rex modules", () => {
     expect(luaText).not.toContain(runtimeToken);
     expect(jsText).not.toContain(runtimeToken);
     expect(jsText).toContain("CG_MODULE_TOKEN");
+    expect(jsText).not.toContain("./router.ts");
+    expect(jsText).not.toContain("CG_ID_HEALTH_TOKEN");
+    expect(jsText).not.toContain("CG_ID_BIND_TOKEN");
+    expect(jsText).toContain("CG_ID_CLOSE_TOKEN");
+    expect(jsText).toContain("CG_ID_REFRESH_TOKEN");
 
     // Bundle execution with real Bun, --no-install, cwd="/", empty env={}.
     const versionRes = await runCmd([process.execPath, "--no-install", jsPath, "--version"], {
