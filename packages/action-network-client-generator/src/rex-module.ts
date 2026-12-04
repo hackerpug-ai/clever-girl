@@ -235,6 +235,24 @@ function collectResolvedInlineAuthIssues(
   return issues;
 }
 
+function refusedSource(
+  sourceIndex: number,
+  issues: readonly ConfigRefusal[],
+): {
+  readonly ok: false;
+  readonly error: "invalid_config";
+  readonly message: string;
+  readonly issues: readonly ConfigRefusal[];
+} {
+  const detail = issues.map((issue) => `${issue.code} at ${issue.field}`).join("; ");
+  return {
+    ok: false,
+    error: "invalid_config",
+    message: `Configuration at source[${sourceIndex}] was refused: ${detail}`,
+    issues,
+  };
+}
+
 function validateAndCollectServices(sources: readonly RexModuleSource[]):
   | { readonly ok: true; readonly entries: readonly ResolvedModuleEntry[] }
   | {
@@ -248,13 +266,7 @@ function validateAndCollectServices(sources: readonly RexModuleSource[]):
   for (const [sourceIndex, source] of sources.entries()) {
     const validated = validateConfig(source.config);
     if (!validated.ok) {
-      const detail = validated.issues.map((issue) => `${issue.code} at ${issue.field}`).join("; ");
-      return {
-        ok: false,
-        error: "invalid_config",
-        message: `Configuration at source[${sourceIndex}] was refused: ${detail}`,
-        issues: validated.issues,
-      };
+      return refusedSource(sourceIndex, validated.issues);
     }
     // Rex modules never embed literal bearer values, even when a config opts into
     // `allowInlineAuthValues` for legacy `generate`.
@@ -269,13 +281,7 @@ function validateAndCollectServices(sources: readonly RexModuleSource[]):
       inlineIssues.push(...collectResolvedInlineAuthIssues(validated.config.services));
     }
     if (inlineIssues.length > 0) {
-      const detail = inlineIssues.map((issue) => `${issue.code} at ${issue.field}`).join("; ");
-      return {
-        ok: false,
-        error: "invalid_config",
-        message: `Configuration at source[${sourceIndex}] was refused: ${detail}`,
-        issues: inlineIssues,
-      };
+      return refusedSource(sourceIndex, inlineIssues);
     }
     for (const service of validated.config.services) {
       if (seenUuids.has(service.uuid)) {
