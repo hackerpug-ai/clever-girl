@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildClient } from "./builder.ts";
 import type { CleverGirlConfigInput } from "./config.ts";
+import { runNetworkModule } from "./network-module.ts";
 import { emitOpenRpcFromFile, type OpenRpcInfoInput } from "./openrpc-emitter.ts";
 
 /**
@@ -16,6 +17,10 @@ import { emitOpenRpcFromFile, type OpenRpcInfoInput } from "./openrpc-emitter.ts
  *        [--export <name>] [--out <path>] [--title <title>] [--doc-version <version>]
  *        [--description <text>] [--auth-scheme <name>]... [--reserved-header <name>]...
  *        [--trpc-openapi] [--check]
+ *
+ *   action-network-client-generator module-run
+ *        Reads one `clever-girl-module/v1` JSON request on stdin and writes one
+ *        `clever-girl-module/v1` JSON response line on stdout.
  */
 
 type GenerateCliOptions = {
@@ -43,7 +48,13 @@ type EmitOpenRpcCliOptions = {
   readonly check: boolean;
 };
 
-type CliOptions = GenerateCliOptions | EmitOpenRpcCliOptions;
+type ModuleRunCliOptions = {
+  readonly command: "module-run";
+};
+
+type CliOptions = GenerateCliOptions | EmitOpenRpcCliOptions | ModuleRunCliOptions;
+
+const MAX_MODULE_REQUEST_BYTES = 16 * 1024 * 1024;
 
 const USAGE = [
   "Usage: action-network-client-generator generate --config <file> [--out-dir <dir>]",
@@ -52,6 +63,7 @@ const USAGE = [
   "       [--export <name>] [--out <path>] [--title <title>] [--doc-version <version>]",
   "       [--description <text>] [--auth-scheme <name>]... [--reserved-header <name>]...",
   "       [--trpc-openapi] [--check]",
+  "       action-network-client-generator module-run",
 ].join("\n");
 
 function readFlagValue(args: readonly string[], index: number, flag: string): string {
@@ -218,7 +230,49 @@ function parseArgs(argv: readonly string[]): CliOptions {
   const command = argv[0];
   if (command === "generate") return parseGenerateArgs(argv);
   if (command === "emit-openrpc") return parseEmitOpenRpcArgs(argv);
+  if (command === "module-run") {
+    if (argv.length > 1) {
+      throw new Error(`module-run accepts no arguments\n${USAGE}`);
+    }
+    return { command: "module-run" };
+  }
   throw new Error(`Unknown command: ${command}\n${USAGE}`);
+}
+
+async function readBoundedStdinUtf8(maxBytes: number): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of Bun.stdin.stream()) {
+    total += chunk.byteLength;
+    if (total > maxBytes) {
+      throw new Error("module-run request exceeds maximum allowed stdin size");
+    }
+    chunks.push(chunk);
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: true }).decode(combined);
+}
+
+async function runModuleRun(): Promise<number> {
+  const rawText = await readBoundedStdinUtf8(MAX_MODULE_REQUEST_BYTES);
+  const trimmed = rawText.trim();
+  if (trimmed.length === 0) {
+    throw new Error("module-run requires a clever-girl-module/v1 JSON request on stdin");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error("module-run stdin was not valid JSON");
+  }
+  const response = await runNetworkModule(parsed);
+  await Bun.write(Bun.stdout, `${JSON.stringify(response)}\n`);
+  return 0;
 }
 
 async function runEmitOpenRpc(options: EmitOpenRpcCliOptions): Promise<number> {
@@ -276,6 +330,9 @@ async function run(argv: readonly string[]): Promise<number> {
   const options = parseArgs(argv);
   if (options.command === "emit-openrpc") {
     return runEmitOpenRpc(options);
+  }
+  if (options.command === "module-run") {
+    return runModuleRun();
   }
   const config = await loadConfig(options.configPath);
   const configDir = path.dirname(path.resolve(options.configPath));

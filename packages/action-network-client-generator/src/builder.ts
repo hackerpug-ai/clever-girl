@@ -73,6 +73,8 @@ export function resolveCompileArgs(entryPath: string, outfile: string, target?: 
     "bun",
     "build",
     "--compile",
+    "--no-compile-autoload-dotenv",
+    "--no-compile-autoload-bunfig",
     ...(target !== undefined ? [`--target=${target}`] : []),
     "--outfile",
     outfile,

@@ -62,7 +62,29 @@ export type {
   TrpcProcedureKind,
 } from "./contract.ts";
 export { fromLua, type JsonSchemaLike } from "./from-lua.ts";
-
+export {
+  type EmbeddedHttpBinding,
+  type EmbeddedJsonSchema,
+  type EmbeddedMethodObject,
+  type EmbeddedOpenRpcDocument,
+  type EmbeddedParamDescriptor,
+  type EmbeddedResultDescriptor,
+  HTTP_STATUS_MAX,
+  HTTP_STATUS_MIN,
+  handleJsonRpcRequest,
+  JSONRPC_ERROR_CODES,
+  type JsonRpcProcessOutcome,
+  type JsonRpcServiceSpec,
+  MAX_CREDENTIAL_FILE_BYTES,
+  MAX_JSONRPC_REQUEST_BYTES,
+  type RuntimeAfterSuccessHook,
+  type RuntimeCliSpec,
+  type RuntimeEnvRef,
+  type RuntimeHeaderRef,
+  type RuntimeUrlSpec,
+  runJsonRpcCli,
+  TRPC_ERROR_CODE_KEY_LIST,
+} from "./jsonrpc-cli.ts";
 export {
   actionArgsJsonSchema,
   type GenerateLuaOptions,
@@ -71,6 +93,19 @@ export {
   type LuaActionTarget,
   luaString,
 } from "./lua-generator.ts";
+export {
+  MODULE_PROTOCOL_VERSION,
+  type ModuleRequest,
+  type ModuleResponse,
+  type ModuleServiceEntry,
+  NetworkModuleError,
+  type NetworkModuleIssue,
+  type NormalizedNetworkModuleConfig,
+  type NormalizedNetworkServiceConfig,
+  parseNetworkModuleRequest,
+  runNetworkModule,
+  validateNetworkModuleConfig,
+} from "./network-module.ts";
 export {
   type EmitOpenRpcFromFileOptions,
   type EmitOpenRpcOptions,

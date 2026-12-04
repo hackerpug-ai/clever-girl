@@ -205,6 +205,31 @@ their input and output schemas, and their metadata.
 OpenAPI document. See [docs/interfaces.md](docs/interfaces.md) for how each interface is read and
 called, and for the limits of the compiled program.
 
+## Use as a rex-codegen module
+
+`@hackerpug-ai/action-network-client-generator` also acts as an external `clever-girl-module/v1`
+module for `@hackerpug-ai/rex-codegen` via the `module-run` subcommand:
+
+```sh
+action-network-client-generator module-run
+```
+
+- Reads one closed `clever-girl-module/v1` JSON request from `stdin` and writes one JSON response
+  line containing `services[]` (`service_id`, `openrpc_path`, `command`, `argv_prefix`,
+  `env_ref_groups`, and `watch_paths`) and `drifted_files` to `stdout`.
+- Translates OpenAPI 3.0/3.1 (`@hono/zod-openapi`, `@trpc/openapi`) documents and tRPC v11 routers
+  into OpenRPC 1.4.1 contracts (also available standalone via `emit-openrpc`).
+- Emits self-contained, executable (`0755`) JSON-RPC 2.0 CLIs in `unbundled` (`argv_prefix = []`)
+  or `bundled` (`argv_prefix = [service_id]`) packaging. Compiled binaries (`bun build --compile`
+  with `--no-compile-autoload-dotenv --no-compile-autoload-bunfig`) are built only when both
+  `release: true` and `compile: true` are set; `mode: "check"` writes nothing and reports drift.
+- Rejects inline secret literals in `module_config`: credentials and headers must use `{ env }`,
+  `{ file_env }` (owner-only `0600` regular file), or `{ file_env, env }`, and post-2xx file
+  lifecycle behavior is expressed declaratively via `after_success` hooks
+  (`write_file_from_field` with mode `"0600"`, and `remove_file`).
+- Legacy `buildClient` and `runtime-cli` remain supported for existing callers; direct Lua
+  generation in `lua-generator.ts` is `@deprecated` in favor of `@hackerpug-ai/rex-codegen`.
+
 ## Reference
 
 - [docs/configuration.md](docs/configuration.md): every configuration field, its default, the CLI
