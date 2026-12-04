@@ -9,7 +9,8 @@ modules (`shared.ts`, `rex-action-name.ts`, `destination-url.ts`, `json-schema.t
 the two contract readers (`trpc.ts`, `openapi.ts`), the Lua generator (`lua-generator.ts`), the config
 policy (`config.ts`) and the Lua value repair (`from-lua.ts`) depend on those and `zod`; the HTTP
 client runtime (`client.ts`, with its transport in `client-transport.ts`) depends on config and
-from-lua; the build orchestrator (`builder.ts`) depends on all of those; the two entry points
+from-lua; the build orchestrator (`builder.ts`) depends on all of those; the Kamino Rex module builder
+(`rex-module.ts`) depends on the builder, the Lua generator and config; the two entry points
 (`cli.ts` for the generator, `runtime-cli.ts` for each compiled program) sit on top. One exception
 remains: `config.ts` is still one 1,233-line module holding several jobs (roadmap item 1). Outside the package, `.github/workflows/` holds CI
 (`ci.yml`, also the reusable workflow `release.yml` calls) and `scripts/` holds operator shell checks
@@ -29,6 +30,7 @@ that read GitHub or the workflow YAML and change nothing.
 | The Rex action-name rule (segment slug, length cap, pattern) | `src/rex-action-name.ts` |
 | Generated-text renderers with no I/O (Lua, entry files) | `src/lua-generator.ts`; the entry-file renderer lives in `src/builder.ts` today |
 | Build orchestration with file and process I/O | `src/builder.ts` |
+| Kamino Rex module assembly (manifest, Lua entry, bundle, Kamino's name and size caps, stale-file check) | `src/rex-module.ts` |
 | A process entry point (thin: parse argv, call a module, print JSON) | `src/cli.ts` (generator), `src/runtime-cli.ts` (compiled program) |
 | The public API | `src/index.ts` re-exports; the subpath exports in `package.json` |
 | Small pure helpers shared by two or more modules (`isPlainObject`, `formatFieldPath`) | `src/shared.ts`; never a private copy, never in a reader (`src/AGENTS.md` review rules) |
@@ -85,7 +87,9 @@ none (no duplication or complexity tool is installed in this repo).
   `assertConfigSafeForBuild`; client → `createClientRegistry` + `callServiceOperation` against a
   `Bun.serve` loopback server; readers → `inspectTrpcRouter`, `inspectOpenApiDocument`; Lua →
   `generateLua`; build → `buildClient` with `compile: false` and a temp `outDir` (no compile needed), or a
-  compiled binary; `runtime-cli.ts` → run a `compile: false` entry with `bun <entry>`.
+  compiled binary; `runtime-cli.ts` → run a `compile: false` entry with `bun <entry>`; Rex module →
+  `buildRexModule` with `write: false` or a temp `outDir`, `findExtraManagedModuleFiles` on a temp folder, and
+  `bundleRuntimeModule` with a test runtime module path.
 - **Library wrappers:** none. `zod` is used directly in seven `src/` modules; `@trpc/server` and
   `@hono/zod-openapi` are read duck-typed by the readers, never imported in `src/`.
 
@@ -93,8 +97,8 @@ none (no duplication or complexity tool is installed in this repo).
 | File | Governs | Describes |
 |---|---|---|
 | `assets/AGENTS.md` | `assets/` | a decision's home (owner decisions vs working defaults), the file inventory, never-again rules (never paste the mark into `social-preview.svg`; update both one-color files), the export procedure |
-| `packages/action-network-client-generator/src/AGENTS.md` | the package's `src/` | homes of shared decisions (`json-schema.ts`, `shared.ts`, `rex-action-name.ts`, `destination-url.ts`, `client-transport.ts`); three review rules against second copies |
-| `packages/action-network-client-generator/test/AGENTS.md` | the package's `test/` | `e2e-helpers.ts` as the home of the shared test helpers; one review rule against copying them |
+| `packages/action-network-client-generator/src/AGENTS.md` | the package's `src/` | homes of shared decisions (`json-schema.ts`, `shared.ts`, `rex-action-name.ts`, `destination-url.ts`, `client-transport.ts`, and `rex-module.ts` for the Kamino module contract); three review rules against second copies |
+| `packages/action-network-client-generator/test/AGENTS.md` | the package's `test/` | `e2e-helpers.ts` as the home of the shared test helpers (now also `writeManyOpsRouter`); one review rule against copying them |
 
 No root `AGENTS.md` on `main` yet: the rex-codegen sprint creates one on branch
 `kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-01` (in flight on 2026-12-03).
