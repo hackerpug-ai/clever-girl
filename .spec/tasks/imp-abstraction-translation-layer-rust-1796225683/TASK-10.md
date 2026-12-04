@@ -348,3 +348,27 @@ What changed:
 - **Reading list.** Item 8 names F-TASK-10-1.
 
 Not changed: the objective, AC-1 to AC-3 and their text, every verify command, the Test Criteria, the write_allowed paths, the AGENT line, the dependency on TASK-02, and the scenarios of AC-1 and AC-2. Candidate 7cd422e needs no code change. Its cycle-1 GREEN logs and mutation logs stay valid. Only AC-3's RED log is new, and it replaces the null `red` in AC-3's proof row.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-10",
+  "commit_sha": "db310b6dc7482dc77bc3269b35e6969b48668ff8",
+  "done": "Implemented exact BigInt decimal multipleOf validation in packages/rex-codegen/src/conformance.ts and closed the Ajv 8.20.0 Draft-07 override list to exactly four keywords (const, enum, multipleOf, uniqueItems) and three constructor options, verified by appended integration tests in packages/rex-codegen/test/conformance.test.ts (275 added lines, 0 deleted lines vs 2deaf91). Following the ask-22 amendment (ba777ad merged cleanly into db310b6dc7482dc77bc3269b35e6969b48668ff8), resolved F-TASK-10-1 by capturing AC-3's real RED log on the reconstructed 2deaf91 conformance.ts with the TASK-10 tests appended (16 pass, 2 fail on only TASK-10 AC-1 and TASK-10 AC-2, exit 1), restoring HEAD cleanly, and re-running all three AC verifies twice (deterministic) plus numstat, gate step 2, and all five AGENTS.md workspace gates fresh on clean commit db310b6dc7482dc77bc3269b35e6969b48668ff8 with zero product code changes needed.",
+  "deviations": [
+    "Per ask-22 Agent instruction 3 (TASK-10.md:271), AC-3's RED log (implementer-cycle-3/red/ac-3.log) was captured late after tests were committed at 7cd422e and trunk merged at db310b6 by checking out 2deaf91 -- packages/rex-codegen/src/conformance.ts, recording the empty diff vs 2deaf91 and the 16-pass/2-fail exit-1 run, and restoring HEAD cleanly; unchanged AC-1 and AC-2 retain their verified pre-implementation start-state RED logs (implementer-cycle-1/red/ac-1.log, implementer-cycle-1/red/ac-2.log) and cycle-1 negative-control mutation logs, while all three GREEN logs and all five AGENTS.md workspace gates were captured fresh on clean commit db310b6dc7482dc77bc3269b35e6969b48668ff8 under implementer-cycle-3/green/."
+  ],
+  "concerns": [],
+  "findings": [
+    "packages/rex-codegen/src/conformance.ts:3,344-366,405-416 replaces Ajv 8.20.0's stock multipleOf via ajv.removeKeyword(\"multipleOf\") and ajv.addKeyword using exact BigInt decimal scaling over Math.abs(n).toString() with finite/positive divisor guards and Ajv's str template tag (`must be multiple of ${schemaCode}`), leaving all other lines of conformance.ts identical to TASK-02 at 2deaf91.",
+    "packages/rex-codegen/test/conformance.test.ts:1548-1821 appends only the TASK-10 describe block (git diff --numstat 2deaf91 reports 275 insertions and 0 deletions), verifying exact decimal multipleOf across divisors 0.1, 1, 3, 0.01, 1e-7, $ref #/components/schemas/Tenth, and pass-only 0.3/0.1 (AC-1) plus the closed four-keyword / three-option Ajv 8.20.0 stop rule and combined four-override runtime schema (AC-2).",
+    "AC-3's reconstructed start-src RED run (implementer-cycle-3/red/ac-3.log, conformance.ts at 2deaf91 with empty diff vs 2deaf91) exited 1 with 16 pass and exactly 2 fail (TASK-10 AC-1 and TASK-10 AC-2), confirming all pre-existing TASK-02 tests passed before the change while both TASK-10 tests failed against stock multipleOf.",
+    "All three negative-control mutations on throwaway git-archive copies of identical product code (7cd422ede99a3ab6452fb6103c118cb2809783f2) exited 1 on their targeted assertions without mutating the worktree: implementer-cycle-1/red/ac-1-mutation-tolerance.log (multipleOfPrecision: 9 wrongly passed 1e17 under 3), implementer-cycle-1/red/ac-2-mutation-no-null-proto.log (omitting toNullProtoJson wrongly passed own-member), and implementer-cycle-1/red/ac-2-mutation-no-proto-rewrite.log (omitting preserveProtoKeywordsInSchema wrongly passed proto).",
+    "All three AC verifies passed deterministically across two consecutive fresh runs on clean commit db310b6dc7482dc77bc3269b35e6969b48668ff8 (implementer-cycle-3/green/ac-{1,2,3}.log, Bun 1.4.2, 18 pass / 0 fail in conformance.test.ts, 275 added / 0 deleted lines, gate step 2 probes=21/21 ok=true), and all five AGENTS.md workspace gates exited 0 on db310b6dc7482dc77bc3269b35e6969b48668ff8 (implementer-cycle-3/green/workspace-gates.log: bun install --frozen-lockfile, Biome 2.6.9 Checked 53 files, bun run typecheck, bun test 114 pass / 0 fail across 8 files, bash scripts/check-workflows.sh 10 ok checks).",
+    "review_rules.py list on AGENTS.md governing packages/rex-codegen/src/conformance.ts and packages/rex-codegen/test/conformance.test.ts reports status no-section and 0 rules."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
