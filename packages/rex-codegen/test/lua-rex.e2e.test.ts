@@ -1983,6 +1983,7 @@ async function runTask11Cases(
           description: "Captured stdin and argv.",
           schema: { type: "object" },
         },
+        errors: [],
       },
     ],
     ...(components !== undefined ? { components: { schemas: components } } : {}),
