@@ -344,42 +344,24 @@ function resolveSchemaRef(
   return defs[name];
 }
 
-function decimalScale(n: number): number {
-  const text = n.toString().toLowerCase();
-  const expIdx = text.indexOf("e");
-  let mantissa = text;
-  let exp = 0;
-  if (expIdx >= 0) {
-    mantissa = text.slice(0, expIdx);
-    exp = Number.parseInt(text.slice(expIdx + 1), 10);
-  }
-  const dotIdx = mantissa.indexOf(".");
-  const fracDigits = dotIdx >= 0 ? mantissa.length - dotIdx - 1 : 0;
-  return Math.max(0, fracDigits - exp);
+function toDecimal(n: number): { digits: bigint; exp: number } {
+  const [mantissa = "0", expPart = "0"] = Math.abs(n).toString().split("e");
+  const [whole = "", frac = ""] = mantissa.split(".");
+  return {
+    digits: BigInt(whole + frac),
+    exp: Number(expPart) - frac.length,
+  };
 }
 
-function isMultipleOf(value: number, divisor: number): boolean {
+function isDecimalMultipleOf(value: number, divisor: number): boolean {
   if (!Number.isFinite(value) || !Number.isFinite(divisor) || divisor <= 0) return false;
-  if (Number.isInteger(value) && Number.isInteger(divisor)) {
-    return value % divisor === 0;
-  }
-  const scale = Math.max(decimalScale(value), decimalScale(divisor));
-  if (scale <= 12) {
-    const factor = 10 ** scale;
-    const scaledVal = Math.round(value * factor);
-    const scaledDiv = Math.round(divisor * factor);
-    if (
-      scaledDiv !== 0 &&
-      Number.isSafeInteger(scaledVal) &&
-      Number.isSafeInteger(scaledDiv) &&
-      Math.abs(scaledVal / factor - value) <= 1e-12 &&
-      Math.abs(scaledDiv / factor - divisor) <= 1e-12
-    ) {
-      return scaledVal % scaledDiv === 0;
-    }
-  }
-  const ratio = value / divisor;
-  return Math.abs(ratio - Math.round(ratio)) <= 1e-9;
+  if (value === 0) return true;
+  const a = toDecimal(value);
+  const b = toDecimal(divisor);
+  const minExp = Math.min(a.exp, b.exp);
+  const scaledValue = a.digits * 10n ** BigInt(a.exp - minExp);
+  const scaledDivisor = b.digits * 10n ** BigInt(b.exp - minExp);
+  return scaledValue % scaledDivisor === 0n;
 }
 
 function matchesSchemaType(value: unknown, expectedType: string): boolean {
@@ -519,7 +501,7 @@ function validateDraft07Value(
       ok = false;
     }
     if (typeof schema.multipleOf === "number" && schema.multipleOf > 0) {
-      if (!isMultipleOf(value, schema.multipleOf)) {
+      if (!isDecimalMultipleOf(value, schema.multipleOf)) {
         issues.push({ field: fieldPath, code: "multiple_of" });
         ok = false;
       }
