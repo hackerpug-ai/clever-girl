@@ -446,3 +446,24 @@ Probed 2026-12-03 on an export of trunk 428e565 (`git archive`, then `bun instal
 - **Name collision.** The first draft named the guaranteed test after "TASK-02 AC-2", and TASK-02's `-t "AC-2"` then selected 2 tests. After the rename, each of TASK-02's six filters selected 1 test and passed, and each `-t "TASK-11 <name>"` filter selected 1 test.
 - **Gates.** `REX_AUTOSTART=0 bun test packages/rex-codegen/test/lua-rex.e2e.test.ts` gave 10 pass, 0 fail. Root `REX_AUTOSTART=0 bun test` gave 116 pass, 0 fail. `bun run lint` (53 files, after Biome formatted the draft and the if/then schemas moved to `JSON.parse`), `bun run typecheck` and `bash scripts/check-workflows.sh` exited 0. Gate step 2's command exited 0 with `probes=21/21`. The test file gained 255 lines and lost 0.
 - **Contract checks.** `validate_scenario.py` on this contract: 4 scenarios, 0 violations. `check_verify_commands.py`: no findings; this repo declares no test-command templates.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-11",
+  "commit_sha": "c7a0b324864706821648191351b17e723e21ed15",
+  "done": "Replaced resolve_child_schema in packages/rex-codegen/src/plugins/rex-lua/preflight.ts (lines 1042-1103; +47/-19 lines vs 2deaf91, touching nothing else in the file) with collect_child_schemas + resolve_child_schema so nested empty-table encoding collects every applicable child schema across $ref, properties/additionalProperties, items/tuple items/additionalItems, allOf conjuncts, sibling anyOf/oneOf branches selected via select_encoding_branch, if/then/else checked via R.validate_value, and schema-form dependencies whose trigger key is present, returning { allOf = out } when multiple schemas apply. Appended runTask11Cases and the four TASK-11 integration tests (allOf, siblings, conditionals, guaranteed) to packages/rex-codegen/test/lua-rex.e2e.test.ts (+302/-0 lines vs 2deaf91, zero AC-<n> collisions), and in cycle 2 resolved F-TASK-11-1 by declaring errors: [] on echo.request inside runTask11Cases (packages/rex-codegen/test/lua-rex.e2e.test.ts:1986), after which all eight generated open and strict fixture documents passed openrpc-linter validate (exit 0) and openrpc-linter lint -r openrpc/rules.yml (all 23 rules passed, exit 0; RED in implementer-cycle-2/red/f-task-11-1-openrpc-lint.log, GREEN in implementer-cycle-2/green/f-task-11-1-openrpc-lint.log). Verified fresh two-run deterministic GREEN receipts on clean commit c7a0b324864706821648191351b17e723e21ed15 for all four ACs plus all six TASK-02 AC-1..AC-6 filters, retained cycle-1 start-state RED logs, AC-4 baseline, and all five throwaway negative-control mutations, and passed all five AGENTS.md gates (implementer-cycle-2/green/gates.log: bun install --frozen-lockfile, Biome 2.6.9 across 53 files, tsc across both workspaces, REX_AUTOSTART=0 bun test 116 pass / 0 fail across 8 files, and scripts/check-workflows.sh).",
+  "deviations": [],
+  "concerns": [],
+  "findings": [
+    "In packages/rex-codegen/src/plugins/rex-lua/preflight.ts:1042-1103, changing only collect_child_schemas and resolve_child_schema (+47/-19 lines) fixed all 11 failing nested empty-table cases across allOf, sibling combinators, if/then/else, and schema-form dependencies while leaving R.validate_value, R.choose_empty_table_kind, R.schema_prefers_array, select_encoding_branch, and serializeSchemaForLua unmodified.",
+    "In packages/rex-codegen/test/lua-rex.e2e.test.ts:1948-2248, appending runTask11Cases (with errors: [] declared on echo.request at line 1986 for F-TASK-11-1) and the TASK-11 describe block added 302 lines and deleted 0 lines relative to 2deaf91, keeping all six TASK-02 filters (-t \"AC-1\" through -t \"AC-6\") selecting exactly 1 passing test each.",
+    "All eight OpenRPC 1.4.1 open and strict documents produced by runTask11Cases at commit c7a0b324864706821648191351b17e723e21ed15 pass both openrpc-linter validate (exit 0) and openrpc-linter lint -r openrpc/rules.yml (all 23 rules passed, exit 0) in implementer-cycle-2/green/f-task-11-1-openrpc-lint.log, after reproducing the cycle-1 method-errors failure across all eight documents in implementer-cycle-2/red/f-task-11-1-openrpc-lint.log.",
+    "Cycle-1 start-tree baseline (implementer-cycle-1/red/ac-4-baseline.log) and all five negative-control mutations on isolated git-archive copies (implementer-cycle-1/red/ac-1-mutation-first-only.log, ac-2-mutation-props-early-return.log, ac-3-mutation-no-if-then-else.log, ac-3-mutation-deps-unconditional.log, and ac-4-mutation-always-array.log) remain preserved unmodified.",
+    "All five AGENTS.md workspace verification gates exited 0 on clean commit c7a0b324864706821648191351b17e723e21ed15 in implementer-cycle-2/green/gates.log (Bun 1.4.2, Biome 2.6.9 53 files / 0 fixes, tsc typecheck 0 errors, REX_AUTOSTART=0 bun test 116 pass / 0 fail across 8 files, bash scripts/check-workflows.sh exit 0)."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
