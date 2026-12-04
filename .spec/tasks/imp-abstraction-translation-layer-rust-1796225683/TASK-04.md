@@ -52,14 +52,14 @@ For full reproduction evidence, considered alternatives, challenger notes and th
  "repo": "clever-girl",
  "fixtures": {
   "reproduction": {
-   "description": "After T3: the engine, presets and both OpenRPC loaders run generate/--check/--watch; the usage (mise) and just loaders and the module runner do not exist; examples/python-module does not exist. mise 2026.11.10, usage 7.5.0, just 1.59.0 and rex 1.0.0-preview.1 are installed locally.",
+   "description": "After T3: the engine, presets and both OpenRPC loaders run generate/--check/--watch; the usage (mise) and just loaders and the module runner do not exist; examples/python-module does not exist. mise 2026.11.10, usage 7.5.0, just 1.59.0 and rex 1.0.1 are installed locally.",
    "seed_method": "cli",
    "records": [
     "`test -f packages/rex-codegen/src/engine.ts` exits 0",
     "`test -f packages/rex-codegen/src/loaders/usage.ts` exits 1",
     "`test -d examples/python-module` exits 1",
     "`mise --version` prints 2026.11.10 or newer; `just --version` prints 1.59.0",
-    "`rex version` prints `rex 1.0.0-preview.1` on its first line (`rex --version` is not a valid flag and exits 2)"
+    "`rex version` prints `rex 1.0.1` on its first line (`rex --version` is not a valid flag and exits 2)"
    ]
   }
  },
@@ -80,11 +80,11 @@ For full reproduction evidence, considered alternatives, challenger notes and th
    "id": "AC-1",
    "verify": "REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-1\"",
    "test_tier": "e2e",
-   "verification_service": "mise 2026.11.10 + usage 7.5.0 + rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
+   "verification_service": "mise 2026.11.10 + usage 7.5.0 + rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
    "scenario": {
     "id": "TASK-04.AC-1",
     "test_tier": "e2e",
-    "verification_service": "mise 2026.11.10 + usage 7.5.0 + rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
+    "verification_service": "mise 2026.11.10 + usage 7.5.0 + rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
     "negative_control": {
      "would_fail_if": [
       "the fix is reverted (the defect reproduces on the reverted tree)",
@@ -104,7 +104,7 @@ For full reproduction evidence, considered alternatives, challenger notes and th
       "action": {
        "steps": [
         "write the criterion's failing check first and run it to watch it fail for this criterion's own reason",
-        "implement the criterion in the task's named files, then run `REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-1\"` against mise 2026.11.10 + usage 7.5.0 + rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
+        "implement the criterion in the task's named files, then run `REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-1\"` against mise 2026.11.10 + usage 7.5.0 + rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
         "run the same command a second time and confirm the output is unchanged (deterministic)"
        ]
       },
@@ -129,11 +129,11 @@ For full reproduction evidence, considered alternatives, challenger notes and th
    "id": "AC-2",
    "verify": "REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-2\"",
    "test_tier": "e2e",
-   "verification_service": "just 1.59.0 + rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
+   "verification_service": "just 1.59.0 + rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
    "scenario": {
     "id": "TASK-04.AC-2",
     "test_tier": "e2e",
-    "verification_service": "just 1.59.0 + rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
+    "verification_service": "just 1.59.0 + rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
     "negative_control": {
      "would_fail_if": [
       "the fix is reverted (the defect reproduces on the reverted tree)",
@@ -153,7 +153,7 @@ For full reproduction evidence, considered alternatives, challenger notes and th
       "action": {
        "steps": [
         "write the criterion's failing check first and run it to watch it fail for this criterion's own reason",
-        "implement the criterion in the task's named files, then run `REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-2\"` against just 1.59.0 + rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
+        "implement the criterion in the task's named files, then run `REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-2\"` against just 1.59.0 + rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched)",
         "run the same command a second time and confirm the output is unchanged (deterministic)"
        ]
       },
@@ -276,11 +276,11 @@ For full reproduction evidence, considered alternatives, challenger notes and th
    "id": "AC-5",
    "verify": "REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-5\"",
    "test_tier": "e2e",
-   "verification_service": "rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched) + python3",
+   "verification_service": "rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched) + python3",
    "scenario": {
     "id": "TASK-04.AC-5",
     "test_tier": "e2e",
-    "verification_service": "rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched) + python3",
+    "verification_service": "rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched) + python3",
     "negative_control": {
      "would_fail_if": [
       "the fix is reverted (the defect reproduces on the reverted tree)",
@@ -300,7 +300,7 @@ For full reproduction evidence, considered alternatives, challenger notes and th
       "action": {
        "steps": [
         "write the criterion's failing check first and run it to watch it fail for this criterion's own reason",
-        "implement the criterion in the task's named files, then run `REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-5\"` against rex 1.0.0-preview.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched) + python3",
+        "implement the criterion in the task's named files, then run `REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-5\"` against rex 1.0.1 isolated server (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched) + python3",
         "run the same command a second time and confirm the output is unchanged (deterministic)"
        ]
       },
@@ -406,3 +406,16 @@ What changed:
 - **Reproduction fixture.** The description names rex 1.0.0-preview.1 beside mise, usage and just. One record checks it with `rex version`, which prints `rex 1.0.0-preview.1` on its first line (probed 2026-12-03, exit 0). `rex --version` is not a valid flag and exits 2, so no check may use it.
 
 Not changed: the objective, AC-1 to AC-6 and their text, every verify command, the 8 write paths, the dependency on TASK-03, the AGENT line, and the Risks. Nothing in this sprint now proves the actions on the old pin. Moving the pin back would need that build from the owner.
+
+### 2026-12-04: move the Rex pin to 1.0.1 (ask-29, owner amendment q-01-09)
+
+Authorized by the owner's answer to q-01-09, "Pin 1.0.1, auto-updates off" (answered 2026-12-04T19:53:38.050Z; amendment `0fcfc2628a702ad6ac8afd42d67c4877fc59c1091bfb5adac9cffae6513ffbad`, item `items:1`; ask ask-29, kind revise). It replaces the q-01-03 pin to 1.0.0-preview.1 recorded in the entry above. Rex updated itself to 1.0.1 on 2026-12-04, and no 1.0.0-preview.1 build is left on this Mac. Rex automatic updates (SUAutomaticallyUpdate) are off until the sprint ends. The installed Rex is /opt/homebrew/bin/rex -> /Applications/Rex.app; `rex version` prints `rex 1.0.1`, commit fd6318a2a8b1, built 2026-12-03T16:21:45Z, api revision 31 (probed 2026-12-04, exit 0).
+
+What changed:
+
+- **verification_service and action steps.** AC-1, AC-2 and AC-5 now name `rex 1.0.1 isolated server` in place of `rex 1.0.0-preview.1 isolated server`: 9 places, at the requirement, its scenario, and its action step. The isolation terms (REX_AUTOSTART=0, temp HOME and socket, ~/.config/rex untouched) are unchanged.
+- **Reproduction fixture.** The description names rex 1.0.1 beside mise, usage and just. Its record checks `rex version`, which must print `rex 1.0.1` on its first line. `rex --version` is still not a valid flag (exits 2 on 1.0.1, probed 2026-12-04), so no check may use it.
+
+Guidance for the implementer and reviewer: run the reproduction record first. If `rex version` prints anything other than `rex 1.0.1` on its first line (for example, because automatic updates were turned back on), the fixture fails: stop and report it. Do not run the AC-1, AC-2 or AC-5 proofs on another build.
+
+Not changed: the objective, AC-1 to AC-6 and their text, every verify command, the 8 write paths, the dependency on TASK-03, the AGENT line, and the Risks. The 2026-12-03 entry above stays as history.
