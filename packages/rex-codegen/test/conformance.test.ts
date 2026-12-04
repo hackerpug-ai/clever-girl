@@ -1544,3 +1544,278 @@ describe("AC-8: Draft-07 result validation for --calls via Ajv 8.20.0", () => {
     );
   }, 60_000);
 });
+
+describe("TASK-10: Exact decimal multipleOf and closed Ajv override list for conformance --calls", () => {
+  test("TASK-10 AC-1: checks multipleOf on exact decimals directly and via $ref with Ajv's own message", async () => {
+    const tmp = await createTempDir("rcg-conf-multof-");
+
+    const cases: ReadonlyArray<{
+      label: string;
+      divisor: number;
+      xSchema: unknown;
+      schemas?: Record<string, unknown>;
+      passValues: readonly number[];
+      failValue: number;
+    }> = [
+      {
+        label: "multof-0_1",
+        divisor: 0.1,
+        xSchema: { type: "number", multipleOf: 0.1 },
+        passValues: [0.3, 0.7, -0.3, 0],
+        failValue: 0.31,
+      },
+      {
+        label: "multof-1",
+        divisor: 1,
+        xSchema: { type: "number", multipleOf: 1 },
+        passValues: [1e21, 3],
+        failValue: 2.5,
+      },
+      {
+        label: "multof-3",
+        divisor: 3,
+        xSchema: { type: "number", multipleOf: 3 },
+        passValues: [9e15],
+        failValue: 1e17,
+      },
+      {
+        label: "multof-0_01",
+        divisor: 0.01,
+        xSchema: { type: "number", multipleOf: 0.01 },
+        passValues: [1.15],
+        failValue: 0.115,
+      },
+      {
+        label: "multof-1e-7",
+        divisor: 1e-7,
+        xSchema: { type: "number", multipleOf: 1e-7 },
+        passValues: [3e-7],
+        failValue: 1.5e-7,
+      },
+      {
+        label: "multof-ref-tenth",
+        divisor: 0.1,
+        xSchema: { $ref: "#/components/schemas/Tenth" },
+        schemas: { Tenth: { type: "number", multipleOf: 0.1 } },
+        passValues: [0.3],
+        failValue: 0.31,
+      },
+    ];
+
+    for (const c of cases) {
+      const doc = makePreflightDoc(
+        [{ name: "x", schema: { type: "number" }, required: true }],
+        {
+          type: "object",
+          properties: { x: c.xSchema },
+          required: ["x"],
+        },
+        `Exact multipleOf ${c.divisor} (${c.label}).`,
+        c.schemas,
+      );
+      const calls = [...c.passValues, c.failValue].map((x) => ({
+        name: `x=${String(x)}`,
+        method: "preflight.check",
+        params: { x },
+        expect: "ok",
+      }));
+
+      const run = await runConformanceWithDoc(tmp, c.label, doc, calls);
+      expect(run.exitCode).toBe(1);
+      expect(run.report.ok).toBe(false);
+      expect(run.report.probes.length).toBe(21);
+      expect(run.report.probes.every((p) => p.ok)).toBe(true);
+      expect(run.report.calls.length).toBe(c.passValues.length + 1);
+
+      for (let i = 0; i < c.passValues.length; i += 1) {
+        const call = run.report.calls[i];
+        expect({
+          name: call?.name,
+          ok: call?.ok,
+          outcome: call?.outcome,
+          detail: call?.detail,
+        }).toEqual({
+          name: `x=${String(c.passValues[i])}`,
+          ok: true,
+          outcome: "result",
+          detail: undefined,
+        });
+      }
+
+      const failCall = run.report.calls[c.passValues.length];
+      expect({
+        name: failCall?.name,
+        ok: failCall?.ok,
+        outcome: failCall?.outcome,
+      }).toEqual({
+        name: `x=${String(c.failValue)}`,
+        ok: false,
+        outcome: "result",
+      });
+      expect(failCall?.detail).toBe(
+        `result failed schema validation: /received/x: must be multiple of ${c.divisor} (multipleOf)`,
+      );
+    }
+
+    const passOnlyDoc = makePreflightDoc(
+      [{ name: "x", schema: { type: "number" }, required: true }],
+      {
+        type: "object",
+        properties: { x: { type: "number", multipleOf: 0.1 } },
+        required: ["x"],
+      },
+      "Exact multipleOf 0.1 pass-only.",
+    );
+    const passOnly = await runConformanceWithDoc(tmp, "multof-pass-only", passOnlyDoc, [
+      {
+        name: "x=0.3",
+        method: "preflight.check",
+        params: { x: 0.3 },
+        expect: "ok",
+      },
+    ]);
+    expect(passOnly.exitCode).toBe(0);
+    expect(passOnly.report.ok).toBe(true);
+    expect(passOnly.report.probes.length).toBe(21);
+    expect(passOnly.report.probes.every((p) => p.ok)).toBe(true);
+    expect(passOnly.report.calls.length).toBe(1);
+    expect(passOnly.report.calls[0]?.name).toBe("x=0.3");
+    expect(passOnly.report.calls[0]?.ok).toBe(true);
+    expect(passOnly.report.calls[0]?.outcome).toBe("result");
+    expect(passOnly.report.failures).toEqual([]);
+
+    console.log(
+      `TASK-10 AC-1 observation: 6 mixed runs exit=1 (probes=21/21 each; 0.1,1,3,0.01,1e-7,$ref Tenth) pass-only(0.3/0.1) exit=${passOnly.exitCode} probes=${passOnly.report.probes.length}/21 ok=${passOnly.report.ok}`,
+    );
+  }, 60_000);
+
+  test("TASK-10 AC-2: closes the Ajv override list to four keywords and three options and verifies all four overrides together", async () => {
+    const conformanceSrc = await Bun.file(CONFORMANCE_BIN).text();
+    const removedKeywords = [...conformanceSrc.matchAll(/ajv\.removeKeyword\("([A-Za-z$]+)"\)/g)]
+      .map((m) => m[1])
+      .sort();
+    const addedKeywords = [
+      ...conformanceSrc.matchAll(/ajv\.addKeyword\(\{\s*keyword: "([A-Za-z$]+)"/g),
+    ]
+      .map((m) => m[1])
+      .sort();
+    expect(removedKeywords).toEqual(["const", "enum", "multipleOf", "uniqueItems"]);
+    expect(addedKeywords).toEqual(["const", "enum", "multipleOf", "uniqueItems"]);
+    expect(conformanceSrc.match(/ajv\.removeKeyword\(/g)?.length).toBe(4);
+    expect(conformanceSrc.match(/ajv\.addKeyword\(/g)?.length).toBe(4);
+
+    const ajvCalls = [...conformanceSrc.matchAll(/new Ajv\(([^)]*)\)/g)];
+    expect(conformanceSrc.match(/new Ajv\(/g)?.length).toBe(1);
+    expect(ajvCalls.length).toBe(1);
+    expect(ajvCalls[0]?.[1]?.replace(/\s+/g, " ").trim()).toBe(
+      "{ strict: false, validateFormats: false, allErrors: true }",
+    );
+    expect(conformanceSrc).not.toContain("multipleOfPrecision");
+    expect(conformanceSrc).toMatch(/from "ajv";/);
+    expect(conformanceSrc).not.toContain("ajv/dist/2019");
+    expect(conformanceSrc).not.toContain("ajv/dist/2020");
+
+    const pkg = (await Bun.file(path.join(PACKAGE_ROOT, "package.json")).json()) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(pkg.dependencies?.ajv).toBe("8.20.0");
+
+    const tmp = await createTempDir("rcg-conf-overrides-");
+    const combinedDoc = makePreflightDoc(
+      [{ name: "obj", schema: { type: "object" }, required: true }],
+      JSON.parse(
+        '{"type":"object","properties":{"obj":{"type":"object","required":["x","constructor"],"properties":{"x":{"type":"number","multipleOf":0.1},"pair":{"const":{"k":"v"}},"tags":{"type":"array","uniqueItems":true},"__proto__":{"type":"integer"}}}},"required":["obj"]}',
+      ),
+      "Combined verification of all four pinned Ajv overrides.",
+    );
+
+    const run = await runConformanceWithDoc(tmp, "all-four-overrides", combinedDoc, [
+      {
+        name: "all-hold",
+        method: "preflight.check",
+        params: JSON.parse(
+          '{"obj":{"x":0.3,"constructor":1,"pair":{"k":"v"},"tags":[{"a":1},{"a":2}],"__proto__":7}}',
+        ) as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "own-member",
+        method: "preflight.check",
+        params: JSON.parse(
+          '{"obj":{"x":0.3,"pair":{"k":"v"},"tags":[{"a":1},{"a":2}],"__proto__":7}}',
+        ) as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "const",
+        method: "preflight.check",
+        params: JSON.parse(
+          '{"obj":{"x":0.3,"constructor":1,"pair":{"k":"w"},"tags":[{"a":1},{"a":2}],"__proto__":7}}',
+        ) as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "unique",
+        method: "preflight.check",
+        params: JSON.parse(
+          '{"obj":{"x":0.3,"constructor":1,"pair":{"k":"v"},"tags":[{"a":1},{"a":1}],"__proto__":7}}',
+        ) as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "proto",
+        method: "preflight.check",
+        params: JSON.parse(
+          '{"obj":{"x":0.3,"constructor":1,"pair":{"k":"v"},"tags":[{"a":1},{"a":2}],"__proto__":"text"}}',
+        ) as Record<string, unknown>,
+        expect: "ok",
+      },
+      {
+        name: "multiple",
+        method: "preflight.check",
+        params: JSON.parse(
+          '{"obj":{"x":0.31,"constructor":1,"pair":{"k":"v"},"tags":[{"a":1},{"a":2}],"__proto__":7}}',
+        ) as Record<string, unknown>,
+        expect: "ok",
+      },
+    ]);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.report.ok).toBe(false);
+    expect(run.report.probes.length).toBe(21);
+    expect(run.report.probes.every((p) => p.ok)).toBe(true);
+    expect(run.report.calls.length).toBe(6);
+
+    expect({
+      name: run.report.calls[0]?.name,
+      ok: run.report.calls[0]?.ok,
+      outcome: run.report.calls[0]?.outcome,
+      detail: run.report.calls[0]?.detail,
+    }).toEqual({
+      name: "all-hold",
+      ok: true,
+      outcome: "result",
+      detail: undefined,
+    });
+
+    const expectedFailures: ReadonlyArray<{ name: string; token: string }> = [
+      { name: "own-member", token: "constructor" },
+      { name: "const", token: "/received/obj/pair" },
+      { name: "unique", token: "/received/obj/tags" },
+      { name: "proto", token: "/received/obj/__proto__" },
+      { name: "multiple", token: "/received/obj/x" },
+    ];
+    for (let i = 0; i < expectedFailures.length; i += 1) {
+      const expected = expectedFailures[i];
+      const actual = run.report.calls[i + 1];
+      expect(actual?.name).toBe(expected?.name);
+      expect(actual?.ok).toBe(false);
+      expect(actual?.outcome).toBe("result");
+      expect(actual?.detail).toContain(expected?.token ?? "");
+    }
+
+    console.log(
+      `TASK-10 AC-2 observation: ajv=${pkg.dependencies?.ajv} keywords=[${addedKeywords.join(",")}] exit=${run.exitCode} probes=${run.report.probes.length}/21 calls=${run.report.calls.length} all-hold=ok failures=5`,
+    );
+  }, 30_000);
+});
