@@ -423,7 +423,7 @@
           ]
         },
         "TASK-06": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "1e03b43443c90007cd1da5a1cd16957a52f805ba",
           "attempts": [
             {
@@ -542,6 +542,39 @@
               "kind": "review_cycle",
               "ref": "406c005b-2800-4f50-a304-136052992c5d:cycle-1",
               "by": "sprint_handoff record-review"
+            }
+          ]
+        },
+        "TASK-12": {
+          "status": "landed",
+          "merge_sha": "182a26b35d3f77aa8b6e7ad03532584c18f6308f",
+          "attempts": [
+            {
+              "at": "2026-12-04T05:23:57.206238Z",
+              "kind": "implementer",
+              "ref": "fcba8f23-e16e-4d62-b2d3-e7df2211e2ec",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-04T05:40:44.057733Z",
+              "kind": "review_cycle",
+              "ref": "fcba8f23-e16e-4d62-b2d3-e7df2211e2ec:cycle-1",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-04T06:04:11.422902Z",
+              "kind": "implementer",
+              "ref": "6c122c3d-70d2-4741-ada0-77abfb5c35cb",
+              "by": "sprint_handoff register-implementer"
+            }
+          ],
+          "triage": [
+            {
+              "at": "2026-12-04T06:03:53.312118Z",
+              "route": "revised",
+              "reason": "revise ask ask-25 published at ceb9140218bfc282f6de93b1deaf33571c5fb52b",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
             }
           ]
         }

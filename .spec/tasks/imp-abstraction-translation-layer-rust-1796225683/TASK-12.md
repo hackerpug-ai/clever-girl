@@ -500,3 +500,31 @@ What changed:
 - **AC-4.** The src list gains the validation insertion, and the claim "every other line stays" becomes checkable: `git diff --numstat 9adaa26 -- packages/action-network-client-generator/src/network-module.ts` reports 2 deleted lines. The test-file rule (0 deleted lines), TASK-06's eight filter counts and the verify are unchanged. The scenario's full-file count becomes 11 TASK-06 tests plus 4 TASK-12 tests, and it gains a RED step on 61948b8.
 - **Context, test criterion 2, out of scope, risks, agent instructions 1 to 5, reading list items 8 and 9, and the planner probe** describe the rule, the resume point (61948b8) and the probe.
 - **Unchanged:** AC-1, AC-3, every verify command, `write_allowed`, the `> Files:` line, the `AGENT` line and the dependencies. No other task, SPRINT.md or human-flows.json changes, and no flow is owned by this task.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-12",
+  "commit_sha": "a7608250286acdaaeee96fbf0f0ad1e573dae761",
+  "done": "Completed TASK-12 including the ask-25 amendment resolving review finding F-TASK-12-1 on top of cycle-1 commit 61948b8 and trunk merge ad664a2. Appended the real-process 'TASK-12 binary hash collision:' test to packages/action-network-client-generator/test/network-module.test.ts (3227-3353), captured its RED logs on 61948b8's unchanged src (implementer-cycle-3/red/ac-2.log, implementer-cycle-3/red/ac-4.log), inserted the 10-line ASCII case-folded binary-vs-'.sha256' collision check in validateNetworkModuleConfig (packages/action-network-client-generator/src/network-module.ts:848-857) directly after duplicate_binary_name without altering any existing line (+29/-2 vs 9adaa26; jsonrpc-cli.ts +16/-34; network-module.test.ts +466/-0), verified all three negative-control mutations on throwaway archive copies (case-sensitive, no-strip-half, gate-compile) exit 1 at their targeted assertions, and captured fresh deterministic GREEN receipts (two runs each) for AC-1 through AC-4, all eight TASK-06 filters, and all five AGENTS.md workspace gates (133 pass, 0 fail) on clean commit a7608250286acdaaeee96fbf0f0ad1e573dae761.",
+  "deviations": [
+    "Unchanged AC-1 and AC-3 retain their verified cycle-1 start-state RED logs (implementer-cycle-1/red/ac-1.log, implementer-cycle-1/red/ac-3.log) while AC-2 and AC-4 carry fresh cycle-3 collision RED logs on 61948b8's src (implementer-cycle-3/red/ac-2.log, implementer-cycle-3/red/ac-4.log) beside cycle-1's baseline RED logs; all four GREEN logs and workspace gates were re-run fresh on clean commit a7608250286acdaaeee96fbf0f0ad1e573dae761.",
+    "In implementer-cycle-3/green/ac-4.log (retained alongside implementer-cycle-3/recovery-note.md), both full-suite runs passed 15/15 and seven of eight TASK-06 filters passed, while TASK-06 FILTER AC-4 hit a transient 5000ms timeout (5002.06ms on first invokeEmittedCli at network-module.test.ts:1336 under macOS first-execve() scanning); attempt 2 in implementer-cycle-3/green/ac-4-run2.log passed cleanly across both 15/15 full runs, all eight TASK-06 filters (AC-4 in 580ms), and numstat."
+  ],
+  "concerns": [
+    "Dependent TASK-07 checks on dist/ after release+compile generate must account for the sibling <binary>.sha256 record file written by packages/action-network-client-generator/src/network-module.ts:1379 beside each compiled binary.",
+    "Under concurrent macOS host load, first-execve() provenance scanning on freshly written 0755 scripts can occasionally push TASK-06's unmodified AC-4 test over Bun's default 5000ms timeout (observed once in implementer-cycle-3/green/ac-4.log:149-191 and passed in 580ms in implementer-cycle-3/green/ac-4-run2.log:149-166)."
+  ],
+  "findings": [
+    "packages/action-network-client-generator/src/network-module.ts:848-857 inserts the 10-line ASCII case-folded .sha256 collision check directly after duplicate_binary_name inside the unbundled multi-service block (git diff --numstat 9adaa26 reports +29/-2 on network-module.ts, matching AC-4's exact two deleted lines).",
+    "packages/action-network-client-generator/src/jsonrpc-cli.ts:347-365,504 retains exact BigInt decimal toDecimal/isDecimalMultipleOf (+16/-34 vs 9adaa26), keeping emitted CLIs node:*-only with zero npm imports.",
+    "packages/action-network-client-generator/test/network-module.test.ts:3227-3353 appends TASK-12 binary hash collision: inside the TASK-12: describe block (git diff --numstat 9adaa26 reports +466/-0, keeping all 11 TASK-06 tests untouched and TASK-06 filter counts at 3, 1, 1, 1, 2, 1, 1, 1).",
+    "Cycle-3 RED runs on 61948b8's unchanged src (implementer-cycle-3/red/ac-2.log, implementer-cycle-3/red/ac-4.log) exited 1 with only TASK-12 binary hash collision: failing at its first case (exact id-cli + id-cli.sha256 exited 0 instead of 1), and all three cycle-3 negative-control mutations on throwaway archive copies of a7608250286acdaaeee96fbf0f0ad1e573dae761 (ac-2-mutation-case-sensitive.log, ac-2-mutation-no-strip-half.log, ac-2-mutation-gate-compile.log) exited 1 at case-folded, exact, and compile-false respectively.",
+    "All four AC verifies passed twice deterministically on clean commit a7608250286acdaaeee96fbf0f0ad1e573dae761 (implementer-cycle-3/green/ac-{1,2,3}.log, ac-4-run2.log), and all five AGENTS.md workspace gates exited 0 on a7608250286acdaaeee96fbf0f0ad1e573dae761 (implementer-cycle-3/green/gates.log: bun install --frozen-lockfile, Biome 2.6.9 Checked 56 files, bun run typecheck, REX_AUTOSTART=0 bun test 133 pass / 0 fail across 9 files, and bash scripts/check-workflows.sh).",
+    "review_rules.py list on AGENTS.md governing packages/action-network-client-generator/src/network-module.ts, packages/action-network-client-generator/src/jsonrpc-cli.ts, and packages/action-network-client-generator/test/network-module.test.ts returned status no-section and 0 rules."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
