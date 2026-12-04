@@ -14,6 +14,7 @@ import {
   validateConfig,
 } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
+import { hasAsciiControl } from "./destination-url.ts";
 import { generateLua, type LuaActionTarget, serviceActionPrefix } from "./lua-generator.ts";
 import { isRexActionName, MAX_ACTION_SEGMENT_LENGTH } from "./rex-action-name.ts";
 import type { RuntimeProgramSpec, RuntimeServiceSpec } from "./runtime-cli.ts";
@@ -99,14 +100,6 @@ function isManagedModuleFile(name: string): boolean {
   return REX_MODULE_MANAGED_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
 /**
  * Lists every `.lua`, `.js`, `.mjs` or `.json` file under `outDir` whose relative
  * POSIX path is not in `expectedRelativePaths`, sorted by code point.
@@ -188,7 +181,7 @@ function validateModuleInputs(input: BuildRexModuleInput):
     };
   }
   const bunPath = input.bunPath ?? DEFAULT_KAMINO_BUN_PATH;
-  if (typeof bunPath !== "string" || !bunPath.startsWith("/") || hasControlChar(bunPath)) {
+  if (typeof bunPath !== "string" || !bunPath.startsWith("/") || hasAsciiControl(bunPath)) {
     return {
       ok: false,
       error: "invalid_bun_path",
