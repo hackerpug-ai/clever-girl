@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
+const TRPC_SERVER_IMPORT = path.resolve(PACKAGE_ROOT, "node_modules", "@trpc/server");
+const ZOD_IMPORT = path.resolve(PACKAGE_ROOT, "node_modules", "zod");
 
 export type ManagedProc = {
   readonly proc: Bun.Subprocess;
@@ -64,6 +66,27 @@ export async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+export async function writeManyOpsRouter(dir: string, count: number): Promise<string> {
+  const routerPath = path.join(dir, "router.ts");
+  const procs = Array.from(
+    { length: count },
+    (_, i) => `  op_${i + 1}: t.procedure.input(z.object({})).query(() => ({ ok: true })),`,
+  ).join("\n");
+  await Bun.write(
+    routerPath,
+    [
+      `import { initTRPC } from ${JSON.stringify(TRPC_SERVER_IMPORT)};`,
+      `import { z } from ${JSON.stringify(ZOD_IMPORT)};`,
+      "const t = initTRPC.create({ isDev: false });",
+      "export const router = t.router({",
+      procs,
+      "});",
+      "",
+    ].join("\n"),
+  );
+  return routerPath;
 }
 
 export async function runCmd(

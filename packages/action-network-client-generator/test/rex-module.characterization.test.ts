@@ -14,6 +14,7 @@ import {
   makeUuidV4,
   removeTempDirs,
   runCmd,
+  writeManyOpsRouter,
 } from "./e2e-helpers.ts";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
@@ -45,27 +46,6 @@ async function writeSingleOpRouter(
       "    .input(z.object({}))",
       "    .output(z.object({ ok: z.literal(true) }))",
       "    .query(() => ({ ok: true as const })),",
-      "});",
-      "",
-    ].join("\n"),
-  );
-  return routerPath;
-}
-
-async function writeManyOpsRouter(dir: string, count: number): Promise<string> {
-  const routerPath = path.join(dir, "router.ts");
-  const procs = Array.from(
-    { length: count },
-    (_, i) => `  op_${i + 1}: t.procedure.input(z.object({})).query(() => ({ ok: true })),`,
-  ).join("\n");
-  await Bun.write(
-    routerPath,
-    [
-      `import { initTRPC } from ${JSON.stringify(TRPC_SERVER_IMPORT)};`,
-      `import { z } from ${JSON.stringify(ZOD_IMPORT)};`,
-      "const t = initTRPC.create({ isDev: false });",
-      "export const router = t.router({",
-      procs,
       "});",
       "",
     ].join("\n"),

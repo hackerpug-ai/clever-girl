@@ -19,6 +19,7 @@ import {
   sha256Hex,
   startIsolatedRex,
   stopManagedProcs,
+  writeManyOpsRouter,
 } from "./e2e-helpers.ts";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
@@ -787,22 +788,7 @@ describe("Kamino Rex modules", () => {
     // 3. Router of 129 operations (> 128 action cap).
     const dir129 = path.join(fixture.rootDir, "svc-129");
     await mkdir(dir129, { recursive: true });
-    const procs129 = Array.from(
-      { length: 129 },
-      (_, i) => `  op_${i + 1}: t.procedure.input(z.object({})).query(() => ({ ok: true })),`,
-    ).join("\n");
-    await Bun.write(
-      path.join(dir129, "router.ts"),
-      [
-        `import { initTRPC } from ${JSON.stringify(TRPC_SERVER_IMPORT)};`,
-        `import { z } from ${JSON.stringify(ZOD_IMPORT)};`,
-        "const t = initTRPC.create({ isDev: false });",
-        "export const router = t.router({",
-        procs129,
-        "});",
-        "",
-      ].join("\n"),
-    );
+    await writeManyOpsRouter(dir129, 129);
     const cfg129Path = path.join(dir129, "config.ts");
     await Bun.write(
       cfg129Path,
