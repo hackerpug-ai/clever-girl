@@ -116,7 +116,7 @@ async function loadServiceExport(
   throw new Error(`Module ${modulePath} has no export "${exportName}"`);
 }
 
-async function readContractForService(
+export async function readContractForService(
   service: ResolvedServiceConfig,
   baseDir: string,
 ): Promise<NormalizedServiceContract> {
@@ -132,7 +132,7 @@ async function readContractForService(
   return inspectTrpcRouter(exported as never);
 }
 
-function toRuntimeOperation(operation: NormalizedOperation): RuntimeOperationSpec {
+export function toRuntimeOperation(operation: NormalizedOperation): RuntimeOperationSpec {
   const inputJsonSchema = toProgramJsonSchema(operation.inputSchema, "input") as JsonSchemaLike;
   let outputJsonSchema: JsonSchemaLike | undefined;
   if (operation.outputSchema !== undefined) {
@@ -172,20 +172,46 @@ function runtimeSpecFor(
   };
 }
 
-function renderRuntimeEntry(spec: RuntimeProgramSpec, runtimeModuleUrl: string): string {
+export function renderRuntimeEntry(
+  spec: RuntimeProgramSpec,
+  runtimeModuleUrl: string,
+  versionName?: string,
+): string {
+  if (versionName === undefined) {
+    return [
+      `import { runRuntimeProgram } from ${JSON.stringify(runtimeModuleUrl)};`,
+      "",
+      `const spec = ${JSON.stringify(spec)};`,
+      "",
+      "runRuntimeProgram(spec)",
+      "  .then((code) => {",
+      "    process.exitCode = code;",
+      "  })",
+      "  .catch(() => {",
+      '    process.stderr.write(JSON.stringify({ ok: false, error: "runtime_failure" }) + "\\n");',
+      "    process.exitCode = 1;",
+      "  });",
+      "",
+    ].join("\n");
+  }
+  const versionLine = `${JSON.stringify({ name: versionName, schemaVersion: 1 })}\n`;
   return [
     `import { runRuntimeProgram } from ${JSON.stringify(runtimeModuleUrl)};`,
     "",
-    `const spec = ${JSON.stringify(spec)};`,
-    "",
-    "runRuntimeProgram(spec)",
-    "  .then((code) => {",
-    "    process.exitCode = code;",
-    "  })",
-    "  .catch(() => {",
-    '    process.stderr.write(JSON.stringify({ ok: false, error: "runtime_failure" }) + "\\n");',
-    "    process.exitCode = 1;",
-    "  });",
+    "const cliArgs = Bun.argv.slice(2);",
+    'if (cliArgs.length === 1 && (cliArgs[0] === "--version" || cliArgs[0] === "-v")) {',
+    `  process.stdout.write(${JSON.stringify(versionLine)});`,
+    "} else {",
+    `  const spec = ${JSON.stringify(spec)};`,
+    "  runRuntimeProgram(spec)",
+    "    .then((code) => {",
+    "      process.exitCode = code;",
+    "    })",
+    "    .catch(() => {",
+    '      process.stderr.write(JSON.stringify({ ok: false, error: "runtime_failure" }) + "\\n");',
+    "      process.exitCode = 1;",
+    "    });",
+    "}",
     "",
   ].join("\n");
 }
