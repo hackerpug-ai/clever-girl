@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, symlink } from "node:fs/promises";
+import { mkdir, readdir, readlink, realpath, symlink } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -75,7 +75,55 @@ type LiveFixtureServer = {
   readonly server: Bun.Server<undefined>;
   readonly port: number;
   readonly requests: RecordedRequest[];
+  readonly setOnRequest: (hook: (() => Promise<void> | void) | null) => void;
 };
+
+type ObservedLiveProcess = {
+  readonly pid: number;
+  readonly cwd: string;
+  readonly command: string;
+};
+
+async function inspectLiveProcessCwd(
+  requiredSubstrings: readonly string[],
+): Promise<ObservedLiveProcess | null> {
+  if (process.platform === "linux") {
+    const entries = await readdir("/proc");
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number(entry);
+      if (pid === process.pid) continue;
+      try {
+        const rawCmd = await Bun.file(`/proc/${entry}/cmdline`).text();
+        const command = rawCmd.replace(/\0+/g, " ").trim();
+        if (requiredSubstrings.every((part) => command.includes(part))) {
+          const cwd = await readlink(`/proc/${entry}/cwd`);
+          return { pid, cwd, command };
+        }
+      } catch {
+        // process exited or unreadable
+      }
+    }
+    return null;
+  }
+
+  const psRes = await runCmd(["ps", "-axww", "-o", "pid=,command="]);
+  if (psRes.exitCode !== 0) return null;
+  for (const line of psRes.stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (match === null) continue;
+    const pid = Number(match[1]);
+    const command = match[2] ?? "";
+    if (pid === process.pid) continue;
+    if (!requiredSubstrings.every((part) => command.includes(part))) continue;
+    const lsofRes = await runCmd(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"]);
+    if (lsofRes.exitCode !== 0) continue;
+    const cwdLine = lsofRes.stdout.split("\n").find((entry) => entry.startsWith("n"));
+    if (cwdLine === undefined) continue;
+    return { pid, cwd: cwdLine.slice(1), command };
+  }
+  return null;
+}
 
 const activeServers: Bun.Server<undefined>[] = [];
 
@@ -185,10 +233,11 @@ async function startFixtureServer(modulePath: string): Promise<LiveFixtureServer
   };
   const { fetchRequestHandler } = await import("@trpc/server/adapters/fetch");
   const requests: RecordedRequest[] = [];
+  let onRequest: (() => Promise<void> | void) | null = null;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const parsed = new URL(req.url);
       requests.push({
         method: req.method,
@@ -196,6 +245,9 @@ async function startFixtureServer(modulePath: string): Promise<LiveFixtureServer
         authorization: req.headers.get("authorization"),
         userAgent: req.headers.get("user-agent"),
       });
+      if (onRequest !== null) {
+        await onRequest();
+      }
       return fetchRequestHandler({
         endpoint: "/trpc",
         req,
@@ -211,7 +263,14 @@ async function startFixtureServer(modulePath: string): Promise<LiveFixtureServer
     throw new Error("Bun.serve did not bind a loopback port");
   }
   activeServers.push(server);
-  return { server, port, requests };
+  return {
+    server,
+    port,
+    requests,
+    setOnRequest: (hook) => {
+      onRequest = hook;
+    },
+  };
 }
 
 type ThreeConfigsFixture = {
@@ -1416,7 +1475,16 @@ describe("Kamino Rex modules", () => {
       .sort();
     expect(customActions).toEqual(expectedAllActions);
 
-    // 4. `rex do alpha_ping` calls the real local alpha tRPC server.
+    // 4. `rex do alpha_ping` calls the real local alpha tRPC server while we inspect the
+    //    live Bun child's kernel working directory and flags during the in-flight request.
+    let rexChildProc: ObservedLiveProcess | null = null;
+    fixture.servers.alpha.setOnRequest(async () => {
+      rexChildProc = await inspectLiveProcessCwd([
+        path.basename(root),
+        "fixture-actions.js",
+        fixture.uuids.alpha,
+      ]);
+    });
     const alphaDo = await runCmd([
       REX_BIN,
       "--autostart=false",
@@ -1427,6 +1495,7 @@ describe("Kamino Rex modules", () => {
       "--args",
       JSON.stringify({ name: "zed" }),
     ]);
+    fixture.servers.alpha.setOnRequest(null);
     expect({ exitCode: alphaDo.exitCode, stderr: alphaDo.stderr }).toEqual({
       exitCode: 0,
       stderr: "",
@@ -1436,6 +1505,10 @@ describe("Kamino Rex modules", () => {
       items: [],
     });
     expect(fixture.servers.alpha.requests).toHaveLength(1);
+    expect(rexChildProc).not.toBeNull();
+    const observedRexChild = rexChildProc as ObservedLiveProcess | null;
+    expect(observedRexChild?.cwd).toBe("/");
+    expect(observedRexChild?.command).toContain("--no-install");
 
     // 5. `rex do beta_admin_list` fails with missing_env_var despite CG_MODULE_TOKEN in Rex's env.
     const betaDo = await runCmd([
@@ -1489,6 +1562,14 @@ describe("Kamino Rex modules", () => {
       "fixture-actions",
       "fixture-actions.js",
     );
+    let controlChildProc: ObservedLiveProcess | null = null;
+    fixture.servers.beta.setOnRequest(async () => {
+      controlChildProc = await inspectLiveProcessCwd([
+        path.basename(root),
+        "fixture-actions.js",
+        fixture.uuids.betaAdmin,
+      ]);
+    });
     const controlRes = await runCmd(
       [process.execPath, "--no-install", bundlePath, "call", fixture.uuids.betaAdmin, "list"],
       {
@@ -1497,6 +1578,7 @@ describe("Kamino Rex modules", () => {
         stdinText: "{}",
       },
     );
+    fixture.servers.beta.setOnRequest(null);
     expect({ exitCode: controlRes.exitCode, stderr: controlRes.stderr }).toEqual({
       exitCode: 0,
       stderr: "",
@@ -1507,9 +1589,12 @@ describe("Kamino Rex modules", () => {
     );
     expect(controlBearerReqs).toHaveLength(1);
     expect(existsSync(markerPath)).toBe(true);
+    expect(controlChildProc).not.toBeNull();
+    const observedControlChild = controlChildProc as ObservedLiveProcess | null;
+    expect(observedControlChild?.cwd).toBe(await realpath(c1Dir));
 
     console.log(
-      `AC-28 observation: loaderSha256=${sha256Hex(KAMINO_MODULE_LOADER_LUA)} configCheckActions=${checkActions.length} diagnostics=0 liveActions=${customActions.length} alphaReqs=${fixture.servers.alpha.requests.length} rexBetaBearerReqs=${rexBearerReqs.length} controlBetaBearerReqs=${controlBearerReqs.length} preloadAfterRex=false preloadAfterControl=true`,
+      `AC-28 observation: loaderSha256=${sha256Hex(KAMINO_MODULE_LOADER_LUA)} configCheckActions=${checkActions.length} diagnostics=0 liveActions=${customActions.length} alphaReqs=${fixture.servers.alpha.requests.length} childCwd=${observedRexChild?.cwd ?? "missing"} controlCwd=${observedControlChild?.cwd ?? "missing"} rexBetaBearerReqs=${rexBearerReqs.length} controlBetaBearerReqs=${controlBearerReqs.length} preloadAfterRex=false preloadAfterControl=true`,
     );
   }, 120_000);
 
