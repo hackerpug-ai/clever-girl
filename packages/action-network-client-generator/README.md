@@ -142,6 +142,40 @@ JSON. The `call` word is optional.
 `actions.lua` declares one Rex action for every operation. Each action runs the program for its
 service with the same arguments, so the Lua file and the program must stay together.
 
+## Rex modules
+
+The `module` command and the `buildRexModule` API build one Kamino Rex module folder from one or
+more service configuration files. Each configuration resolves its services' relative `module` paths
+against its own directory.
+
+```sh
+bun src/cli.ts module \
+  --name my-actions \
+  --config services/alpha/config.ts \
+  --config services/beta/config.ts \
+  --out-dir libs/my-actions \
+  --exclude alpha_internal \
+  --reserve identity
+```
+
+A build writes exactly three files into `--out-dir`:
+
+- `manifest.json`: `{"version": 1, "entry": "<name>.lua", "actions": [...]}` with `1` to `128`
+  sorted action names (`^[a-z0-9_]{1,64}$`).
+- `<name>.lua`: starts with `local MODULE_DIR = ...` and runs the bundled client through
+  `rex.exec` using Kamino's Bun (`/usr/local/libexec/kamino-bun/bun` by default, overrideable with
+  `--bun`), `--no-install`, `cwd = "/"`, `clear_env = true`, and
+  `BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"`.
+- `<name>.js`: one self-contained minified Bun bundle serving every configured service (minus any
+  `--exclude` operations), answering `--version` / `-v` with
+  `{"name":"<name>","schemaVersion":1}`.
+
+Pass `--check` to build in memory and verify that the module folder matches byte for byte with no
+extra `.lua`, `.js`, `.mjs` or `.json` files. Programmatic callers can import `buildRexModule` from
+`@hackerpug-ai/action-network-client-generator`. See
+[docs/configuration.md](docs/configuration.md#generating-a-rex-module) for all flags, size caps
+(`524288` bytes per file, `786432` bytes combined) and refusals.
+
 ## Addresses
 
 Every service needs an absolute URL. The generator accepts `https://` URLs, and `http://` URLs on
