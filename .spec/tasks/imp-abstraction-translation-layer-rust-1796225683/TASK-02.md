@@ -729,3 +729,35 @@ remainder of split: the empty-table [] or {} choice for a nested empty value who
   - `evidence/reviewer-cycle-8-r0/nested-encoding.ts` and `nested-encoding.log` in that folder: the reviewer's oneOf and allOf probe, which the planner's probe extends.
   - packages/rex-codegen/src/plugins/rex-lua/preflight.ts at ae22b86: `R.choose_empty_table_kind` (lines 391-409), `R.schema_prefers_array` (986-1030), `select_encoding_branch` and `resolve_child_schema` (1032-1076), and `R.encode_json_value` (1078-1125).
   - packages/rex-codegen/test/lua-rex.e2e.test.ts at ae22b86: the AC-2 test (lines 642-850), with the choice and tuple params at lines 181-209.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-02",
+  "commit_sha": "89ac13301988557d68aab603267183c00af32388",
+  "done": "Re-verified TASK-02 at merge commit 89ac13301988557d68aab603267183c00af32388 against the ask-19 narrowed contract with zero code changes needed (per ask-19, allOf, sibling combinators, if/then/else, and schema-form dependencies belong to the split follow-up task). All eight AC verify commands passed twice deterministically on 89ac13301988557d68aab603267183c00af32388 against real isolated rex 1.0.0-preview.1 and fixture-cli.ts child processes, and an isolated-Rex exact-bytes probe verified all 20 guaranteed AC-2 empty-table shapes (direct param, properties, additionalProperties, single-schema items, tuple items, additionalItems, $ref, 3-level recursive $ref, matched oneOf/anyOf branches, and {} fallback) with both strict and open echo schemas. All five workspace verification gates exited 0 on the clean merge commit (bun install --frozen-lockfile, Biome 2.6.9 across 53 files, TypeScript typecheck across both packages, scripts/check-workflows.sh, and REX_AUTOSTART=0 bun test with 112 pass / 0 fail across 8 files), and the trunk-to-HEAD diff matches the exact 13 write_allowed paths.",
+  "deviations": [
+    "Per ask-19 ('The candidate is ae22b86 on the task branch. This contract asks for no code change on it'), no source files were edited on top of merge commit 89ac13301988557d68aab603267183c00af32388; existing start-state RED logs from prior cycles (implementer-cycle-1/red/ac-{1,3,4,5,6,7}.log, implementer-cycle-10/red/ac-2.log, and implementer-cycle-9/red/ac-8.log) are retained unmodified alongside fresh cycle-11 exact-candidate GREEN receipts under implementer-cycle-11/green/.",
+    "Appended a 20-case isolated-Rex exact-bytes probe covering every guaranteed AC-2 shape (including additionalProperties, single-schema items, tuple items, additionalItems, $ref, and 3-level recursive $ref beyond the lua-rex.e2e.test.ts assertions) to implementer-cycle-11/green/ac-2.log without modifying repository files."
+  ],
+  "concerns": [],
+  "findings": [
+    "All 20 guaranteed AC-2 empty-table shapes (direct array/object, properties, additionalProperties array/object, single-schema items array/object, tuple items, additionalItems array/object, $ref Holder/List/Dict, 3-level recursive Node and ArrNode $ref, oneOf ref object/array branches, anyOf tuple object/array branches, and unconstrained {} fallback) sent exact expected JSON-RPC request bytes and exited 0 under both strict and permissive fixture-cli documents through isolated rex 1.0.0-preview.1 (packages/rex-codegen/src/plugins/rex-lua/preflight.ts:391-410,986-1125).",
+    "Cycle-8 finding F-TASK-02-16 (allOf conjunct empty-array encoding) is out of TASK-02 scope under ask-19 and owned by the split follow-up task; preflight.ts and lua-rex.e2e.test.ts were left untouched at 89ac13301988557d68aab603267183c00af32388.",
+    "Merged trunk commit a0d02b3 (plus landed TASK-09 in packages/action-network-client-generator) merged cleanly with zero conflicts and zero edits to TASK-02's 13 write_allowed files; full workspace bun test now runs 112 passing tests across 8 files.",
+    "review_rules.py list on AGENTS.md governing all 13 write_allowed paths reports status no-section and zero rules.",
+    "findPercentRef in packages/rex-codegen/src/conformance.ts:315-341 fails closed before ajv.compile (:912-918) on any own string \"$ref\" member holding '%' anywhere in methodDef.result.schema or resolvedDocument.components.schemas (including const/enum/default/examples), preventing Ajv 8.20.0's RFC 6901 section 6 percent-decoding from validating a literal-'%' component against a differently named decoded component while leaving the three pinned Ajv overrides unchanged.",
+    "Lua 5.1 preflight omits ECMA-262 pattern and patternProperties regexes and stops recursing into $ref past depth 2, so packages/rex-codegen/src/plugins/rex-lua/preflight.ts:166,220,391,467 uses three-valued partial evaluation (_has_pattern, _has_pattern_props, uncertain return flag) so definitely-invalid inputs still fail pre-exec while uncertain combinator branch outcomes delegate to the CLI (-32602).",
+    "Ajv 8.20.0's default ownProperties:false reads inherited Object.prototype members and fast-deep-equal@3.1.3 inspects .constructor/.valueOf(), so packages/rex-codegen/src/conformance.ts:143-155 and :343-381 convert decoded replies with toNullProtoJson and replace const/enum/uniqueItems via removeKeyword/addKeyword with own-property deepEqual while preserving exact new Ajv({ strict: false, validateFormats: false, allErrors: true }).",
+    "Ajv 8.20.0 drops literal \"__proto__\" keys from properties, patternProperties, and dependencies, so preserveProtoKeywordsInSchema and normalizeComponentSchemas in packages/rex-codegen/src/conformance.ts:189-307 rewrite literal \"__proto__\" entries to Ajv-safe equivalents without altering $ref, $schema, or data keywords.",
+    "Ajv 8.20.0's built-in multipleOf uses floating-point division; per ask-14, exact decimal-aware multipleOf is owned by the split follow-up task and intentionally absent from packages/rex-codegen/src/conformance.ts.",
+    "Installed Rex is rex 1.0.0-preview.1 (commit 011a9bdf320f, api revision 31); `rex version` prints version info while `rex --version` exits 2.",
+    "In Rex's Lua 5.1 runtime, rex.json.decode converts JSON null to Lua nil and cannot distinguish absent keys from explicit null values, so R.slice_json_object_fields in packages/rex-codegen/src/plugins/rex-lua/runners.ts:208 slices top-level RFC 8259 fields directly from the raw stdout line to enforce result XOR error, id: null rules, and verbatim result bytes.",
+    "Child CLI -32602 error.data.issues entries are untrusted input, so SAFE_ISSUE_CODES and sanitize_issue_field in packages/rex-codegen/src/plugins/rex-lua/runners.ts:263-544 reconstruct every output field from compile-time param_specs/defs schema keys and allowlist code.",
+    "macOS enforces a 103-byte sun_path limit on Unix sockets; placing isolated Rex temp dirs under /tmp via makeShortTempDir in packages/rex-codegen/test/helpers.ts:76 avoids Rex's SSH-agent socket path length warning."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```

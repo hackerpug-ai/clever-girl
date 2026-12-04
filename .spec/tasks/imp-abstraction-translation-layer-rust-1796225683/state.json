@@ -141,8 +141,8 @@
           ]
         },
         "TASK-02": {
-          "status": "in_progress",
-          "merge_sha": null,
+          "status": "landed",
+          "merge_sha": "446c9a14caf44d7841c3bcc77872345862ccdc34",
           "attempts": [
             {
               "at": "2026-12-03T17:59:40.989919Z",
@@ -209,6 +209,24 @@
               "kind": "implementer",
               "ref": "f732cfa6-ec13-4367-9a93-00ffd6d030e1",
               "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-04T00:17:51.404145Z",
+              "kind": "review_cycle",
+              "ref": "f732cfa6-ec13-4367-9a93-00ffd6d030e1:cycle-7",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-04T00:19:10.414723Z",
+              "kind": "implementer",
+              "ref": "01a23e6a-f519-70e1-8fc7-d6317ee79842",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-04T01:25:44.563642Z",
+              "kind": "implementer",
+              "ref": "abb1a55c-714f-4816-ba0f-0913d4844ce9",
+              "by": "sprint_handoff register-implementer"
             }
           ],
           "triage": [
@@ -258,6 +276,20 @@
               "at": "2026-12-03T23:57:48.326776Z",
               "route": "revised",
               "reason": "revise ask ask-18 published at e95ba3e4f2beb3ae13b213d4aca51c436049de6b",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-04T00:38:57.384573Z",
+              "route": "contract",
+              "reason": "Route contract holds (neither world nor test holds, and code is refused at attempt 3) because AC-2's unbounded rule ('An empty table is written as [] where the schema says array and {} where it says object') cannot be closed for every Draft-07 combinator T1's reader admits (openrpc.ts) inside Rex's Lua 5.1 runtime: Rex erases [] vs {} into one empty Lua table before Lua runs, AC-5 intentionally omits ECMA-262 pattern/patternProperties regexes and caps recursive $ref checks at the first repeat (making patternProperties, pattern-discriminated branches, and deep recursive $ref discriminators undecidable in Lua, alongside underdetermined schemas admitting both), and even non-regex constructs (allOf in F-TASK-02-16, sibling properties+combinators, if/then/else, schema-form dependencies, contains, not, nested const/enum, and cross-field joint empty-table coupling) turn unbounded AC-2 into an open-ended review loop after F-TASK-02-15 (fixed at ae22b86) and F-TASK-02-16. Like ask-14's stop-rule on AC-8, the next contract change on TASK-02 AC-2 must name a closed list of schema shapes guaranteed for empty-table disambiguation plus an explicit {} default for ambiguous or un-guaranteed shapes (excluding patternProperties, pattern-discriminated combinators, deep recursive $ref discriminators past AC-5's first repeat, not/contains/nested-const/enum inference, and multi-empty-table joint backtracking). The attempts proved a clean split seam that can land ae22b86 immediately with zero code changes to unblock TASK-03, TASK-04, TASK-06, TASK-07, and TASK-08 (all 8 frozen checks, all 8 mutation controls, AC-1 and AC-3..AC-8, 109/109 tests, and all 5 workspace gates pass on ae22b86, and none of openrpc/fixtures/*.json uses allOf, oneOf, or any array-typed parameter): narrow AC-2 to the shapes ae22b86 already proves (direct type, properties/additionalProperties/items/tuple_items/additionalItems, $ref, and matched oneOf/anyOf object/tuple branches, defaulting other shapes to {}) and split allOf/multi-applicator child-schema intersection (closing F-TASK-02-16 plus a bounded closed list of non-regex combinators such as allOf, sibling properties+combinators, if/then/else, and schema-form dependencies) into a new 2-file follow-up task scoped strictly to packages/rex-codegen/src/plugins/rex-lua/preflight.ts and packages/rex-codegen/test/lua-rex.e2e.test.ts (file-disjoint from every remaining sprint task and ask-14's conformance.ts split), or if the owner prefers not to split, amend AC-2 with that same bounded closed list in place on top of ae22b86.",
+              "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-04T01:25:09.187180Z",
+              "route": "revised",
+              "reason": "revise ask ask-19 published at a0d02b3b556f43291f6e5ae94e4bdcd6c47c5a95",
               "by": "sprint_handoff publish-plan",
               "covers": []
             }
@@ -403,7 +435,7 @@
           "merge_sha": null
         },
         "TASK-09": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "83a3115908287a604344e610537f9421b1599358",
           "attempts": [
             {
@@ -728,6 +760,128 @@
             "use_case": "Translation layer: A maintainer can describe a service once (…) and generate Rex Lua actions for it with the new rex-codegen package, run every generated action through an isolated Rex server against the pinned error table, and add a whole new module without touching the generator.",
             "gate_steps": [
               "exit 0, its framing probes all passing, one report line per method. You should NOT see: a misbehaving-CLI mode passing silently; an undeclared 400-599 code on a pinned call.",
+              "0 errors and 0 warnings, and a second generate writing byte-identical Lua",
+              "counter_get returns 4, and every refusal the doc shows reproduces with its exact code",
+              "exit 0 in both packagings, for every bundled service",
+              "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports",
+              "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies"
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-07",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-02",
+          "role": "run",
+          "status": "triaged",
+          "asked_at": "2026-12-03T17:39:40-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "x-limit": {
+            "kind": "rewrites",
+            "work": "TASK-02",
+            "used": 4,
+            "limit": 4
+          },
+          "options": [
+            {
+              "id": "1",
+              "label": "Allow a fifth change, splitting out the remaining empty-list cases",
+              "why": "The planner narrows the empty-list rule to the schema shapes the current code already handles, so commit ae22b86 returns to review with no code change and, if approved, unblocks the five waiting tasks; a new two-file task handles allOf and a closed list of similar combinators. You give up: until that task lands, a call whose argument holds an empty list reachable only through allOf or those combinators is sent as {} and the server rejects it loudly with -32602; a few shapes (patternProperties, pattern-picked branches, deep recursive references) stay {} for good.",
+              "recommended": true,
+              "allow_replan": true
+            },
+            {
+              "id": "2",
+              "label": "Allow a fifth change, fixing it in place",
+              "why": "The planner writes the same closed list into this task, then one implementer run and one review before the plugin lands. The five waiting tasks wait one more cycle (about 1-2 hours), and review could still find another shape inside the list.",
+              "recommended": false,
+              "allow_replan": true
+            },
+            {
+              "id": "3",
+              "label": "Allow no more changes: stop the plugin task here",
+              "why": "Nothing more is spent. The task stays unfinished with its work on its branch; the five waiting tasks cannot start and the sprint ends blocked.",
+              "recommended": false
+            }
+          ],
+          "context": "Runner refusal, verbatim (rungs.py reset, kb-run-sprint): \"task TASK-02 already has two replans (round 3); the owner decides a third\" with repair \"ask the owner and rerun with --owner-decision <the decision reference>\". The refused work is a fifth contract change to TASK-02, the Rex Lua plugin task (Lua generator, JSON-RPC and CLI runners, Lua argument checker, registry and conformance checker). Its four earlier changes: ask-7 (your Rex version move), ask-12 (Ajv result checking), ask-14 (your q-01-06 split of the decimal multipleOf fix) and ask-18 (references read literally, as the landed TASK-01 reader reads them; the run made that one on the blocked-report path without resetting the retry ladder, because it only aligned TASK-02 with code that already shipped). TASK-03, -04, -06, -07 and -08 all wait on it. Where it stands at commit ae22b86: all 8 checks, all 8 mutation controls, 109 tests and 21 framing probes pass, and every earlier finding is fixed. The last review found one defect (F-TASK-02-16): a nested empty list in a call argument is sent as {} instead of [] when the list type is reachable only through allOf, so the server rejects the call with -32602. The pattern: Lua has one empty-table value, so the generated code picks [] or {} from the schema, and each review finds another schema combinator where it picks wrong (oneOf was found and fixed in the attempt before). A fresh read-only reviewer (triage-4) judged the contract at fault: AC-2 says \"[] where the schema says array\" for every Draft-07 shape, which cannot be closed inside Lua for shapes like patternProperties or pattern-discriminated branches. It named two rewrites: (a) split: narrow AC-2 to the shapes ae22b86 already proves (direct type, properties, additionalProperties, items and tuples, $ref, and matched oneOf/anyOf branches), send {} for every other shape, and move allOf and a closed list of similar combinators (sibling properties with combinators, if/then/else, schema-form dependencies) into a new task in two files (preflight.ts and lua-rex.e2e.test.ts) that no other remaining task touches; ae22b86 then returns to review with no code change. (b) refine in place: the same closed list inside TASK-02, then one more implementer run and review. None of the three reference OpenRPC documents uses allOf, oneOf or an array-typed parameter.",
+          "recommendation": "1",
+          "forwarded_at": null,
+          "parked_at": null,
+          "resolved_at": "2026-12-03T17:44:47-07:00",
+          "category": "budget",
+          "resolution": {
+            "option": null,
+            "text_sha256": "e6c04df1ac9198d2c2ed903aa773589c81b0a056db88db802849f70c2e013a77",
+            "ref": "/Users/justinrich/Projects/clever-girl/.claude/worktrees/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust/.kb-run-sprint/worktrees/imp-abstraction-translation-layer-rust-1796225683/reader-c467bc0f-5022-42cb-bcf1-0fa10ccb6f06/.kb-inbox/c467bc0f-5022-42cb-bcf1-0fa10ccb6f06/verdict.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "reader",
+            "by": "owner-question-reader"
+          },
+          "holds": null,
+          "delivered": "sent",
+          "x-refusal": true
+        },
+        {
+          "qid": "q-01-08",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-02",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-03T17:44:58-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "x-limit": {
+            "kind": "rewrites",
+            "work": "TASK-02",
+            "used": 2,
+            "limit": 2
+          },
+          "options": [
+            {
+              "id": "1",
+              "label": "Allow a fifth change, splitting out the remaining empty-list cases",
+              "why": "The planner narrows the empty-list rule to the schema shapes the current code already handles, so commit ae22b86 returns to review with no code change and, if approved, unblocks the five waiting tasks; a new two-file task handles allOf and a closed list of similar combinators. You give up: until that task lands, a call whose argument holds an empty list reachable only through allOf or those combinators is sent as {} and the server rejects it loudly with -32602; a few shapes (patternProperties, pattern-picked branches, deep recursive references) stay {} for good.",
+              "recommended": true,
+              "allow_replan": true
+            },
+            {
+              "id": "2",
+              "label": "Allow a fifth change, fixing it in place",
+              "why": "The planner writes the same closed list into this task, then one implementer run and one review before the plugin lands. The five waiting tasks wait one more cycle (about 1-2 hours), and review could still find another shape inside the list.",
+              "recommended": false,
+              "allow_replan": true
+            },
+            {
+              "id": "3",
+              "label": "Allow no more changes: stop the plugin task here",
+              "why": "Nothing more is spent. The task stays unfinished with its work on its branch; the five waiting tasks cannot start and the sprint ends blocked.",
+              "recommended": false
+            }
+          ],
+          "context": "Runner refusal, verbatim (rungs.py reset, kb-run-sprint): \"task TASK-02 already has two replans (round 3); the owner decides a third\" with repair \"ask the owner and rerun with --owner-decision <the decision reference>\". The runner counts its replans past the first round, so it reads 2 of 2 used; counted as contract amendments, the refused work is a fifth contract change to TASK-02, the Rex Lua plugin task (Lua generator, JSON-RPC and CLI runners, Lua argument checker, registry and conformance checker). Its four earlier changes: ask-7 (your Rex version move), ask-12 (Ajv result checking), ask-14 (your q-01-06 split of the decimal multipleOf fix) and ask-18 (references read literally, as the landed TASK-01 reader reads them; the run made that one on the blocked-report path without resetting the retry ladder, because it only aligned TASK-02 with code that already shipped). TASK-03, -04, -06, -07 and -08 all wait on it. Where it stands at commit ae22b86: all 8 checks, all 8 mutation controls, 109 tests and 21 framing probes pass, and every earlier finding is fixed. The last review found one defect (F-TASK-02-16): a nested empty list in a call argument is sent as {} instead of [] when the list type is reachable only through allOf, so the server rejects the call with -32602. The pattern: Lua has one empty-table value, so the generated code picks [] or {} from the schema, and each review finds another schema combinator where it picks wrong (oneOf was found and fixed in the attempt before). A fresh read-only reviewer (triage-4) judged the contract at fault: AC-2 says \"[] where the schema says array\" for every Draft-07 shape, which cannot be closed inside Lua for shapes like patternProperties or pattern-discriminated branches. It named two rewrites: (a) split: narrow AC-2 to the shapes ae22b86 already proves (direct type, properties, additionalProperties, items and tuples, $ref, and matched oneOf/anyOf branches), send {} for every other shape, and move allOf and a closed list of similar combinators (sibling properties with combinators, if/then/else, schema-form dependencies) into a new task in two files (preflight.ts and lua-rex.e2e.test.ts) that no other remaining task touches; ae22b86 then returns to review with no code change. (b) refine in place: the same closed list inside TASK-02, then one more implementer run and review. None of the three reference OpenRPC documents uses allOf, oneOf or an array-typed parameter.",
+          "recommendation": "1",
+          "forwarded_at": "2026-12-03T17:51:14-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-03T18:14:59-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "bb3cb5fc40cabf6879dfc7c94efadf92511e703ab568a0495536353a8bf53817",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-08.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "rex-codegen: A maintainer can describe a service once … and generate Rex Lua actions for it with the new rex-codegen package, run every generated action through an isolated Rex server against the pinned error table, and add a whole new module without touching the generator.",
+            "gate_steps": [
+              "exit 0, its framing probes all passing, one report line per method",
               "0 errors and 0 warnings, and a second generate writing byte-identical Lua",
               "counter_get returns 4, and every refusal the doc shows reproduces with its exact code",
               "exit 0 in both packagings, for every bundled service",
