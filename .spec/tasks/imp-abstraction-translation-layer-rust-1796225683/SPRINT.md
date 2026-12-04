@@ -49,7 +49,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 Pre-steps (one-time, before step 1):
 
 - Every step needs the sprint worktree with Bun 1.4.2 installed and `bun install --frozen-lockfile` run at its root.
-- Steps 2, 3, 4, 6 and 7 need `rex` 1.0.0-preview.1 on PATH (`rex version` prints `rex 1.0.0-preview.1`; `rex --version` is not a valid flag); step 4 needs python3; step 3 needs mise and just for the direct-CLI loaders.
+- Steps 2, 3, 4, 6 and 7 need `rex` 1.0.1 on PATH (`rex version` prints `rex 1.0.1`, commit fd6318a2a8b1, api revision 31; `rex --version` is not a valid flag); step 4 needs python3; step 3 needs mise and just for the direct-CLI loaders.
 - Step 7 needs the sibling clone ../home-one (the receipt run fails closed without it) and takes minutes: it starts local wrangler dev Workers with local R2 and D1.
 - No step needs a deployed service, and no step writes outside the worktree and its temp dirs.
 
