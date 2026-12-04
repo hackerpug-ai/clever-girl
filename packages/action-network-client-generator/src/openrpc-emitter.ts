@@ -1398,18 +1398,18 @@ function translateOpenApiDocument(
   validateInputServers(rawDoc);
 
   const info = resolveOpenApiInfo(rawDoc, infoOverride);
+  const strippedHeaders = new Set<string>(ALWAYS_STRIPPED_HEADERS);
+  for (const hdr of options.reservedHeaderNames ?? []) {
+    strippedHeaders.add(hdr.toLowerCase());
+  }
+
   const { document: doc, trpcOperations } =
     options.trpcOpenApi === true
-      ? unwrapTrpcOpenApiDocument(rawDoc)
+      ? unwrapTrpcOpenApiDocument(rawDoc, strippedHeaders)
       : { document: rawDoc, trpcOperations: new Set<string>() };
 
   if (!isPlainObject(doc.paths)) {
     throw new OpenRpcTranslationError("missing_paths", "OpenAPI document has no paths object");
-  }
-
-  const strippedHeaders = new Set<string>(ALWAYS_STRIPPED_HEADERS);
-  for (const hdr of options.reservedHeaderNames ?? []) {
-    strippedHeaders.add(hdr.toLowerCase());
   }
 
   const sourceSchemas = resolveOpenApiComponentBucket(doc, "schemas");
@@ -1566,6 +1566,11 @@ function translateOpenApiDocument(
               { operation: methodName },
             );
           }
+          // Strip Authorization, Accept, Content-Type, and module-managed headers in any case
+          // before the same-scope duplicate check and before reading schema.
+          if (paramIn === "header" && strippedHeaders.has(paramName.toLowerCase())) {
+            continue;
+          }
           const key = `${paramIn}:${paramIn === "header" ? paramName.toLowerCase() : paramName}`;
           if (seenInScope.has(key)) {
             throw new OpenRpcTranslationError(
@@ -1611,11 +1616,6 @@ function translateOpenApiDocument(
             `Unsupported parameter location "${sanitizeSourceExcerpt(location)}" for "${sanitizeSourceExcerpt(name)}" in operation "${sanitizeSourceExcerpt(methodName)}"`,
             { operation: methodName },
           );
-        }
-
-        // Strip Authorization, Accept, Content-Type, and module-managed headers in any case BEFORE reading schema.
-        if (location === "header" && strippedHeaders.has(name.toLowerCase())) {
-          continue;
         }
 
         const priorLocation = seenNonBodyLocations.get(name);

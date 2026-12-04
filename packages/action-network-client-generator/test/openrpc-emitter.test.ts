@@ -3554,3 +3554,228 @@ describe("AC-7: Linter zero diagnostics, strict reader, index.ts exports, and ze
     );
   }, 60_000);
 });
+
+describe("TASK-09: Strip repeated reserved headers before duplicate-parameter check", () => {
+  type ReservedHeaderCase = {
+    readonly id: string;
+    readonly scope: "operation" | "path";
+    readonly parameters: readonly Record<string, unknown>[];
+    readonly componentsParameters?: Record<string, Record<string, unknown>>;
+    readonly reservedHeaderNames?: readonly string[];
+    readonly expectedParams: [string, string][];
+  };
+
+  function buildWidgetsHeaderDoc(spec: {
+    readonly scope: "operation" | "path";
+    readonly parameters: readonly Record<string, unknown>[];
+    readonly pathParameters?: readonly Record<string, unknown>[];
+    readonly componentsParameters?: Record<string, Record<string, unknown>>;
+  }): Record<string, unknown> {
+    const doc = makeWidgetsRestWithErrorDoc();
+    const paths = doc.paths as Record<string, Record<string, unknown>>;
+    const pathItem = paths["/widgets"];
+    if (pathItem === undefined) {
+      throw new Error("Expected /widgets path item in makeWidgetsRestWithErrorDoc()");
+    }
+    if (spec.scope === "path") {
+      pathItem.parameters = spec.parameters;
+    } else {
+      if (spec.pathParameters !== undefined) {
+        pathItem.parameters = spec.pathParameters;
+      }
+      const getOp = pathItem.get as Record<string, unknown> | undefined;
+      if (getOp === undefined) {
+        throw new Error("Expected GET /widgets operation in makeWidgetsRestWithErrorDoc()");
+      }
+      getOp.parameters = spec.parameters;
+    }
+    if (spec.componentsParameters !== undefined) {
+      doc.components = { parameters: spec.componentsParameters };
+    }
+    return doc;
+  }
+
+  const repeatedReservedHeaderCases: readonly ReservedHeaderCase[] = [
+    {
+      id: "op-auth-repeat",
+      scope: "operation",
+      parameters: [
+        { name: "Authorization", in: "header", schema: { type: "string" } },
+        { name: "authorization", in: "header", schema: { type: "string" } },
+      ],
+      expectedParams: [],
+    },
+    {
+      id: "op-accept-content-type-repeat",
+      scope: "operation",
+      parameters: [
+        { name: "Accept", in: "header", schema: { type: "string" } },
+        { name: "ACCEPT", in: "header", schema: { type: "string" } },
+        { name: "content-type", in: "header", schema: { type: "string" } },
+        { name: "Content-Type", in: "header", schema: { type: "string" } },
+      ],
+      expectedParams: [],
+    },
+    {
+      id: "op-managed-repeat",
+      scope: "operation",
+      parameters: [
+        { name: "X-Managed", in: "header", schema: { type: "string" } },
+        { name: "x-managed", in: "header", schema: { type: "string" } },
+      ],
+      reservedHeaderNames: ["X-Managed"],
+      expectedParams: [],
+    },
+    {
+      id: "path-auth-repeat",
+      scope: "path",
+      parameters: [
+        { name: "Authorization", in: "header", schema: { type: "string" } },
+        { name: "AUTHORIZATION", in: "header", schema: { type: "string" } },
+      ],
+      expectedParams: [],
+    },
+    {
+      id: "op-ref-auth-plus-inline-forbidden-schema",
+      scope: "operation",
+      componentsParameters: {
+        Auth: { name: "Authorization", in: "header", schema: { type: "string" } },
+      },
+      parameters: [
+        { $ref: "#/components/parameters/Auth" },
+        {
+          name: "authorization",
+          in: "header",
+          schema: { unevaluatedProperties: false },
+        },
+      ],
+      expectedParams: [],
+    },
+    {
+      id: "op-auth-repeat-plus-trace",
+      scope: "operation",
+      parameters: [
+        { name: "Authorization", in: "header", schema: { type: "string" } },
+        { name: "authorization", in: "header", schema: { type: "string" } },
+        { name: "X-Trace-Id", in: "header", schema: { type: "string" } },
+      ],
+      expectedParams: [["X-Trace-Id", "header"]],
+    },
+  ];
+
+  test("TASK-09 AC-1: REST translation strips repeated reserved headers before duplicate check", async () => {
+    for (const c of repeatedReservedHeaderCases) {
+      const doc = buildWidgetsHeaderDoc(c);
+      const emitted = emitOpenRpc(
+        { kind: "openapi", document: doc },
+        c.reservedHeaderNames !== undefined
+          ? { reservedHeaderNames: c.reservedHeaderNames }
+          : undefined,
+      );
+      const parsed = await assertPassesLinterAndStrictReader(emitted.json, `task09-ac1-${c.id}`);
+      const method = parsed.methods[0];
+      expect(method?.["x-http"]?.protocol).toEqual("rest");
+      expect(method?.params.map((p) => [p.name, p["x-http-in"]])).toEqual(c.expectedParams);
+    }
+
+    console.log(
+      `TASK-09 AC-1 observation: verified ${repeatedReservedHeaderCases.length}/6 repeated reserved-header cases in REST mode via ${LINTER_BIN} (validate exit 0, lint -r ${RULES_PATH} === []) + T1 strict reader`,
+    );
+  }, 60_000);
+
+  test("TASK-09 AC-2: trpcOpenApi translation strips repeated reserved headers before duplicate check", async () => {
+    for (const c of repeatedReservedHeaderCases) {
+      const doc = buildWidgetsHeaderDoc(c);
+      const emitted = emitOpenRpc(
+        { kind: "openapi", document: doc },
+        {
+          trpcOpenApi: true,
+          ...(c.reservedHeaderNames !== undefined
+            ? { reservedHeaderNames: c.reservedHeaderNames }
+            : {}),
+        },
+      );
+      const parsed = await assertPassesLinterAndStrictReader(emitted.json, `task09-ac2-${c.id}`);
+      const method = parsed.methods[0];
+      expect(method?.["x-http"]?.protocol).toEqual("trpc");
+      expect(method?.params.map((p) => [p.name, p["x-http-in"]])).toEqual(c.expectedParams);
+    }
+
+    console.log(
+      `TASK-09 AC-2 observation: verified ${repeatedReservedHeaderCases.length}/6 repeated reserved-header cases in trpcOpenApi mode via ${LINTER_BIN} (validate exit 0, lint -r ${RULES_PATH} === []) + T1 strict reader`,
+    );
+  }, 60_000);
+
+  test("TASK-09 AC-3: repeated non-reserved headers remain refused in REST and trpcOpenApi modes", () => {
+    const refusedCases: readonly {
+      readonly id: string;
+      readonly pathParameters?: readonly Record<string, unknown>[];
+      readonly parameters: readonly Record<string, unknown>[];
+      readonly reservedHeaderNames?: readonly string[];
+      readonly expectedName: string;
+    }[] = [
+      {
+        id: "op-x-foo-repeat",
+        parameters: [
+          { name: "X-Foo", in: "header", schema: { type: "string" } },
+          { name: "x-foo", in: "header", schema: { type: "string" } },
+        ],
+        expectedName: "x-foo",
+      },
+      {
+        id: "op-x-managed-unreserved",
+        parameters: [
+          { name: "X-Managed", in: "header", schema: { type: "string" } },
+          { name: "x-managed", in: "header", schema: { type: "string" } },
+        ],
+        expectedName: "x-managed",
+      },
+      {
+        id: "op-x-trace-id-repeat-with-other-managed",
+        parameters: [
+          { name: "X-Trace-Id", in: "header", schema: { type: "string" } },
+          { name: "X-Trace-Id", in: "header", schema: { type: "string" } },
+        ],
+        reservedHeaderNames: ["X-Managed"],
+        expectedName: "X-Trace-Id",
+      },
+      {
+        id: "inherited-query-plus-op-x-foo-repeat",
+        pathParameters: [{ name: "limit", in: "query", schema: { type: "string" } }],
+        parameters: [
+          { name: "X-Foo", in: "header", schema: { type: "string" } },
+          { name: "x-foo", in: "header", schema: { type: "string" } },
+        ],
+        expectedName: "x-foo",
+      },
+    ];
+
+    for (const trpcOpenApi of [false, true] as const) {
+      for (const c of refusedCases) {
+        const doc = buildWidgetsHeaderDoc({
+          scope: "operation",
+          parameters: c.parameters,
+          ...(c.pathParameters !== undefined ? { pathParameters: c.pathParameters } : {}),
+        });
+        const err = expectTranslationError(() =>
+          emitOpenRpc(
+            { kind: "openapi", document: doc },
+            {
+              ...(trpcOpenApi ? { trpcOpenApi: true } : {}),
+              ...(c.reservedHeaderNames !== undefined
+                ? { reservedHeaderNames: c.reservedHeaderNames }
+                : {}),
+            },
+          ),
+        );
+        expect(err.code).toBe("param_name_clash");
+        expect(err.message).toContain(c.expectedName);
+        expect(err.message.toLowerCase()).toContain(c.expectedName.toLowerCase());
+      }
+    }
+
+    console.log(
+      `TASK-09 AC-3 observation: verified ${refusedCases.length} non-reserved duplicate-header cases (including inherited path query param forcing tRPC merge rewrite) refused with param_name_clash in both REST and trpcOpenApi modes (${refusedCases.length * 2}/${refusedCases.length * 2} real OpenAPI document refusals)`,
+    );
+  });
+});

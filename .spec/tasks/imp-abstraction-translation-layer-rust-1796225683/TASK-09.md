@@ -353,3 +353,22 @@ Probed 2026-12-03 on an export of trunk 60c9f40 (`git archive`), sharing the TAS
   - A `-t` filter that matches no test exits 1.
 - **Gates.** `bun test packages/action-network-client-generator/test/` gave 76 pass, 0 fail. `bun run typecheck`, `bun run lint` (43 files, no fixes) and `bash scripts/check-workflows.sh` exited 0. Root `bun test` gave 90 pass, 0 fail. The test file gained 125 lines and lost 0. TASK-05's seven verify commands still exit 0.
 - **Contract checks.** `validate_scenario.py` on this contract: 4 scenarios, 0 violations. `check_verify_commands.py`: no findings; this repo declares no test-command templates.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-09",
+  "commit_sha": "db4c1ad0ebcd98b571a56362b7ac3744ea0f8e9a",
+  "done": "Fixed F-TASK-05-13 and addressed cycle-1 review findings F-TASK-09-1 and U-TASK-09-1 on clean commit db4c1ad0ebcd98b571a56362b7ac3744ea0f8e9a. In packages/action-network-client-generator/src/openrpc-emitter.ts, translateOpenApiDocument() builds the single lowercased strippedHeaders set once before unwrapTrpcOpenApiDocument(), passes it down, strips reserved headers in applyRawParams() after local $ref resolution and before seenInScope, and deletes the unreachable post-merge strip. In packages/action-network-client-generator/src/trpc-openapi.ts, unwrapTrpcOpenApiDocument() accepts strippedHeaders as an optional second parameter defaulting to an empty set and passes that same set directly to mergeOpenApiParameters() without rebuilding a second set (resolving F-TASK-09-1), skipping reserved headers before seenInScope. In packages/action-network-client-generator/test/openrpc-emitter.test.ts, appended TASK-09 AC-1..3 tests (225 added / 0 deleted lines vs 60c9f40), including an AC-3 case with an inherited path-level limit query parameter plus repeated operation headers [X-Foo, x-foo] that kills a tRPC-only merge duplicate-check bypass (resolving U-TASK-09-1). Verified all RED receipts, the cycle-2 tRPC-only mutation RED, deterministic two-run cycle-2 GREEN receipts on db4c1ad0ebcd98b571a56362b7ac3744ea0f8e9a, and all five AGENTS.md gates.",
+  "deviations": [],
+  "concerns": [],
+  "findings": [
+    "Moved reserved-header stripping ahead of same-scope duplicate detection in packages/action-network-client-generator/src/openrpc-emitter.ts:1401-1410,1569-1573 and packages/action-network-client-generator/src/trpc-openapi.ts:633,651-653,717,819, passing the single lowercased strippedHeaders set built in translateOpenApiDocument() straight through unwrapTrpcOpenApiDocument() into mergeOpenApiParameters() with zero second Set allocation and no duplicate built-in header list.",
+    "Verified all negative controls on clean commit db4c1ad0ebcd98b571a56362b7ac3744ea0f8e9a: start-state REDs for AC-1 and AC-2 (implementer-cycle-1/red/ac-{1,2}.log), both-checks header-exemption mutation RED for AC-3 (implementer-cycle-1/red/ac-3.log), and tRPC-only mergeOpenApiParameters() header-exemption mutation RED for U-TASK-09-1 (implementer-cycle-2/red/ac-3-trpc-only-mutation.log, exit 1 on inherited path query param limit + repeated operation headers [X-Foo, x-foo]).",
+    "Recorded the start-tree AC-4 baseline (73 pass / 0 fail) in implementer-cycle-1/ac-4-baseline.log and verified all five AGENTS.md gates on clean commit db4c1ad0ebcd98b571a56362b7ac3744ea0f8e9a in implementer-cycle-2/green/gates.log (bun install --frozen-lockfile no changes, Biome 2.6.9 43 files 0 fixes, tsc 0 errors across both workspaces, root bun test 90 pass / 0 fail with 4172 expect() calls, scripts/check-workflows.sh exit 0)."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```

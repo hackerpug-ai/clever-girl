@@ -141,7 +141,7 @@
           ]
         },
         "TASK-02": {
-          "status": "in_review",
+          "status": "in_progress",
           "merge_sha": null,
           "attempts": [
             {
@@ -197,6 +197,18 @@
               "kind": "implementer",
               "ref": "2d09a99b-d52f-4dc2-a294-b02ca1172a29",
               "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T23:22:44.313291Z",
+              "kind": "review_cycle",
+              "ref": "2d09a99b-d52f-4dc2-a294-b02ca1172a29:cycle-6",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-03T23:58:16.141686Z",
+              "kind": "implementer",
+              "ref": "f732cfa6-ec13-4367-9a93-00ffd6d030e1",
+              "by": "sprint_handoff register-implementer"
             }
           ],
           "triage": [
@@ -234,6 +246,20 @@
               "reason": "revise ask ask-14 published at 917a344edfac19e1848e1c56943cd63117f84e85",
               "by": "sprint_handoff publish-plan",
               "covers": []
+            },
+            {
+              "at": "2026-12-03T23:46:40.462077Z",
+              "route": "contract",
+              "reason": "Route contract holds because ask-14's TASK-02 AC-8 states '(a percent sign in a ref is decoded, as Ajv and RFC 6901 section 6 read a URI fragment)' while its own amendment note admits 'T1's reader reads it literally. No fixture has one', contradicting completed TASK-01's out-of-scope strict reader (packages/rex-codegen/src/openrpc.ts, excluded from TASK-02's write_allowed) which conformance.ts:559 calls before Ajv runs — and neither world (all tools run locally), test (all 8 frozen checks and 98 tests pass at 870fe36, which already fixed F-TASK-02-13, while F-TASK-02-14 exercised AC-8's own text), nor an in-scope code bypass (forbidden by AC-8's closed 3-override list and the shared parseComponentRef architecture) is valid. The refusal on \"$ref\": \"#/components/schemas/Health%52eply\" targeting HealthReply is loud, not a false pass: conformance.ts exits 1, prints `/methods/0/result/schema/$ref: Unresolved $ref \"#/components/schemas/Health%52eply\" [unresolved_ref]`, and writes --report with ok=false before running probes or calls (and none of openrpc/fixtures/*.json contains '%'). To unblock TASK-02 so 870fe36 can return to review and land (unblocking TASK-03, TASK-04, TASK-06, TASK-07, and TASK-08), the next contract change must narrow TASK-02.md AC-8 to remove the positive percent-decoding claim and bound AC-8's $ref resolution to documents T1's literal reader accepts whose $ref tokens contain no '%' (which also closes the inverse mismatch where openrpc.ts accepts literal '%' while Ajv calls decodeURIComponent); if RFC 6901 section 6 URI-fragment percent-decoding (or an explicit '%' refusal) is wanted at all, it should be scheduled as a separate additive repair task to T1's reader spanning packages/rex-codegen/src/openrpc.ts, packages/rex-codegen/test/openrpc-contract.test.ts, AGENTS.md, and packages/rex-codegen/test/conformance.test.ts so the reader, Lua preflight/escaper, loaders, and conformance checker stay aligned.",
+              "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-03T23:57:48.326776Z",
+              "route": "revised",
+              "reason": "revise ask ask-18 published at e95ba3e4f2beb3ae13b213d4aca51c436049de6b",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
             }
           ]
         },
@@ -255,7 +281,7 @@
           ]
         },
         "TASK-05": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "fc200b2cbe7c065df9fae07e2b0e1b0b4fb279f1",
           "attempts": [
             {
@@ -375,6 +401,24 @@
         "TASK-08": {
           "status": "pending",
           "merge_sha": null
+        },
+        "TASK-09": {
+          "status": "landed",
+          "merge_sha": "83a3115908287a604344e610537f9421b1599358",
+          "attempts": [
+            {
+              "at": "2026-12-03T23:36:18.325464Z",
+              "kind": "implementer",
+              "ref": "54a5ae19-3f3c-4113-a480-fb5ca6a2b80e",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-03T23:52:38.834767Z",
+              "kind": "review_cycle",
+              "ref": "54a5ae19-3f3c-4113-a480-fb5ca6a2b80e:cycle-1",
+              "by": "sprint_handoff record-review"
+            }
+          ]
         }
       },
       "questions": [
