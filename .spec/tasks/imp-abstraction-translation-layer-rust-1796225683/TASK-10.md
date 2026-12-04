@@ -210,21 +210,22 @@ For the pinned decisions D1-D19 and T2's full text, read the binding scope named
       "start_ref": "reproduction",
       "action": {
        "steps": [
-        "run `bun test packages/rex-codegen/test/conformance.test.ts` on the start tree and record it passing with `0 fail` (the baseline)",
+        "with the TASK-10 tests appended and conformance.ts still as TASK-02 landed it (the tree AC-1's and AC-2's RED logs run on), run `bun test packages/rex-codegen/test/conformance.test.ts` and watch it fail: exit 1 with exactly 2 fail, the tests named `TASK-10 AC-1:` and `TASK-10 AC-2:`, and every pre-existing test passing (this RED log is also the baseline)",
         "after AC-1 and AC-2, run `bun test packages/rex-codegen/test/conformance.test.ts` on the clean candidate, then `git diff --numstat 2deaf91 -- packages/rex-codegen/test/conformance.test.ts` and `bun packages/rex-codegen/src/conformance.ts --document openrpc/fixtures/identity.openrpc.json -- bun packages/rex-codegen/test/fixtures/fixture-cli.ts`",
         "run `bun test packages/rex-codegen/test/conformance.test.ts` a second time and confirm the output is unchanged (deterministic)"
        ]
       },
       "end_state": {
        "must_observe": [
-        "`bun test packages/rex-codegen/test/conformance.test.ts` exits 0 with `0 fail` on the clean candidate",
+        "`bun test packages/rex-codegen/test/conformance.test.ts` exits 0 with `0 fail` on the clean candidate (written first as a failing check: on the start src it exits 1 with only the 2 TASK-10 tests failing)",
         "`git diff --numstat 2deaf91 -- packages/rex-codegen/test/conformance.test.ts` reports `0` deleted lines",
         "gate step 2's command exits 0 and prints `probes=21/21` and `ok=true`"
        ],
        "must_not_observe": [
         "an existing test edited, skipped or deleted (any deleted line in conformance.test.ts)",
         "a changed file outside `packages/rex-codegen/src/conformance.ts` and `packages/rex-codegen/test/conformance.test.ts`",
-        "`grep -c 'TASK-10 AC-' packages/rex-codegen/test/conformance.test.ts` printing 0 (the start state: the file gained no TASK-10 test)"
+        "`grep -c 'TASK-10 AC-' packages/rex-codegen/test/conformance.test.ts` printing 0 (the start state: the file gained no TASK-10 test)",
+        "a pre-existing test failing in the RED run (the start tree was already broken, so the run is no baseline)"
        ]
       }
      }
@@ -266,7 +267,8 @@ Per the Supreme Rule: this task is complete only when every AC is verified again
 3. RED logs.
    - AC-1 and AC-2: run each verify on the unchanged src. Both fail: AC-1 on 0.3 under 0.1, AC-2 on the source check.
    - Take the mutation controls each scenario names on throwaway copies, and never commit a mutation.
-   - AC-3 adds no behavior, so it has no RED log. Record its baseline run on the start tree.
+   - AC-3: on that same tree (TASK-10 tests appended, src unchanged), run `bun test packages/rex-codegen/test/conformance.test.ts`. It exits 1 with exactly 2 fail, `TASK-10 AC-1:` and `TASK-10 AC-2:`, and every pre-existing test passes. That log is AC-3's RED and its baseline: it shows the old tests passed before the change. Its proof row's `red` is that log, never null.
+   - If the tests are already committed (as at candidate 7cd422e), rebuild that tree in your own task worktree: `git checkout 2deaf91 -- packages/rex-codegen/src/conformance.ts`, record the identity lines plus `git diff --stat 2deaf91 -- packages/rex-codegen/src/conformance.ts` (prints nothing), run the AC-3 verify into the RED log, then `git checkout HEAD -- packages/rex-codegen/src/conformance.ts` and confirm `git status --porcelain` is empty. Commit nothing from that tree.
 4. Make the change, all of it in conformance.ts:
    - Import `str` from "ajv" beside `Ajv`.
    - Above `createDraft07Ajv()`, add two small helpers. `toDecimal(n)` splits `Math.abs(n).toString()` at "e" and then at ".", and returns `{ digits: BigInt(whole + frac), exp: Number(e) - frac.length }`. `isDecimalMultipleOf(data, divisor)` scales both numbers to the smaller exponent with `10n ** BigInt(...)` and returns `scaledData % scaledDivisor === 0n`.
@@ -304,6 +306,7 @@ Per the Supreme Rule: this task is complete only when every AC is verified again
 5. packages/rex-codegen/node_modules/ajv/dist/vocabularies/validation/multipleOf.js, lines 15-23: the stock check this task replaces. Read only.
 6. packages/rex-codegen/src/openrpc.ts, lines 1256-1265: T1's reader admits any finite multipleOf greater than 0. Read only.
 7. AGENTS.md (root): `## Verification gates`.
+8. `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-10/cycle-1.verdict.json`: finding F-TASK-10-1, the null AC-3 RED that `## Amendments` (ask-22) resolves.
 
 ## Coding standards
 
@@ -326,3 +329,22 @@ Probed 2026-12-03 on an export of trunk 2deaf91 (`git archive`, then `bun instal
   - No null-prototype copy, or no `__proto__` rewrite: AC-2 fails, and AC-1 passes.
 - **Gates.** `bun test packages/rex-codegen/test/conformance.test.ts` gave 18 pass, 0 fail, and its 13 `AC-8` tests passed under `-t "AC-8"`. `bun run lint` (53 files, after Biome formatted the draft), `bun run typecheck` and `bash scripts/check-workflows.sh` exited 0. Root `bun test` gave 114 pass, 0 fail. Gate step 2's command exited 0 with `probes=21/21`. The test file gained 135 lines and lost 0.
 - **Contract checks.** `validate_scenario.py` on this contract: 3 scenarios, 0 violations. `check_verify_commands.py`: no findings; this repo declares no test-command templates.
+
+## Amendments
+
+### 2026-12-03: give AC-3 a real RED (ask-22, review finding F-TASK-10-1)
+
+Authorized by ask-22 (kind revise), from TASK-10's cycle-2 blocked report (`cycle-2.blocked.json`, sha256 `edacb3028d162779cfcf8cb3926f97a798199128d94c7a3a2c31d4304deeb733`) and the cycle-1 review (`cycle-1.verdict.json`, sha256 `c288bd25e5c95e5d67841bf940c0659231f9743b625cbc7b8dc0eb00b35ea265`). The review passed all three checks on candidate 7cd422e and found no product defect. It failed AC-3 only on its proof row: `red` was null, as this file's agent instruction 3 told the implementer ("AC-3 adds no behavior, so it has no RED log"), while the contract declares no RED exemption. The contract and the instructions disagreed.
+
+The shape chosen: AC-3 keeps RED evidence, and its RED is its own verify run on the start src with the TASK-10 tests appended. On that tree, `bun test packages/rex-codegen/test/conformance.test.ts` exits 1 with exactly 2 fail, the `TASK-10 AC-1:` and `TASK-10 AC-2:` tests, because exact multipleOf and the closed override list are absent. Every pre-existing test passes in the same run, so that one log is both the RED and the baseline the old instruction asked for. Probed 2026-12-03 on an export of 7cd422e with conformance.ts restored from 2deaf91: exit 1, 16 pass, 2 fail, the 2 failures being exactly those two tests.
+
+Why not the alternatives: the contract format carries `verification_policy.requires_red_evidence` only for the whole task, and setting it false would also drop the RED that AC-1 and AC-2 need. The format has no per-requirement exemption. A real RED needs no exemption, so `verification_policy` stays absent, and RED evidence stays required for all three criteria.
+
+What changed:
+
+- **AC-3 scenario, step 1.** The passing start-tree baseline is replaced by the RED run above.
+- **AC-3 end state.** The first `must_observe` notes the check was written first as a failing one. A new `must_not_observe` refuses a RED run in which a pre-existing test fails.
+- **Agent instruction 3.** AC-3's line now names that RED, and says how to rebuild the start src in the task worktree when the tests are already committed, as at 7cd422e.
+- **Reading list.** Item 8 names F-TASK-10-1.
+
+Not changed: the objective, AC-1 to AC-3 and their text, every verify command, the Test Criteria, the write_allowed paths, the AGENT line, the dependency on TASK-02, and the scenarios of AC-1 and AC-2. Candidate 7cd422e needs no code change. Its cycle-1 GREEN logs and mutation logs stay valid. Only AC-3's RED log is new, and it replaces the null `red` in AC-3's proof row.
