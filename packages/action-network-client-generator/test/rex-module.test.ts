@@ -684,6 +684,7 @@ describe("Kamino Rex modules", () => {
       label: string,
       args: string[],
       outDir: string,
+      expectedError: string,
       expectedNeedles: readonly string[],
       initialFiles: readonly string[] = [],
       forbiddenNeedles: readonly string[] = [],
@@ -700,7 +701,7 @@ describe("Kamino Rex modules", () => {
         message?: unknown;
       };
       expect(parsed.ok).toBe(false);
-      expect(typeof parsed.error).toBe("string");
+      expect(parsed.error).toBe(expectedError);
       expect(typeof parsed.message).toBe("string");
       const message = String(parsed.message);
       for (const needle of expectedNeedles) {
@@ -721,6 +722,7 @@ describe("Kamino Rex modules", () => {
       "exclude-ghost",
       [...baseArgs, "--exclude", "identity_ghost"],
       path.join(fixture.rootDir, "refuse-1"),
+      "unknown_excluded_action",
       ["identity_ghost"],
     );
 
@@ -737,6 +739,7 @@ describe("Kamino Rex modules", () => {
         "identity_close",
       ],
       path.join(fixture.rootDir, "refuse-2"),
+      "reserved_action_conflict",
       ["identity_close"],
     );
 
@@ -774,6 +777,7 @@ describe("Kamino Rex modules", () => {
       "too-many-actions",
       ["bun", CLI_PATH, "module", "--name", "fixture-actions", "--config", cfg129Path],
       path.join(fixture.rootDir, "refuse-3"),
+      "too_many_actions",
       ["129"],
     );
 
@@ -810,6 +814,7 @@ describe("Kamino Rex modules", () => {
       "action-too-long",
       ["bun", CLI_PATH, "module", "--name", "fixture-actions", "--config", cfgLongPath],
       path.join(fixture.rootDir, "refuse-4"),
+      "invalid_action_name",
       [expectedLongAction],
     );
 
@@ -818,6 +823,7 @@ describe("Kamino Rex modules", () => {
       "bad-name",
       ["bun", CLI_PATH, "module", "--name", "Bad_Name", "--config", fixture.configPaths[0]],
       path.join(fixture.rootDir, "refuse-5"),
+      "invalid_module_name",
       ["Bad_Name"],
     );
 
@@ -826,6 +832,7 @@ describe("Kamino Rex modules", () => {
       "relative-bun",
       [...baseArgs, "--bun", "bun", "--exclude", "identity_health", "--exclude", "identity_bind"],
       path.join(fixture.rootDir, "refuse-6"),
+      "invalid_bun_path",
       ["--bun"],
     );
 
@@ -858,6 +865,7 @@ describe("Kamino Rex modules", () => {
         cfgDupUuidPath,
       ],
       path.join(fixture.rootDir, "refuse-7"),
+      "duplicate_service_uuid",
       [fixture.uuids.alpha],
     );
 
@@ -887,6 +895,7 @@ describe("Kamino Rex modules", () => {
       "inline-credential",
       ["bun", CLI_PATH, "module", "--name", "fixture-actions", "--config", cfgInlinePath],
       path.join(fixture.rootDir, "refuse-8"),
+      "invalid_config",
       ["inline_auth_forbidden"],
       [],
       [inlineSecret],
@@ -939,6 +948,7 @@ describe("Kamino Rex modules", () => {
       message?: string;
     };
     expect(hugeParsed.ok).toBe(false);
+    expect(hugeParsed.error).toBe("file_too_large");
     expect(hugeParsed.message).toContain("fixture-actions.lua");
     const byteMatch = hugeParsed.message?.match(/\b(\d{6,})\b/);
     expect(byteMatch).not.toBeNull();
@@ -961,6 +971,7 @@ describe("Kamino Rex modules", () => {
         "identity",
       ],
       staleDir,
+      "unexpected_module_files",
       ["stale.js"],
       ["stale.js"],
     );
@@ -982,6 +993,7 @@ describe("Kamino Rex modules", () => {
         "alpha_echo",
       ],
       path.join(fixture.rootDir, "refuse-11"),
+      "empty_actions",
       ["0"],
     );
 
@@ -1018,6 +1030,7 @@ describe("Kamino Rex modules", () => {
       "module-over-folder-cap",
       ["bun", CLI_PATH, "module", "--name", "fixture-actions", "--config", cfgOverFolderPath],
       path.join(fixture.rootDir, "refuse-12"),
+      "module_too_large",
       [String(MAX_FOLDER_BYTES)],
     );
 
@@ -1056,6 +1069,7 @@ describe("Kamino Rex modules", () => {
         cfgDupActionPath,
       ],
       path.join(fixture.rootDir, "refuse-13"),
+      "duplicate_action_name",
       ["alpha_ping"],
     );
 
