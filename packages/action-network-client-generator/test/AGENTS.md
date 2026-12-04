@@ -11,8 +11,8 @@ For repo-wide code layout and project rules, see
 
 - Types and process/temp tracking: `ManagedProc` (with module-owned `activeProcs` and `tempDirs`)
 - Subprocess and Rex helpers: `runCmd`, `spawnManaged`, `startIsolatedRex`, `luaToolSkip`
-- Fixture and teardown helpers: `makeTempDir`, `sha256Hex`, `makeUuidV4`, `makeRuntimeToken`,
-  `stopManagedProcs`, `removeTempDirs`
+- Fixture and teardown helpers: `makeTempDir`, `writeManyOpsRouter`, `sha256Hex`, `makeUuidV4`,
+  `makeRuntimeToken`, `stopManagedProcs`, `removeTempDirs`
 
 Import these from `./e2e-helpers.ts` and call `stopManagedProcs()` and `removeTempDirs()` from
 `afterEach` in the teardown order your file needs around any file-local servers.
