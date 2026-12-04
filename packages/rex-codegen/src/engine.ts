@@ -18,7 +18,13 @@ import {
   parseModuleResponse,
 } from "./module-protocol.ts";
 import { normalizeActionName } from "./plugins/rex-lua/index.ts";
-import { baseActionNames, expandOutputs, type OutputJob, wrapBundle } from "./presets.ts";
+import {
+  baseActionNames,
+  emittedActionNames,
+  expandOutputs,
+  type OutputJob,
+  wrapBundle,
+} from "./presets.ts";
 import {
   combinePluginOutputs,
   createDefaultRegistry,
@@ -219,17 +225,27 @@ export function createGenerator() {
         job.config.selection,
       );
     if (job.config.preset === "bundle") {
+      const baseLua = job.baseLua ? await Bun.file(job.baseLua).text() : undefined;
+      const baseNames = new Set(baseLua === undefined ? [] : baseActionNames(baseLua));
+      const emittedNames = new Map<string, string>();
       const parts = [];
-      for (const id of job.ids) parts.push(await renderPlugins(modelsFor([id])));
-      if (!job.baseLua) return wrapBundle(parts);
-      const baseLua = await Bun.file(job.baseLua).text();
-      for (const name of baseActionNames(baseLua)) {
-        const generated = seenNames.get(name);
-        if (generated !== undefined) {
-          throw new Error(
-            `${job.path}: Duplicate Rex action name "${name}" from ${job.baseLua} and ${generated}`,
-          );
+      for (const id of job.ids) {
+        const part = await renderPlugins(modelsFor([id]));
+        for (const name of emittedActionNames(part)) {
+          if (baseNames.has(name)) {
+            throw new Error(
+              `${job.path}: Duplicate Rex action name "${name}" from ${job.baseLua} and input ${id}`,
+            );
+          }
+          const previous = emittedNames.get(name);
+          if (previous !== undefined) {
+            throw new Error(
+              `${job.path}: Duplicate Rex action name "${name}" from input ${previous} and input ${id}`,
+            );
+          }
+          emittedNames.set(name, id);
         }
+        parts.push(part);
       }
       return wrapBundle(parts, baseLua);
     }

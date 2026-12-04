@@ -352,6 +352,96 @@ return {actions = {{name = 'base_health', description = description}}}
   );
 });
 
+async function customActionBundle() {
+  const p = await project();
+  const base = join(p.dir, "base.lua");
+  const bundle = join(p.dir, "actions.lua");
+  const hook = join(p.dir, "hook.ts");
+  const marker = join(p.dir, "marker");
+  await Bun.write(hook, `await Bun.write(${q(marker)}, "ran");\n`);
+  await Bun.write(
+    p.config,
+    input("live") +
+      `[generates."actions.lua"]
+preset = "bundle"
+plugins = ["custom-actions"]
+preset_config.base_lua = "base.lua"
+[hooks]
+before_all_write = ${q([process.execPath, hook])}
+`,
+  );
+  const generator = createGenerator();
+  generator.registerPlugin({
+    name: "custom-actions",
+    generate: () => ({
+      prepend: `-- rex.action({ name = "base_health" })
+local note = [=[rex.action({ name = "base_health" })]=]
+rex.action { name = [=[review_prepend]=], title = "Prepend", run = function() return note end }`,
+      content: `rex-- comment between tokens
+.action({ name = "review\\95health", title = "Custom health", run = function()
+  local data = {name = "base_health"}
+  return "custom action"
+end })`,
+      append: `rex["action"]({ run = function() return "append" end; ["name"] = 'review_append'; title = 'Append' })`,
+    }),
+  });
+  const writeBase = (name: string) =>
+    Bun.write(
+      base,
+      `return {actions = {{name = ${q(name)}, title = "Base health", run = function() return "base" end}}}\n`,
+    );
+  return { ...p, base, bundle, generator, marker, writeBase };
+}
+
+test("AC-2 rejects registered plugin collisions in every output section", async () => {
+  const p = await customActionBundle();
+  const rejection = (name: string, check: boolean) =>
+    expect(p.generator.generate(p.config, { check })).rejects.toThrow(
+      `Duplicate Rex action name "${name}" from ${p.base}`,
+    );
+
+  await p.writeBase("review_health");
+  await rejection("review_health", true);
+  await rejection("review_health", false);
+  expect(await Bun.file(p.bundle).exists()).toBe(false);
+  expect(await Bun.file(p.marker).exists()).toBe(false);
+
+  await p.writeBase("base_health");
+  await p.generator.generate(p.config);
+  expect(await Bun.file(p.marker).text()).toBe("ran");
+  await Bun.file(p.marker).delete();
+  await p.generator.generate(p.config, { check: true });
+  const contents = await Bun.file(p.bundle).text();
+  const mtime = Bun.file(p.bundle).lastModified;
+  for (const name of ["review_prepend", "review_health", "review_append"]) {
+    await p.writeBase(name);
+    await rejection(name, false);
+    await rejection(name, true);
+    expect(await Bun.file(p.bundle).text()).toBe(contents);
+    expect(Bun.file(p.bundle).lastModified).toBe(mtime);
+    expect(await Bun.file(p.marker).exists()).toBe(false);
+  }
+  console.log(
+    `RECEIPT custom plugin prepend/content/append collisions preserved ${p.bundle} at mtime=${mtime} and did not run the hook`,
+  );
+});
+
+test.skipIf(luaToolSkip(REX_BIN))(
+  "AC-2 runs the noncolliding registered action in isolated Rex",
+  async () => {
+    const p = await customActionBundle();
+    await p.writeBase("base_health");
+    await p.generator.generate(p.config);
+    const server = await rex(p.bundle, p.dir);
+    const result = await server.doAction("review_health");
+    expect(result.exitCode, result.stderr + server.getLogs()).toBe(0);
+    expect(result.stdout).toContain("custom action");
+    console.log(
+      `RECEIPT isolated Rex socket=${server.socketPath} ran review_health and returned ${result.stdout.trim()}`,
+    );
+  },
+);
+
 // Observe launches after calling Bun's real spawn functions. The preload runs in
 // the generator and in the module CLI so executable resolution cannot hide a build.
 async function observeLaunches() {
