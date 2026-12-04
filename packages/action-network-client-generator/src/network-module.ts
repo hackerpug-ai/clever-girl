@@ -1,4 +1,4 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, lstat, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { resolveCompileArgs } from "./builder.ts";
@@ -1069,6 +1069,45 @@ async function fileMatchesContent(filePath: string, expected: string): Promise<b
   return (await file.text()) === expected;
 }
 
+async function isCompiledBinaryFresh(
+  binaryPath: string,
+  scriptPath: string,
+  openrpcPaths: readonly string[],
+  sourceArtifactsFresh: boolean,
+): Promise<boolean> {
+  if (!sourceArtifactsFresh) return false;
+  let binStat: Awaited<ReturnType<typeof lstat>>;
+  try {
+    binStat = await lstat(binaryPath);
+  } catch {
+    return false;
+  }
+  if (!binStat.isFile() || binStat.size === 0 || (binStat.mode & 0o111) === 0) {
+    return false;
+  }
+  let scriptStat: Awaited<ReturnType<typeof stat>>;
+  try {
+    scriptStat = await stat(scriptPath);
+  } catch {
+    return false;
+  }
+  if (binStat.mtimeMs < scriptStat.mtimeMs) {
+    return false;
+  }
+  for (const docPath of openrpcPaths) {
+    let docStat: Awaited<ReturnType<typeof stat>>;
+    try {
+      docStat = await stat(docPath);
+    } catch {
+      return false;
+    }
+    if (binStat.mtimeMs < docStat.mtimeMs) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Parses a raw `clever-girl-module/v1` request object strictly against the closed protocol schema.
  */
@@ -1264,15 +1303,36 @@ export async function runNetworkModule(rawRequest: unknown): Promise<ModuleRespo
   const driftedFiles: string[] = [];
 
   if (request.mode === "check") {
-    // Check mode writes NOTHING to disk and reports any missing or drifted artifact.
+    // Check mode writes NOTHING to disk and reports any missing, stale, or drifted artifact.
+    const openRpcFreshByService = new Map<string, boolean>();
+    const openRpcPathByService = new Map<string, string>();
     for (const entry of emittedPerService) {
-      if (!(await fileMatchesContent(entry.openrpcPath, entry.docJson))) {
+      openRpcPathByService.set(entry.svc.service_id, entry.openrpcPath);
+      const matches = await fileMatchesContent(entry.openrpcPath, entry.docJson);
+      openRpcFreshByService.set(entry.svc.service_id, matches);
+      if (!matches) {
         driftedFiles.push(entry.openrpcPath);
       }
     }
     for (const cli of plannedClis) {
-      if (!(await fileMatchesContent(cli.scriptPath, cli.content))) {
+      const scriptFresh = await fileMatchesContent(cli.scriptPath, cli.content);
+      if (!scriptFresh) {
         driftedFiles.push(cli.scriptPath);
+      }
+      if (useCompiledBinary) {
+        const cliOpenRpcPaths = cli.serviceIds
+          .map((sid) => openRpcPathByService.get(sid))
+          .filter((p): p is string => p !== undefined);
+        const allDocsFresh = cli.serviceIds.every((sid) => openRpcFreshByService.get(sid) === true);
+        const binaryFresh = await isCompiledBinaryFresh(
+          cli.binaryPath,
+          cli.scriptPath,
+          cliOpenRpcPaths,
+          scriptFresh && allDocsFresh,
+        );
+        if (!binaryFresh) {
+          driftedFiles.push(cli.binaryPath);
+        }
       }
     }
     driftedFiles.sort(compareAscii);

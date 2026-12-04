@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
 import { chmodSync, existsSync, lstatSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rm, stat, utimes } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createRoute, z as hz, OpenAPIHono } from "@hono/zod-openapi";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { TRPC_ERROR_CODES_BY_KEY } from "@trpc/server/rpc";
@@ -478,6 +479,115 @@ describe("AC-1: module-run protocol, closed module_config refusals, check mode, 
 
     console.log(
       `AC-1 observation: module-run child process (${CLI_PATH}) verified unbundled/bundled services[], check-mode drift without writes, and release-only bun build --compile binary at ${compiledBin}`,
+    );
+  });
+
+  test("AC-1 (F-TASK-06-1 regression): release check mode reports missing, stale, or non-executable compiled binary as drift without rebuilding", async () => {
+    const workDir = await makeTempDir("cg-ac1-release-drift-");
+    const identityOpenApiPath = path.join(FIXTURES_DIR, "identity.openapi.json");
+    const relConfig = {
+      packaging: "unbundled",
+      target: "out-rel",
+      dist_dir: "dist-rel",
+      binary_name: "id-cli",
+      compile: true,
+      url: "https://api.example.com",
+      source: { kind: "openapi", path: identityOpenApiPath },
+    };
+
+    const generated = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "generate",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    const svc = must(generated.services[0], "release generated service");
+    const compiledBin = svc.command;
+    const scriptPath = path.join(workDir, "out-rel", "cli", "index.ts");
+    expect(compiledBin).toBe(path.join(workDir, "dist-rel", "id-cli"));
+    expect(existsSync(compiledBin)).toBe(true);
+    expect(existsSync(scriptPath)).toBe(true);
+
+    // 1. Fresh release check mode reports zero drift and advertises compiledBin
+    const cleanCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(cleanCheck.drifted_files).toEqual([]);
+    expect(cleanCheck.services[0]?.command).toBe(compiledBin);
+
+    // 2. Remove compiled executable -> check mode reports it in drifted_files and NEVER rebuilds it
+    await rm(compiledBin);
+    expect(existsSync(compiledBin)).toBe(false);
+    const missingBinCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(missingBinCheck.drifted_files).toEqual([compiledBin]);
+    expect(existsSync(compiledBin)).toBe(false);
+
+    // 3. Re-generate, then backdate the compiled binary behind cli/index.ts -> check mode reports stale binary as drift without rebuilding
+    await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "generate",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(existsSync(compiledBin)).toBe(true);
+    const scriptSt = await stat(scriptPath);
+    const staleDate = new Date(scriptSt.mtimeMs - 60_000);
+    await utimes(compiledBin, staleDate, staleDate);
+    const staleMtimeBefore = (await stat(compiledBin)).mtimeMs;
+
+    const staleBinCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(staleBinCheck.drifted_files).toEqual([compiledBin]);
+    expect((await stat(compiledBin)).mtimeMs).toBe(staleMtimeBefore);
+
+    // 4. Restore mtime, strip execute bits -> check mode reports non-executable binary as drift without touching mode
+    const freshDate = new Date(scriptSt.mtimeMs + 10_000);
+    await utimes(compiledBin, freshDate, freshDate);
+    chmodSync(compiledBin, 0o644);
+    const nonExecCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(nonExecCheck.drifted_files).toEqual([compiledBin]);
+    expect(statSync(compiledBin).mode & 0o777).toBe(0o644);
+
+    // 5. Restore executable mode and drift cli/index.ts -> check mode reports BOTH script and compiled binary as drift without writing
+    chmodSync(compiledBin, 0o755);
+    const origScript = await Bun.file(scriptPath).text();
+    await Bun.write(scriptPath, `${origScript}\n// drifted\n`);
+    const scriptDriftCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_rel",
+      mode: "check",
+      release: true,
+      moduleConfig: relConfig,
+    });
+    expect(scriptDriftCheck.drifted_files).toContain(scriptPath);
+    expect(scriptDriftCheck.drifted_files).toContain(compiledBin);
+    expect(await Bun.file(scriptPath).text()).toEndWith("// drifted\n");
+
+    console.log(
+      `AC-1 observation (F-TASK-06-1): release check mode reported missing, stale, non-executable, and script-drifted compiled binary (${compiledBin}) in drifted_files without rebuilding or writing`,
     );
   });
 
@@ -1328,250 +1438,547 @@ describe("AC-4: Error codes table parity, zero tRPC numeric collision, and tRPC 
   });
 });
 
-describe("AC-5: Outcomes against loopback servers, redirects, send-phase errors, TLS, reserved header stripping, operation_auth=null, and optional headers", () => {
-  test("AC-5: verifies 200 verbatim ([]/null), 204->null, 404, 3xx no-follow, conn refused/DNS -> -32090, post-send stall/drop/bad-body by mutating flag, HTTPS & TLS checks, reserved header stripping, operation_auth=null, and optional headers", async () => {
-    const workDir = await makeTempDir("cg-ac5-");
+describe("AC-5: Outcomes against loopback Hono and tRPC servers, redirects, send-phase errors, TLS, process-boundary reserved header stripping, operation_auth=null, and optional headers", () => {
+  test("AC-5: drives real loopback Hono and tRPC fixture services through an emitted bundled CLI with observed request counts, verbatim []/null, 204, 404, operation_auth=null, and optional headers", async () => {
+    const workDir = await makeTempDir("cg-ac5-hono-trpc-");
+    const fixturesModulePath = path.join(FIXTURES_DIR, "loopback-services.ts");
 
-    // OpenAPI fixture covering read-only and mutating routes, header params, 204, nullable/array results
-    const openApiPath = path.join(workDir, "outcomes.openapi.json");
-    const openApiDoc = {
-      openapi: "3.1.0",
-      info: {
-        title: "Outcomes Service",
-        description: "Loopback outcomes fixture.",
-        version: "1.0.0",
-      },
-      paths: {
-        "/read": {
-          get: {
-            operationId: "readOp",
-            summary: "Read operation",
-            description: "Read-only GET operation.",
-            "x-rex-timeout-ms": 250,
-            parameters: [
-              {
-                name: "mode",
-                in: "query",
-                required: true,
-                schema: { type: "string" },
-              },
-              {
-                name: "X-Custom",
-                in: "header",
-                required: false,
-                schema: { type: "string" },
-              },
-            ],
-            responses: {
-              "200": {
-                description: "Read response.",
-                content: {
-                  "application/json": {
-                    schema: {
-                      anyOf: [
-                        { type: "array", items: { type: "string" } },
-                        { type: "null" },
-                        {
-                          type: "object",
-                          required: ["ok"],
-                          properties: { ok: { type: "boolean" } },
-                        },
-                      ],
-                    },
-                  },
-                },
-              },
-              "404": { description: "Not found" },
-            },
-          },
+    // Real Hono (@hono/zod-openapi) started empty so listItems returns verbatim []
+    const honoSrv = startHonoLoopbackServer({ initialItems: [] });
+    stopCallbacks.push(() => honoSrv.stop());
+    // Real tRPC (@trpc/server 11.35.1) fetch-adapter server
+    const trpcSrv = startTrpcLoopbackServer();
+    stopCallbacks.push(() => trpcSrv.stop());
+
+    const emitted = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "hono_trpc_hub",
+      moduleConfig: {
+        packaging: "bundled",
+        target: "out",
+        allow_loopback_http: true,
+        auth: { env: "HUB_TOKEN" },
+        headers: {
+          "X-Tenant": { env: "HUB_TENANT" },
+          "X-Optional": { env: "HUB_OPTIONAL", optional: true },
         },
-        "/write": {
-          post: {
-            operationId: "writeOp",
-            summary: "Write operation",
-            description: "State-changing POST operation.",
-            "x-rex-timeout-ms": 250,
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "object",
-                    required: ["mode"],
-                    properties: {
-                      mode: { type: "string" },
-                    },
-                  },
-                },
-              },
-            },
-            responses: {
-              "200": {
-                description: "Write response.",
-                content: {
-                  "application/json": {
-                    schema: {
-                      type: "object",
-                      required: ["ok"],
-                      properties: { ok: { type: "boolean" } },
-                    },
-                  },
-                },
-              },
-              "404": { description: "Not found" },
-            },
+        services: {
+          hono: {
+            url: honoSrv.url,
+            operation_auth: { listItems: null },
+            source: { kind: "openapi", path: fixturesModulePath, export: "honoApp" },
+            info: HONO_SERVICE_INFO,
           },
-        },
-        "/empty": {
-          delete: {
-            operationId: "deleteEmpty",
-            summary: "Delete returning 204",
-            description: "Deletes a resource and returns HTTP 204.",
-            responses: {
-              "204": { description: "No content" },
-            },
+          trpc: {
+            url: trpcSrv.url,
+            operation_auth: { list_kbs: null },
+            source: { kind: "trpc", path: fixturesModulePath, export: "trpcRouter" },
+            info: TRPC_SERVICE_INFO,
           },
         },
       },
+    });
+    const cli = must(emitted.services[0], "ac5 bundled hono+trpc service").command;
+    const basePath = process.env.PATH ?? "/usr/bin:/bin";
+    const authedEnv = {
+      PATH: basePath,
+      HUB_TOKEN: "tok-hono-trpc",
+      HUB_TENANT: "tenant-alpha",
     };
-    await Bun.write(openApiPath, JSON.stringify(openApiDoc, null, 2));
+    const noAuthEnv = {
+      PATH: basePath,
+      HUB_TENANT: "tenant-alpha",
+    };
+
+    // --- Real Hono loopback outcomes through emitted CLI ---
+    // 1. operation_auth[listItems]=null sends no auth (even with HUB_TOKEN unset), omits unset optional header, returns verbatim []
+    const honoEmptyList = await invokeEmittedCli(
+      [cli, "hono"],
+      '{"jsonrpc":"2.0","id":1,"method":"listItems","params":{}}\n',
+      noAuthEnv,
+    );
+    expect(honoEmptyList.raw.exitCode).toBe(0);
+    expect(honoEmptyList.reply?.result).toEqual([]);
+    expect(honoEmptyList.raw.stdout).toContain('"result":[]');
+    const honoReq1 = honoSrv.requests[honoSrv.requests.length - 1];
+    expect(honoReq1?.headers.authorization).toBeUndefined();
+    expect(honoReq1?.headers["x-tenant"]).toBe("tenant-alpha");
+    expect(honoReq1?.headers["x-optional"]).toBeUndefined();
+
+    // 2. POST /items -> 201 created with Bearer auth + X-Tenant
+    const honoCreate = await invokeEmittedCli(
+      [cli, "hono"],
+      '{"jsonrpc":"2.0","id":2,"method":"createItem","params":{"name":"widget","count":4}}\n',
+      authedEnv,
+    );
+    expect(honoCreate.raw.exitCode).toBe(0);
+    expect(honoCreate.reply?.result).toEqual({ id: "item-widget", name: "widget", count: 4 });
+    const honoReq2 = honoSrv.requests[honoSrv.requests.length - 1];
+    expect(honoReq2?.headers.authorization).toBe("Bearer tok-hono-trpc");
+    expect(honoReq2?.headers["x-tenant"]).toBe("tenant-alpha");
+    expect(honoReq2?.headers["x-optional"]).toBeUndefined();
+
+    // 3. GET /items/missing -> 404 { status: 404 }
+    const hono404 = await invokeEmittedCli(
+      [cli, "hono"],
+      '{"jsonrpc":"2.0","id":3,"method":"getItem","params":{"id":"does-not-exist"}}\n',
+      authedEnv,
+    );
+    expect(hono404.raw.exitCode).toBe(0);
+    expect(hono404.reply?.error?.code).toBe(404);
+    expect(hono404.reply?.error?.data).toEqual({ status: 404 });
+
+    // 4. DELETE /items/item-widget -> 204 -> result null
+    const honoDel204 = await invokeEmittedCli(
+      [cli, "hono"],
+      '{"jsonrpc":"2.0","id":4,"method":"deleteItem","params":{"id":"item-widget"}}\n',
+      authedEnv,
+    );
+    expect(honoDel204.raw.exitCode).toBe(0);
+    expect(honoDel204.reply?.result).toBeNull();
+    expect(honoDel204.raw.stdout).toContain('"result":null');
+
+    // 5. Mixed-case reserved headers injected via stdin into emitted Hono CLI -> refused (-32602), 0 new requests
+    const honoCountBeforeInject = honoSrv.requestCount();
+    const honoInjectedParam = await invokeEmittedCli(
+      [cli, "hono"],
+      '{"jsonrpc":"2.0","id":5,"method":"listItems","params":{"aUtHoRiZaTiOn":"Bearer EVIL","x-TeNaNt":"evil"}}\n',
+      authedEnv,
+    );
+    expect(honoInjectedParam.raw.exitCode).toBe(0);
+    expect(honoInjectedParam.reply?.error?.code).toBe(-32602);
+    expect(honoSrv.requestCount()).toBe(honoCountBeforeInject);
+    expect(honoSrv.requestCount()).toBe(4);
+
+    // --- Real tRPC loopback outcomes through emitted CLI ---
+    // 1. operation_auth[list_kbs]=null sends no auth (even with HUB_TOKEN unset), omits unset optional header
+    const trpcKbs = await invokeEmittedCli(
+      [cli, "trpc"],
+      '{"jsonrpc":"2.0","id":6,"method":"list_kbs","params":{}}\n',
+      noAuthEnv,
+    );
+    expect(trpcKbs.raw.exitCode).toBe(0);
+    expect(trpcKbs.reply?.result).toMatchObject({ snapshot_id: "snap-1", count: 1 });
+    const trpcReq1 = trpcSrv.requests[trpcSrv.requests.length - 1];
+    expect(trpcReq1?.headers.authorization).toBeUndefined();
+    expect(trpcReq1?.headers["x-tenant"]).toBe("tenant-alpha");
+    expect(trpcReq1?.headers["x-optional"]).toBeUndefined();
+
+    // 2. list_agents -> 200 with Bearer auth
+    const trpcList = await invokeEmittedCli(
+      [cli, "trpc"],
+      '{"jsonrpc":"2.0","id":7,"method":"list_agents","params":{}}\n',
+      authedEnv,
+    );
+    expect(trpcList.raw.exitCode).toBe(0);
+    expect(trpcList.reply?.result).toMatchObject({ snapshot_id: "snap-1", count: 1 });
+    const trpcReq2 = trpcSrv.requests[trpcSrv.requests.length - 1];
+    expect(trpcReq2?.headers.authorization).toBe("Bearer tok-hono-trpc");
+    expect(trpcReq2?.headers["x-tenant"]).toBe("tenant-alpha");
+
+    // 3. get_agent missing -> 404 with { status: 404, trpcCode: "NOT_FOUND" }
+    const trpc404 = await invokeEmittedCli(
+      [cli, "trpc"],
+      '{"jsonrpc":"2.0","id":8,"method":"get_agent","params":{"name":"missing-agent"}}\n',
+      authedEnv,
+    );
+    expect(trpc404.raw.exitCode).toBe(0);
+    expect(trpc404.reply?.error?.code).toBe(404);
+    expect(trpc404.reply?.error?.data).toEqual({ status: 404, trpcCode: "NOT_FOUND" });
+
+    // 4. notes.create (mutating) -> 200 created note
+    const trpcMut = await invokeEmittedCli(
+      [cli, "trpc"],
+      '{"jsonrpc":"2.0","id":9,"method":"notes.create","params":{"title":"ac5-note"}}\n',
+      authedEnv,
+    );
+    expect(trpcMut.raw.exitCode).toBe(0);
+    expect(trpcMut.reply?.result).toEqual({ id: "note-1" });
+    expect(trpcSrv.requestCount()).toBe(4);
+
+    console.log(
+      `AC-5 observation (Hono + tRPC fixtures): drove real Hono (${honoSrv.url}, requests=${honoSrv.requestCount()}) and real tRPC (${trpcSrv.url}, requests=${trpcSrv.requestCount()}) through emitted bundled CLI: verbatim []/null, 201/200/204/404, operation_auth=null, unset optional header omission, and stdin reserved-header param refusal`,
+    );
+  });
+
+  test("AC-5: verifies redirects, send-phase errors, stalls, TCP drops, bad bodies, HTTPS/TLS checks on both Hono and tRPC servers, and process-boundary mixed-case reserved header stripping", async () => {
+    const workDir = await makeTempDir("cg-ac5-outcomes-");
+
+    // 1. Real OpenAPIHono (@hono/zod-openapi) outcomes app
+    const honoOutcomeApp = new OpenAPIHono();
+    const ReadResponseSchema = hz.union([
+      hz.array(hz.string()),
+      hz.null(),
+      hz.object({ ok: hz.boolean() }),
+    ]);
+    const WriteResponseSchema = hz.object({ ok: hz.boolean() });
+
+    const readHonoRoute = createRoute({
+      method: "get",
+      path: "/read",
+      operationId: "readOp",
+      summary: "Read operation",
+      description: "Read-only Hono GET operation.",
+      request: {
+        query: hz.object({
+          mode: hz.string().openapi({ description: "Outcome mode." }),
+        }),
+        headers: hz.object({
+          "X-Custom": hz.string().optional().openapi({ description: "Optional custom header." }),
+        }),
+      },
+      responses: {
+        200: {
+          description: "Read response.",
+          content: { "application/json": { schema: ReadResponseSchema } },
+        },
+        404: { description: "Not found" },
+      },
+    });
+    const writeHonoRoute = createRoute({
+      method: "post",
+      path: "/write",
+      operationId: "writeOp",
+      summary: "Write operation",
+      description: "State-changing Hono POST operation.",
+      request: {
+        body: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: hz.object({
+                mode: hz.string().describe("Outcome mode."),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description: "Write response.",
+          content: { "application/json": { schema: WriteResponseSchema } },
+        },
+        404: { description: "Not found" },
+      },
+    });
+    const deleteEmptyHonoRoute = createRoute({
+      method: "delete",
+      path: "/empty",
+      operationId: "deleteEmpty",
+      summary: "Delete returning 204",
+      description: "Deletes a resource and returns HTTP 204.",
+      responses: {
+        204: { description: "No content" },
+      },
+    });
 
     let redirectTargetHits = 0;
-    const srv = await startCustomHttpServer(async (req) => {
-      const u = new URL(req.url);
-      if (u.pathname === "/redirect-target") {
-        redirectTargetHits += 1;
-        return Response.json({ ok: true });
-      }
-      if (u.pathname === "/empty") {
-        return new Response(null, { status: 204 });
-      }
-      let mode = u.searchParams.get("mode") ?? "";
-      if (req.method === "POST") {
-        const parsed = (await req.json()) as { mode?: string };
-        mode = parsed.mode ?? "";
-      }
+    honoOutcomeApp.get("/redirect-target", (c) => {
+      redirectTargetHits += 1;
+      return c.json({ ok: true }, 200);
+    });
+    honoOutcomeApp.openapi(deleteEmptyHonoRoute, (c) => c.body(null, 204));
+    honoOutcomeApp.openapi(readHonoRoute, async (c) => {
+      const { mode } = c.req.valid("query");
       switch (mode) {
         case "empty_array":
           return new Response("[]", {
             status: 200,
             headers: { "content-type": "application/json" },
-          });
+          }) as never;
         case "null_body":
           return new Response("null", {
             status: 200,
             headers: { "content-type": "application/json" },
-          });
-        case "ok":
-          return Response.json({ ok: true });
+          }) as never;
         case "not_found":
-          return Response.json({ error: "missing" }, { status: 404 });
+          return c.json({ error: "missing" }, 404) as never;
+        case "redirect":
+          return new Response(null, {
+            status: 302,
+            headers: { location: "/redirect-target" },
+          }) as never;
+        case "stall":
+          await Bun.sleep(1_500);
+          return c.json({ ok: true }, 200);
+        case "bad_json":
+          return new Response("{not-json", {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }) as never;
+        case "bad_schema":
+          return c.json({ ok: "not-a-boolean" }, 200) as never;
+        default:
+          return c.json({ ok: true }, 200);
+      }
+    });
+    honoOutcomeApp.openapi(writeHonoRoute, async (c) => {
+      const { mode } = c.req.valid("json");
+      switch (mode) {
+        case "not_found":
+          return c.json({ error: "missing" }, 404) as never;
+        case "redirect":
+          return new Response(null, {
+            status: 302,
+            headers: { location: "/redirect-target" },
+          }) as never;
+        case "stall":
+          await Bun.sleep(1_500);
+          return c.json({ ok: true }, 200);
+        case "bad_json":
+          return new Response("{not-json", {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }) as never;
+        case "bad_schema":
+          return c.json({ ok: "not-a-boolean" }, 200) as never;
+        default:
+          return c.json({ ok: true }, 200);
+      }
+    });
+
+    const honoOpenApiPath = path.join(workDir, "hono-outcomes.openapi.json");
+    const honoOpenApiDoc = honoOutcomeApp.getOpenAPI31Document({
+      openapi: "3.1.0",
+      info: {
+        title: "Hono Outcomes Service",
+        description: "Real OpenAPIHono outcomes service.",
+        version: "1.0.0",
+      },
+    });
+    await Bun.write(honoOpenApiPath, JSON.stringify(honoOpenApiDoc, null, 2));
+
+    const honoSrv = await startCustomHttpServer((req) => honoOutcomeApp.fetch(req));
+
+    // 2. Real @trpc/server 11.35.1 outcomes router
+    const t = initTRPC.meta<{ readonly title: string; readonly description: string }>().create();
+    const trpcOutcomeRouter = t.router({
+      readOp: t.procedure
+        .meta({ title: "tRPC Read Op", description: "Read-only tRPC query outcome operation." })
+        .input(z.object({ mode: z.string() }))
+        .output(z.union([z.array(z.string()), z.null(), z.object({ ok: z.boolean() })]))
+        .query(({ input }) => {
+          if (input.mode === "empty_array") return [];
+          if (input.mode === "null_body") return null;
+          if (input.mode === "not_found") {
+            throw new TRPCError({ code: "NOT_FOUND", message: "missing" });
+          }
+          return { ok: true };
+        }),
+      writeOp: t.procedure
+        .meta({
+          title: "tRPC Write Op",
+          description: "State-changing tRPC mutation outcome operation.",
+        })
+        .input(z.object({ mode: z.string() }))
+        .output(z.object({ ok: z.boolean() }))
+        .mutation(({ input }) => {
+          if (input.mode === "not_found") {
+            throw new TRPCError({ code: "NOT_FOUND", message: "missing" });
+          }
+          return { ok: true };
+        }),
+    });
+
+    const trpcRouterFile = path.join(workDir, "trpc-outcomes-router.ts");
+    const trpcServerSpecifier = import.meta.resolve("@trpc/server");
+    const zodSpecifier = import.meta.resolve("zod");
+    await Bun.write(
+      trpcRouterFile,
+      [
+        `import { initTRPC } from ${JSON.stringify(trpcServerSpecifier)};`,
+        `import { z } from ${JSON.stringify(zodSpecifier)};`,
+        "const t = initTRPC.meta<{ readonly title: string; readonly description: string }>().create();",
+        "export const router = t.router({",
+        '  readOp: t.procedure.meta({ title: "tRPC Read Op", description: "Read-only tRPC query outcome operation." }).input(z.object({ mode: z.string() })).output(z.union([z.array(z.string()), z.null(), z.object({ ok: z.boolean() })])).query(() => ({ ok: true })),',
+        '  writeOp: t.procedure.meta({ title: "tRPC Write Op", description: "State-changing tRPC mutation outcome operation." }).input(z.object({ mode: z.string() })).output(z.object({ ok: z.boolean() })).mutation(() => ({ ok: true })),',
+        "});",
+      ].join("\n"),
+    );
+
+    const trpcSrv = await startCustomHttpServer(async (req) => {
+      const u = new URL(req.url);
+      if (u.pathname === "/redirect-target") {
+        redirectTargetHits += 1;
+        return Response.json({ result: { data: { ok: true } } });
+      }
+      let mode = "";
+      let clonedReq = req;
+      if (req.method === "GET") {
+        const rawInput = u.searchParams.get("input");
+        if (rawInput !== null) {
+          try {
+            mode = (JSON.parse(rawInput) as { mode?: string }).mode ?? "";
+          } catch {
+            // Let tRPC handle malformed input
+          }
+        }
+      } else {
+        const rawBody = await req.text();
+        try {
+          mode = (JSON.parse(rawBody) as { mode?: string }).mode ?? "";
+        } catch {
+          // Let tRPC handle malformed body
+        }
+        clonedReq = new Request(req.url, {
+          method: req.method,
+          headers: req.headers,
+          body: rawBody,
+        });
+      }
+      switch (mode) {
         case "redirect":
           return new Response(null, { status: 302, headers: { location: "/redirect-target" } });
         case "stall":
           await Bun.sleep(1_500);
-          return Response.json({ ok: true });
+          return Response.json({ result: { data: { ok: true } } });
         case "bad_json":
           return new Response("{not-json", {
             status: 200,
             headers: { "content-type": "application/json" },
           });
+        case "bad_envelope":
+          return Response.json({ ok: true }, { status: 200 });
         case "bad_schema":
-          return Response.json({ ok: "not-a-boolean" }, { status: 200 });
+          return Response.json({ result: { data: { ok: "not-a-boolean" } } }, { status: 200 });
         default:
-          return Response.json({ ok: true });
+          return fetchRequestHandler({
+            endpoint: "/trpc",
+            req: clonedReq,
+            router: trpcOutcomeRouter,
+            createContext: () => ({}),
+          });
       }
     });
 
     const emitted = await emitServiceViaModuleRun({
       configDir: workDir,
-      inputId: "outcomes",
+      inputId: "outcomes_hub",
       moduleConfig: {
-        packaging: "unbundled",
+        packaging: "bundled",
         target: "out",
-        url: { env: "OUTCOMES_URL" },
         allow_loopback_http: true,
         timeout_ms: 250,
         auth: { env: "OUTCOMES_TOKEN" },
-        operation_auth: { deleteEmpty: null },
         headers: {
           "X-Tenant": { env: "OUTCOMES_TENANT" },
           "X-Optional": { env: "OUTCOMES_OPTIONAL", optional: true },
         },
-        source: { kind: "openapi", path: openApiPath },
+        services: {
+          hono_out: {
+            url: { env: "HONO_OUTCOMES_URL" },
+            operation_auth: { deleteEmpty: null },
+            source: { kind: "openapi", path: honoOpenApiPath },
+          },
+          trpc_out: {
+            url: { env: "TRPC_OUTCOMES_URL" },
+            source: { kind: "trpc", path: trpcRouterFile, export: "router" },
+            info: {
+              title: "tRPC Outcomes Service",
+              description: "Real tRPC 11.35.1 outcomes service.",
+              version: "1.0.0",
+            },
+          },
+        },
       },
     });
-    const emittedSvc = must(emitted.services[0], "ac5 emitted service");
-    const cli = emittedSvc.command;
-    const emittedOutcomesDoc = (await Bun.file(emittedSvc.openrpc_path).json()) as {
-      readonly "x-rex-timeout-ms"?: number;
-    };
-    expect(emittedOutcomesDoc["x-rex-timeout-ms"]).toBe(250);
+    const honoSvc = must(
+      emitted.services.find((s) => s.service_id === "hono_out"),
+      "ac5 hono_out service",
+    );
+    const trpcSvc = must(
+      emitted.services.find((s) => s.service_id === "trpc_out"),
+      "ac5 trpc_out service",
+    );
+    const cli = honoSvc.command;
+    for (const docPath of [honoSvc.openrpc_path, trpcSvc.openrpc_path]) {
+      const doc = (await Bun.file(docPath).json()) as { readonly "x-rex-timeout-ms"?: number };
+      expect(doc["x-rex-timeout-ms"]).toBe(250);
+    }
 
     const baseEnv = {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
-      OUTCOMES_URL: srv.url,
+      HONO_OUTCOMES_URL: honoSrv.url,
+      TRPC_OUTCOMES_URL: `${trpcSrv.url}/trpc`,
       OUTCOMES_TOKEN: "tok-valid",
       OUTCOMES_TENANT: "tenant-a",
     };
 
-    // 1. Verbatim [] and null preserved
-    const emptyArr = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":1,"method":"readOp","params":{"mode":"empty_array"}}\n',
-      baseEnv,
-    );
-    expect(emptyArr.reply?.result).toEqual([]);
-    expect(emptyArr.raw.stdout).toContain('"result":[]');
+    // 1. Verbatim [] and null preserved on BOTH Hono and tRPC + auth/optional headers
+    for (const selector of ["hono_out", "trpc_out"] as const) {
+      const emptyArr = await invokeEmittedCli(
+        [cli, selector],
+        '{"jsonrpc":"2.0","id":1,"method":"readOp","params":{"mode":"empty_array"}}\n',
+        baseEnv,
+      );
+      expect(emptyArr.reply?.result).toEqual([]);
+      expect(emptyArr.raw.stdout).toContain('"result":[]');
 
-    const nullRes = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":2,"method":"readOp","params":{"mode":"null_body"}}\n',
-      baseEnv,
-    );
-    expect(nullRes.reply?.result).toBeNull();
-    expect(nullRes.raw.stdout).toContain('"result":null');
+      const nullRes = await invokeEmittedCli(
+        [cli, selector],
+        '{"jsonrpc":"2.0","id":2,"method":"readOp","params":{"mode":"null_body"}}\n',
+        baseEnv,
+      );
+      expect(nullRes.reply?.result).toBeNull();
+      expect(nullRes.raw.stdout).toContain('"result":null');
+    }
+    expect(honoSrv.lastRequest()?.headers.authorization).toBe("Bearer tok-valid");
+    expect(honoSrv.lastRequest()?.headers["x-tenant"]).toBe("tenant-a");
+    expect(honoSrv.lastRequest()?.headers["x-optional"]).toBeUndefined();
+    expect(trpcSrv.lastRequest()?.headers.authorization).toBe("Bearer tok-valid");
+    expect(trpcSrv.lastRequest()?.headers["x-tenant"]).toBe("tenant-a");
+    expect(trpcSrv.lastRequest()?.headers["x-optional"]).toBeUndefined();
 
-    // Verify optional header omitted when unset, required headers & auth present
-    expect(srv.lastRequest()?.headers.authorization).toBe("Bearer tok-valid");
-    expect(srv.lastRequest()?.headers["x-tenant"]).toBe("tenant-a");
-    expect(srv.lastRequest()?.headers["x-optional"]).toBeUndefined();
-
-    // 2. 204 -> result null AND operation_auth[deleteEmpty]=null sends NO Authorization even with token unset!
+    // 2. 204 -> result null AND operation_auth[deleteEmpty]=null sends NO Authorization even with token unset
     const del204 = await invokeEmittedCli(
-      [cli],
+      [cli, "hono_out"],
       '{"jsonrpc":"2.0","id":3,"method":"deleteEmpty","params":{}}\n',
-      { PATH: baseEnv.PATH, OUTCOMES_URL: srv.url, OUTCOMES_TENANT: "tenant-a" },
+      {
+        PATH: baseEnv.PATH,
+        HONO_OUTCOMES_URL: honoSrv.url,
+        TRPC_OUTCOMES_URL: `${trpcSrv.url}/trpc`,
+        OUTCOMES_TENANT: "tenant-a",
+      },
     );
     expect(del204.reply?.result).toBeNull();
-    expect(srv.lastRequest()?.headers.authorization).toBeUndefined();
+    expect(honoSrv.lastRequest()?.headers.authorization).toBeUndefined();
 
-    // 3. 404 -> error.code 404 with data { status: 404 }
-    const notFound = await invokeEmittedCli(
-      [cli],
+    // 3. 404 -> error.code 404 with data { status: 404 } (and trpcCode on tRPC)
+    const honoNotFound = await invokeEmittedCli(
+      [cli, "hono_out"],
       '{"jsonrpc":"2.0","id":4,"method":"readOp","params":{"mode":"not_found"}}\n',
       baseEnv,
     );
-    expect(notFound.reply?.error?.code).toBe(404);
-    expect(notFound.reply?.error?.data).toEqual({ status: 404 });
+    expect(honoNotFound.reply?.error?.code).toBe(404);
+    expect(honoNotFound.reply?.error?.data).toEqual({ status: 404 });
 
-    // 4. Redirects never followed (redirect:'manual'): 3xx -> -32091 (read-only) or -32098 (state-changing)
-    const roRedirect = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":5,"method":"readOp","params":{"mode":"redirect"}}\n',
+    const trpcNotFound = await invokeEmittedCli(
+      [cli, "trpc_out"],
+      '{"jsonrpc":"2.0","id":44,"method":"readOp","params":{"mode":"not_found"}}\n',
       baseEnv,
     );
-    expect(roRedirect.reply?.error?.code).toBe(-32091);
-    const mutRedirect = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":6,"method":"writeOp","params":{"mode":"redirect"}}\n',
-      baseEnv,
-    );
-    expect(mutRedirect.reply?.error?.code).toBe(-32098);
-    expect(mutRedirect.reply?.error?.data?.retryable).toBe(false);
+    expect(trpcNotFound.reply?.error?.code).toBe(404);
+    expect(trpcNotFound.reply?.error?.data).toEqual({ status: 404, trpcCode: "NOT_FOUND" });
+
+    // 4. Redirects never followed (redirect:'manual') on BOTH Hono and tRPC: 3xx -> -32091 (RO) / -32098 (mut)
+    for (const selector of ["hono_out", "trpc_out"] as const) {
+      const roRedirect = await invokeEmittedCli(
+        [cli, selector],
+        '{"jsonrpc":"2.0","id":5,"method":"readOp","params":{"mode":"redirect"}}\n',
+        baseEnv,
+      );
+      expect(roRedirect.reply?.error?.code).toBe(-32091);
+      const mutRedirect = await invokeEmittedCli(
+        [cli, selector],
+        '{"jsonrpc":"2.0","id":6,"method":"writeOp","params":{"mode":"redirect"}}\n',
+        baseEnv,
+      );
+      expect(mutRedirect.reply?.error?.code).toBe(-32098);
+      expect(mutRedirect.reply?.error?.data?.retryable).toBe(false);
+    }
     expect(redirectTargetHits).toBe(0);
 
-    // 5. Before send: connection refused & DNS failure -> -32090 on BOTH read-only and state-changing
+    // 5. Before send: connection refused & DNS failure -> -32090 on BOTH read-only and state-changing, for Hono & tRPC
     const deadServer = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -1580,39 +1987,46 @@ describe("AC-5: Outcomes against loopback servers, redirects, send-phase errors,
     const deadPort = must(deadServer.port, "deadServer port");
     deadServer.stop(true);
 
-    for (const reqLine of [
-      '{"jsonrpc":"2.0","id":7,"method":"readOp","params":{"mode":"ok"}}\n',
-      '{"jsonrpc":"2.0","id":8,"method":"writeOp","params":{"mode":"ok"}}\n',
-    ]) {
-      const connRefused = await invokeEmittedCli([cli], reqLine, {
-        ...baseEnv,
-        OUTCOMES_URL: `http://127.0.0.1:${deadPort}`,
-      });
-      expect(connRefused.reply?.error?.code).toBe(-32090);
+    for (const [selector, urlKey] of [
+      ["hono_out", "HONO_OUTCOMES_URL"],
+      ["trpc_out", "TRPC_OUTCOMES_URL"],
+    ] as const) {
+      for (const reqLine of [
+        '{"jsonrpc":"2.0","id":7,"method":"readOp","params":{"mode":"ok"}}\n',
+        '{"jsonrpc":"2.0","id":8,"method":"writeOp","params":{"mode":"ok"}}\n',
+      ]) {
+        const connRefused = await invokeEmittedCli([cli, selector], reqLine, {
+          ...baseEnv,
+          [urlKey]: `http://127.0.0.1:${deadPort}`,
+        });
+        expect(connRefused.reply?.error?.code).toBe(-32090);
 
-      const dnsFail = await invokeEmittedCli([cli], reqLine, {
-        ...baseEnv,
-        OUTCOMES_URL: "https://nonexistent-ac5-host-xyz.invalid",
-      });
-      expect(dnsFail.reply?.error?.code).toBe(-32090);
+        const dnsFail = await invokeEmittedCli([cli, selector], reqLine, {
+          ...baseEnv,
+          [urlKey]: "https://nonexistent-ac5-host-xyz.invalid",
+        });
+        expect(dnsFail.reply?.error?.code).toBe(-32090);
+      }
     }
 
-    // 6. After send: stall past x-rex-timeout-ms -> -32090 (read-only) vs -32098 retryable=false (state-changing)
-    const roStall = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":9,"method":"readOp","params":{"mode":"stall"}}\n',
-      baseEnv,
-    );
-    expect(roStall.reply?.error?.code).toBe(-32090);
-    const mutStall = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":10,"method":"writeOp","params":{"mode":"stall"}}\n',
-      baseEnv,
-    );
-    expect(mutStall.reply?.error?.code).toBe(-32098);
-    expect(mutStall.reply?.error?.data?.retryable).toBe(false);
+    // 6. After send: stall past x-rex-timeout-ms -> -32090 (RO) vs -32098 retryable=false (mut) on BOTH Hono & tRPC
+    for (const selector of ["hono_out", "trpc_out"] as const) {
+      const roStall = await invokeEmittedCli(
+        [cli, selector],
+        '{"jsonrpc":"2.0","id":9,"method":"readOp","params":{"mode":"stall"}}\n',
+        baseEnv,
+      );
+      expect(roStall.reply?.error?.code).toBe(-32090);
+      const mutStall = await invokeEmittedCli(
+        [cli, selector],
+        '{"jsonrpc":"2.0","id":10,"method":"writeOp","params":{"mode":"stall"}}\n',
+        baseEnv,
+      );
+      expect(mutStall.reply?.error?.code).toBe(-32098);
+      expect(mutStall.reply?.error?.data?.retryable).toBe(false);
+    }
 
-    // 7. After send: dropped connection (before headers AND mid-body) -> -32090 (read-only) vs -32098 retryable=false (state-changing)
+    // 7. After send: dropped connection (before headers AND mid-body) -> -32090 (RO) vs -32098 retryable=false (mut) on Hono & tRPC
     const dropSrv = net.createServer((sock) => {
       sock.once("data", () => sock.destroy());
     });
@@ -1621,20 +2035,6 @@ describe("AC-5: Outcomes against loopback servers, redirects, send-phase errors,
       dropSrv.close();
     });
     const dropPort = (dropSrv.address() as net.AddressInfo).port;
-
-    const roDrop = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":11,"method":"readOp","params":{"mode":"ok"}}\n',
-      { ...baseEnv, OUTCOMES_URL: `http://127.0.0.1:${dropPort}` },
-    );
-    expect(roDrop.reply?.error?.code).toBe(-32090);
-    const mutDrop = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":12,"method":"writeOp","params":{"mode":"ok"}}\n',
-      { ...baseEnv, OUTCOMES_URL: `http://127.0.0.1:${dropPort}` },
-    );
-    expect(mutDrop.reply?.error?.code).toBe(-32098);
-    expect(mutDrop.reply?.error?.data?.retryable).toBe(false);
 
     const midBodyDropSrv = net.createServer((sock) => {
       sock.once("data", () => {
@@ -1650,169 +2050,225 @@ describe("AC-5: Outcomes against loopback servers, redirects, send-phase errors,
     });
     const midDropPort = (midBodyDropSrv.address() as net.AddressInfo).port;
 
-    const roMidDrop = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":111,"method":"readOp","params":{"mode":"ok"}}\n',
-      { ...baseEnv, OUTCOMES_URL: `http://127.0.0.1:${midDropPort}` },
-    );
-    expect(roMidDrop.reply?.error?.code).toBe(-32090);
-    const mutMidDrop = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":112,"method":"writeOp","params":{"mode":"ok"}}\n',
-      { ...baseEnv, OUTCOMES_URL: `http://127.0.0.1:${midDropPort}` },
-    );
-    expect(mutMidDrop.reply?.error?.code).toBe(-32098);
-    expect(mutMidDrop.reply?.error?.data?.retryable).toBe(false);
-
-    // 8. After send: 2xx bad JSON or bad schema -> -32091 (read-only) vs -32098 retryable=false (state-changing)
-    for (const badMode of ["bad_json", "bad_schema"]) {
-      const roBad = await invokeEmittedCli(
-        [cli],
-        `${JSON.stringify({ jsonrpc: "2.0", id: 13, method: "readOp", params: { mode: badMode } })}\n`,
-        baseEnv,
-      );
-      expect(roBad.reply?.error?.code).toBe(-32091);
-
-      const mutBad = await invokeEmittedCli(
-        [cli],
-        `${JSON.stringify({ jsonrpc: "2.0", id: 14, method: "writeOp", params: { mode: badMode } })}\n`,
-        baseEnv,
-      );
-      expect(mutBad.reply?.error?.code).toBe(-32098);
-      expect(mutBad.reply?.error?.data?.retryable).toBe(false);
+    for (const [selector, urlKey] of [
+      ["hono_out", "HONO_OUTCOMES_URL"],
+      ["trpc_out", "TRPC_OUTCOMES_URL"],
+    ] as const) {
+      for (const port of [dropPort, midDropPort]) {
+        const roDrop = await invokeEmittedCli(
+          [cli, selector],
+          '{"jsonrpc":"2.0","id":11,"method":"readOp","params":{"mode":"ok"}}\n',
+          { ...baseEnv, [urlKey]: `http://127.0.0.1:${port}` },
+        );
+        expect(roDrop.reply?.error?.code).toBe(-32090);
+        const mutDrop = await invokeEmittedCli(
+          [cli, selector],
+          '{"jsonrpc":"2.0","id":12,"method":"writeOp","params":{"mode":"ok"}}\n',
+          { ...baseEnv, [urlKey]: `http://127.0.0.1:${port}` },
+        );
+        expect(mutDrop.reply?.error?.code).toBe(-32098);
+        expect(mutDrop.reply?.error?.data?.retryable).toBe(false);
+      }
     }
 
-    // 9. Plain HTTP to non-loopback host & NODE_TLS_REJECT_UNAUTHORIZED=0 -> -32092 before send
-    srv.resetCount();
-    const plainRemote = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":15,"method":"readOp","params":{"mode":"ok"}}\n',
-      { ...baseEnv, OUTCOMES_URL: "http://example.com" },
-    );
-    expect(plainRemote.reply?.error?.code).toBe(-32092);
+    // 8. After send: 2xx bad JSON / bad tRPC unwrap envelope / bad schema -> -32091 (RO) vs -32098 retryable=false (mut), never -32603
+    for (const [selector, modes] of [
+      ["hono_out", ["bad_json", "bad_schema"]],
+      ["trpc_out", ["bad_json", "bad_envelope", "bad_schema"]],
+    ] as const) {
+      for (const badMode of modes) {
+        const roBad = await invokeEmittedCli(
+          [cli, selector],
+          `${JSON.stringify({ jsonrpc: "2.0", id: 13, method: "readOp", params: { mode: badMode } })}\n`,
+          baseEnv,
+        );
+        expect(roBad.reply?.error?.code).toBe(-32091);
 
-    const tlsOff = await invokeEmittedCli(
-      [cli],
-      '{"jsonrpc":"2.0","id":16,"method":"readOp","params":{"mode":"ok"}}\n',
-      { ...baseEnv, NODE_TLS_REJECT_UNAUTHORIZED: "0" },
-    );
-    expect(tlsOff.reply?.error?.code).toBe(-32092);
-    expect(srv.requestCount()).toBe(0);
+        const mutBad = await invokeEmittedCli(
+          [cli, selector],
+          `${JSON.stringify({ jsonrpc: "2.0", id: 14, method: "writeOp", params: { mode: badMode } })}\n`,
+          baseEnv,
+        );
+        expect(mutBad.reply?.error?.code).toBe(-32098);
+        expect(mutBad.reply?.error?.data?.retryable).toBe(false);
+      }
+    }
 
-    // 10. Reserved headers stripped in ANY letter case even when injected through params on stdin!
-    const { handleJsonRpcRequest } = await import("../src/jsonrpc-cli.ts");
-    const injectedDoc = {
-      openrpc: "1.4.1" as const,
-      info: {
-        title: "Header Injection Test",
-        description: "Tests reserved header stripping.",
-        version: "1.0.0",
-      },
-      methods: [
+    // 9. Plain HTTP to non-loopback host & NODE_TLS_REJECT_UNAUTHORIZED=0 -> -32092 before send (0 HTTP requests)
+    const honoBeforeTls = honoSrv.requestCount();
+    const trpcBeforeTls = trpcSrv.requestCount();
+    for (const [selector, urlKey] of [
+      ["hono_out", "HONO_OUTCOMES_URL"],
+      ["trpc_out", "TRPC_OUTCOMES_URL"],
+    ] as const) {
+      const plainRemote = await invokeEmittedCli(
+        [cli, selector],
+        '{"jsonrpc":"2.0","id":15,"method":"readOp","params":{"mode":"ok"}}\n',
+        { ...baseEnv, [urlKey]: "http://example.com" },
+      );
+      expect(plainRemote.reply?.error?.code).toBe(-32092);
+
+      const tlsOff = await invokeEmittedCli(
+        [cli, selector],
+        '{"jsonrpc":"2.0","id":16,"method":"readOp","params":{"mode":"ok"}}\n',
+        { ...baseEnv, NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+      );
+      expect(tlsOff.reply?.error?.code).toBe(-32092);
+    }
+    expect(honoSrv.requestCount()).toBe(honoBeforeTls);
+    expect(trpcSrv.requestCount()).toBe(trpcBeforeTls);
+
+    // 10. Process-boundary mixed-case reserved-header stripping: spawn a REAL standalone inline CLI child process
+    // whose embedded OpenRPC document lists mixed-case reserved x-http-in:"header" params, send attacker values
+    // over process stdin, and verify the real Hono loopback server receives ONLY module-managed headers + X-Allowed.
+    const runtimeBody = (await Bun.file(path.join(PACKAGE_ROOT, "src", "jsonrpc-cli.ts")).text())
+      .replace(/^export /gm, "")
+      .trimEnd();
+    const headerProbeSpec = {
+      packaging: "unbundled",
+      services: [
         {
-          name: "probeHeaders",
-          summary: "Probe headers",
-          description: "Receives headers.",
-          paramStructure: "by-name" as const,
-          "x-rex-mutating": false,
-          "x-http": { method: "GET" as const, path: "/read", protocol: "rest" as const },
-          params: [
-            {
-              name: "mode",
-              required: true,
-              "x-http-in": "query" as const,
-              schema: { type: "string" },
-            },
-            {
-              name: "aUtHoRiZaTiOn",
-              required: false,
-              "x-http-in": "header" as const,
-              schema: { type: "string" },
-            },
-            {
-              name: "x-TeNaNt",
-              required: false,
-              "x-http-in": "header" as const,
-              schema: { type: "string" },
-            },
-            {
-              name: "X-OpTiOnAl",
-              required: false,
-              "x-http-in": "header" as const,
-              schema: { type: "string" },
-            },
-            {
-              name: "UsEr-AgEnT",
-              required: false,
-              "x-http-in": "header" as const,
-              schema: { type: "string" },
-            },
-            {
-              name: "X-Allowed",
-              required: false,
-              "x-http-in": "header" as const,
-              schema: { type: "string" },
-            },
-          ],
-          result: {
-            name: "result",
-            description: "Result.",
-            schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+          service_id: "hdr_probe",
+          url: honoSrv.url,
+          allow_loopback_http: true,
+          timeout_ms: 5000,
+          max_response_bytes: 65536,
+          user_agent: "action-network-client/0.1.0",
+          auth: { env: "OUTCOMES_TOKEN" },
+          headers: {
+            "X-Tenant": { env: "OUTCOMES_TENANT" },
+            "X-Optional": { env: "OUTCOMES_OPTIONAL", optional: true },
           },
-          errors: [],
+          after_success: [],
+          document: {
+            openrpc: "1.4.1",
+            info: {
+              title: "Header Injection Process Probe",
+              description: "Verifies process-boundary reserved header stripping.",
+              version: "1.0.0",
+            },
+            methods: [
+              {
+                name: "probeHeaders",
+                summary: "Probe headers",
+                description: "Receives headers over real process stdin.",
+                paramStructure: "by-name",
+                "x-rex-mutating": false,
+                "x-http": { method: "GET", path: "/read", protocol: "rest" },
+                params: [
+                  {
+                    name: "mode",
+                    required: true,
+                    "x-http-in": "query",
+                    schema: { type: "string" },
+                  },
+                  {
+                    name: "aUtHoRiZaTiOn",
+                    required: false,
+                    "x-http-in": "header",
+                    schema: { type: "string" },
+                  },
+                  {
+                    name: "AcCePt",
+                    required: false,
+                    "x-http-in": "header",
+                    schema: { type: "string" },
+                  },
+                  {
+                    name: "CoNtEnT-tYpE",
+                    required: false,
+                    "x-http-in": "header",
+                    schema: { type: "string" },
+                  },
+                  {
+                    name: "x-TeNaNt",
+                    required: false,
+                    "x-http-in": "header",
+                    schema: { type: "string" },
+                  },
+                  {
+                    name: "X-OpTiOnAl",
+                    required: false,
+                    "x-http-in": "header",
+                    schema: { type: "string" },
+                  },
+                  {
+                    name: "UsEr-AgEnT",
+                    required: false,
+                    "x-http-in": "header",
+                    schema: { type: "string" },
+                  },
+                  {
+                    name: "X-Allowed",
+                    required: false,
+                    "x-http-in": "header",
+                    schema: { type: "string" },
+                  },
+                ],
+                result: {
+                  name: "result",
+                  description: "Result.",
+                  schema: {
+                    type: "object",
+                    properties: { ok: { type: "boolean" } },
+                    required: ["ok"],
+                  },
+                },
+                errors: [],
+              },
+            ],
+          },
         },
       ],
     };
+    const headerProbeCliPath = path.join(workDir, "header-probe-cli.ts");
+    await Bun.write(
+      headerProbeCliPath,
+      [
+        "#!/usr/bin/env bun",
+        runtimeBody,
+        "",
+        `const CLI_SPEC: RuntimeCliSpec = ${JSON.stringify(headerProbeSpec)};`,
+        "",
+        "await runJsonRpcCli(CLI_SPEC);",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(headerProbeCliPath, 0o755);
 
-    const injRes = await handleJsonRpcRequest(
-      {
-        packaging: "unbundled",
-        services: [
-          {
-            service_id: "inj",
-            url: srv.url,
-            allow_loopback_http: true,
-            timeout_ms: 5000,
-            max_response_bytes: 65536,
-            user_agent: "action-network-client/0.1.0",
-            auth: { env: "OUTCOMES_TOKEN" },
-            headers: {
-              "X-Tenant": { env: "OUTCOMES_TENANT" },
-              "X-Optional": { env: "OUTCOMES_OPTIONAL", optional: true },
-            },
-            after_success: [],
-            document: injectedDoc,
-          },
-        ],
-      },
-      [],
-      new TextEncoder().encode(
-        `${JSON.stringify({
-          jsonrpc: "2.0",
-          id: 17,
-          method: "probeHeaders",
-          params: {
-            mode: "ok",
-            aUtHoRiZaTiOn: "Bearer ATTACKER",
-            "x-TeNaNt": "attacker-tenant",
-            "X-OpTiOnAl": "attacker-optional",
-            "UsEr-AgEnT": "attacker-ua",
-            "X-Allowed": "legit-value",
-          },
-        })}\n`,
-      ),
+    const honoCountBeforeHeaderProbe = honoSrv.requestCount();
+    const injRes = await invokeEmittedCli(
+      [headerProbeCliPath],
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 17,
+        method: "probeHeaders",
+        params: {
+          mode: "ok",
+          aUtHoRiZaTiOn: "Bearer ATTACKER",
+          AcCePt: "text/plain",
+          "CoNtEnT-tYpE": "text/plain",
+          "x-TeNaNt": "attacker-tenant",
+          "X-OpTiOnAl": "attacker-optional",
+          "UsEr-AgEnT": "attacker-ua",
+          "X-Allowed": "legit-value",
+        },
+      })}\n`,
       baseEnv,
     );
-    expect(injRes.exitCode).toBe(0);
-    const seenHeaders = srv.lastRequest()?.headers;
+    expect(injRes.raw.exitCode).toBe(0);
+    expect(injRes.reply?.result).toEqual({ ok: true });
+    expect(honoSrv.requestCount()).toBe(honoCountBeforeHeaderProbe + 1);
+    const seenHeaders = honoSrv.lastRequest()?.headers;
     expect(seenHeaders?.authorization).toBe("Bearer tok-valid");
+    expect(seenHeaders?.accept).toBe("application/json");
     expect(seenHeaders?.["x-tenant"]).toBe("tenant-a");
     expect(seenHeaders?.["x-optional"]).toBeUndefined();
     expect(seenHeaders?.["user-agent"]).toBe("action-network-client/0.1.0");
     expect(seenHeaders?.["x-allowed"]).toBe("legit-value");
 
     console.log(
-      `AC-5 observation: verified loopback outcomes on ${srv.url} + drop server (port ${dropPort}): verbatim []/null, 204->null, 404, 3xx no-follow (hits=0), conn-refused/DNS -32090, post-send stall/drop/bad-body split, HTTPS/TLS -32092, reserved header stripping, operation_auth=null, and unset optional header omission`,
+      `AC-5 observation (Hono + tRPC faults & stdin headers): real Hono (${honoSrv.url}, requests=${honoSrv.requestCount()}) + real tRPC (${trpcSrv.url}/trpc, requests=${trpcSrv.requestCount()}) + TCP drop servers (ports ${dropPort}, ${midDropPort}): verbatim []/null, 204->null, 404, 3xx no-follow (hits=0), conn-refused/DNS -32090, post-send stall/drop/bad-body split, HTTPS/TLS -32092, and process-boundary stdin reserved-header stripping`,
     );
   });
 });
