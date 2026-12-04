@@ -1,15 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmod, mkdir, readdir, symlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { createGenerator } from "../src/engine.ts";
 import { openRpcToCliModel, parseOpenRpcJson } from "../src/index.ts";
 import {
   cleanupTempDir,
   FIXTURE_CLI_PATH,
   type IsolatedRexServer,
+  luaToolSkip,
   makeShortTempDir,
   PACKAGE_ROOT,
   REPO_ROOT,
+  REX_BIN,
   readCallCount,
   runCmd,
   startIsolatedRex,
@@ -53,9 +55,17 @@ if (fixtureEnv.delay) {
 }
 const child = Bun.spawn([${q(process.execPath)}, "--no-env-file", ${q(FIXTURE_CLI_PATH)}, ...Bun.argv.slice(2)], {
   env: { FIXTURE_DOC: ${q(document)}, FIXTURE_CALL_COUNT_FILE: ${q(count)}, ...fixtureEnv },
-  stdin: new Blob([bytes]), stdout: "inherit", stderr: "inherit", timeout: 12000, signal: AbortSignal.timeout(12000)
+  stdin: new Blob([bytes]), stdout: "pipe", stderr: "inherit", timeout: 12000, signal: AbortSignal.timeout(12000)
 });
-process.exit(await child.exited);
+const [exit, stdout] = await Promise.all([child.exited, child.stdout.text()]);
+if (exit === 0 && fixtureEnv.invalidVersion) {
+  const reply = JSON.parse(stdout);
+  reply.result.openrpc = "1.5.0";
+  await Bun.write(Bun.stdout, JSON.stringify(reply) + "\\n");
+} else if (stdout) {
+  await Bun.write(Bun.stdout, stdout);
+}
+process.exit(exit);
 `,
   );
   await chmod(command, 0o700);
@@ -73,11 +83,21 @@ ${extra}
 }
 
 function generate(config: string, ...args: string[]) {
-  return runCmd([process.execPath, cli, "generate", "--config", config, ...args], {
+  return runGenerator(config, [], args);
+}
+
+function runGenerator(
+  config: string,
+  runtimeArgs: string[],
+  args: string[],
+  omitEnv: string[] = [],
+) {
+  const env = { ...process.env };
+  for (const name of omitEnv) delete env[name];
+  return runCmd([process.execPath, ...runtimeArgs, cli, "generate", "--config", config, ...args], {
     env: {
-      ...process.env,
+      ...env,
       CODEGEN_CREDENTIAL: "discard-me",
-      PATH: `${dirname(config)}/bin:${process.env.PATH ?? ""}`,
     },
     timeoutMs: 25000,
   });
@@ -89,176 +109,239 @@ async function rex(configPath: string, dir: string) {
   return result;
 }
 
-test("AC-1 validates closed TOML, discovers in isolation and runs both actions in Rex", async () => {
-  const p = await project();
-  await Bun.write(join(p.dir, ".env"), "UNRELATED_CODEGEN_SECRET=do-not-load\n");
-  const output = '[generates."actions.lua"]\npreset = "bundle"\n';
-  for (const [entry, pointer] of [
-    ["typo = true", "/inputs/file/typo"],
-    ['auth = "literal"', "/inputs/file/auth"],
-    ['auth = { env = "bad-name" }', "/inputs/file/auth/env"],
-    ['url = "https://user:secret@example.com"', "/inputs/file/url"],
-  ]) {
-    await Bun.write(p.config, input("file", "openrpc", entry) + output);
-    const run = await generate(p.config);
-    expect(run.exitCode).toBe(1);
-    expect(run.stderr).toContain(pointer ?? "");
-  }
-  await Bun.write(p.config, input("file") + input("live", "openrpc-discover") + output);
-  expect(await generate(p.config)).toMatchObject({ exitCode: 0, stderr: "" });
-  const observed = (await Bun.file(p.discover).text()).trim();
-  expect(JSON.parse(observed)).toEqual({
-    bytes: '{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}\n',
-    env: [],
-    selector: [],
-  });
-  const server = await rex(join(p.dir, "actions.lua"), p.dir);
-  for (const id of ["file", "live"]) {
-    expect((await server.doAction(`${id}_health`)).exitCode).toBe(0);
-  }
-  expect(await readCallCount(p.count)).toBe(2);
-  console.log(
-    `RECEIPT isolated Rex socket=${server.socketPath} fixture-cli health calls=2 discover=${observed}`,
-  );
-  for (const mode of ["two-lines", "exit-1-after-reply", "both-result-and-error"]) {
-    await Bun.write(join(p.dir, "fixture-env.json"), q({ FIXTURE_MISBEHAVE: mode }));
-    const failure = await generate(p.config);
-    expect(failure.exitCode, mode).toBe(1);
-    expect(failure.stderr).toContain("live");
-  }
-  await Bun.write(join(p.dir, "fixture-env.json"), q({ FIXTURE_SERVICE_ID: "different" }));
-  expect(await generate(p.config)).toMatchObject({
-    exitCode: 1,
-    stderr: expect.stringContaining("input live"),
-  });
-  await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: 4 }));
-  await Bun.write(
-    p.config,
-    input("file") + input("live", "openrpc-discover", "timeout_ms = 500") + output,
-  );
-  const timeoutStarted = performance.now();
-  expect(await generate(p.config)).toMatchObject({
-    exitCode: 1,
-    stderr: expect.stringContaining("timed out"),
-  });
-  expect(performance.now() - timeoutStarted).toBeLessThan(3000);
-  await Bun.write(p.document, '{"openrpc":"1.5.0"}');
-  expect(await generate(p.config)).toMatchObject({
-    exitCode: 1,
-    stderr: expect.stringContaining(p.document),
-  });
-}, 30000);
+test.skipIf(luaToolSkip(REX_BIN))(
+  "AC-1 validates closed TOML, discovers in isolation and runs both actions in Rex",
+  async () => {
+    const p = await project();
+    await Bun.write(join(p.dir, ".env"), "UNRELATED_CODEGEN_SECRET=do-not-load\n");
+    const output = '[generates."actions.lua"]\npreset = "bundle"\n';
+    for (const [entry, pointer] of [
+      ["typo = true", "/inputs/file/typo"],
+      ['auth = "literal"', "/inputs/file/auth"],
+      ['auth = { env = "bad-name" }', "/inputs/file/auth/env"],
+      ['url = "https://user:secret@example.com"', "/inputs/file/url"],
+    ]) {
+      await Bun.write(p.config, input("file", "openrpc", entry) + output);
+      const run = await generate(p.config);
+      expect(run.exitCode).toBe(1);
+      expect(run.stderr).toContain(pointer ?? "");
+    }
+    await Bun.write(p.config, input("file") + input("live", "openrpc-discover") + output);
+    expect(await generate(p.config)).toMatchObject({ exitCode: 0, stderr: "" });
+    const observed = (await Bun.file(p.discover).text()).trim();
+    expect(JSON.parse(observed)).toEqual({
+      bytes: '{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}\n',
+      env: [],
+      selector: [],
+    });
+    const server = await rex(join(p.dir, "actions.lua"), p.dir);
+    for (const id of ["file", "live"]) {
+      expect((await server.doAction(`${id}_health`)).exitCode).toBe(0);
+    }
+    expect(await readCallCount(p.count)).toBe(2);
+    console.log(
+      `RECEIPT isolated Rex socket=${server.socketPath} fixture-cli health calls=2 discover=${observed}`,
+    );
+    for (const mode of ["two-lines", "exit-1-after-reply", "both-result-and-error"]) {
+      await Bun.write(join(p.dir, "fixture-env.json"), q({ FIXTURE_MISBEHAVE: mode }));
+      const failure = await generate(p.config);
+      expect(failure.exitCode, mode).toBe(1);
+      expect(failure.stderr).toContain("live");
+    }
+    await Bun.write(join(p.dir, "fixture-env.json"), q({ FIXTURE_SERVICE_ID: "different" }));
+    expect(await generate(p.config)).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("input live"),
+    });
+    await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: 4 }));
+    await Bun.write(
+      p.config,
+      input("file") + input("live", "openrpc-discover", "timeout_ms = 500") + output,
+    );
+    const timeoutStarted = performance.now();
+    expect(await generate(p.config)).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("timed out"),
+    });
+    expect(performance.now() - timeoutStarted).toBeLessThan(3000);
+    await Bun.write(p.config, input("live", "openrpc-discover") + output);
+    await Bun.write(join(p.dir, "fixture-env.json"), q({ invalidVersion: true }));
+    const invalidDiscovery = await generate(p.config);
+    expect(invalidDiscovery.exitCode, "discovery must reject an invalid result version").toBe(1);
+    expect(invalidDiscovery.stderr).toContain("input live");
+    expect(invalidDiscovery.stderr).toContain("/openrpc: openrpc version");
+    console.log(
+      `RECEIPT fixture-cli valid discovery envelope with invalid result: ${invalidDiscovery.stderr.trim()}`,
+    );
 
-test("AC-2 writes near-source output and a deterministic Lua bundle runnable directly and via require", async () => {
-  const p = await project();
-  const ids = Array.from({ length: 105 }, (_, i) => `a${String(i).padStart(3, "0")}`);
-  await Bun.write(
-    join(p.dir, "base.lua"),
-    `return { actions = {{
+    await Bun.write(p.config, input("file") + output);
+    await Bun.write(p.document, '{"openrpc":"1.5.0"}');
+    expect(await generate(p.config)).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining(p.document),
+    });
+  },
+  30000,
+);
+
+test.skipIf(luaToolSkip(REX_BIN))(
+  "AC-2 writes near-source output and a deterministic Lua bundle runnable directly and via require",
+  async () => {
+    const p = await project();
+    const ids = Array.from({ length: 105 }, (_, i) => `a${String(i).padStart(3, "0")}`);
+    await Bun.write(
+      join(p.dir, "base.lua"),
+      `return { actions = {{
   name = "base_health", title = "Base health",
   run = function() return "base from lua" end
 }} }
 `,
-  );
-  const near =
-    '[generates."client"]\ninputs = ["a000"]\npreset = "near-source"\npreset_config = { folder = "../lua" }\n';
-  const bundle =
-    '[generates."bundle.lua"]\npreset = "bundle"\npreset_config = { base_lua = "./base.lua" }\n';
-  const config =
-    ids
-      .toReversed()
-      .map((id) => input(id))
-      .join("") +
-    near +
-    bundle;
-  await Bun.write(p.config, config);
-  expect(await generate(p.config)).toMatchObject({ exitCode: 0, stderr: "" });
-  const bundlePath = join(p.dir, "bundle.lua");
-  const first = await Bun.file(bundlePath).text();
-  expect(first.match(/;\(function\(/g)?.length).toBe(106);
-  expect(first.indexOf('name = "a000_health"')).toBeLessThan(first.indexOf('name = "a104_health"'));
-  expect(await Bun.file(join(p.dir, "lua/a000.actions.lua")).exists()).toBe(true);
-  expect((await generate(p.config)).exitCode).toBe(0);
-  expect(await Bun.file(bundlePath).text()).toBe(first);
+    );
+    const near =
+      '[generates."client"]\ninputs = ["a000"]\npreset = "near-source"\npreset_config = { folder = "../lua" }\n';
+    const bundle =
+      '[generates."bundle.lua"]\npreset = "bundle"\npreset_config = { base_lua = "./base.lua" }\n';
+    const config =
+      ids
+        .toReversed()
+        .map((id) => input(id))
+        .join("") +
+      near +
+      bundle;
+    await Bun.write(p.config, config);
+    expect(await generate(p.config)).toMatchObject({ exitCode: 0, stderr: "" });
+    const bundlePath = join(p.dir, "bundle.lua");
+    const first = await Bun.file(bundlePath).text();
+    expect(first.match(/;\(function\(/g)?.length).toBe(106);
+    expect(first.indexOf('name = "a000_health"')).toBeLessThan(
+      first.indexOf('name = "a104_health"'),
+    );
+    expect(await Bun.file(join(p.dir, "lua/a000.actions.lua")).exists()).toBe(true);
+    expect((await generate(p.config)).exitCode).toBe(0);
+    expect(await Bun.file(bundlePath).text()).toBe(first);
 
-  const nearServer = await rex(join(p.dir, "lua/a000.actions.lua"), p.dir);
-  expect((await nearServer.doAction("a000_health")).exitCode).toBe(0);
-  await nearServer.stop();
-  servers.pop();
-  const direct = await rex(bundlePath, p.dir);
-  expect((await direct.doAction("a104_health")).exitCode).toBe(0);
-  expect((await direct.doAction("base_health")).stdout).toContain("base from lua");
-  await direct.stop();
-  servers.pop();
-  const requirePath = join(p.dir, "require.lua");
-  await Bun.write(
-    requirePath,
-    `package.path = ${q(join(p.dir, "?.lua"))} .. ";" .. package.path
+    const nearServer = await rex(join(p.dir, "lua/a000.actions.lua"), p.dir);
+    expect((await nearServer.doAction("a000_health")).exitCode).toBe(0);
+    await nearServer.stop();
+    servers.pop();
+    const direct = await rex(bundlePath, p.dir);
+    expect((await direct.doAction("a104_health")).exitCode).toBe(0);
+    expect((await direct.doAction("base_health")).stdout).toContain("base from lua");
+    await direct.stop();
+    servers.pop();
+    const requirePath = join(p.dir, "require.lua");
+    await Bun.write(
+      requirePath,
+      `package.path = ${q(join(p.dir, "?.lua"))} .. ";" .. package.path
 local first = require("bundle")
 local second = require("bundle")
 assert(first == second and #first.actions == 421)
 `,
-  );
-  const required = await rex(requirePath, p.dir);
-  expect((await required.doAction("a000_health")).exitCode).toBe(0);
-  expect(await readCallCount(p.count)).toBe(3);
-  console.log(
-    `RECEIPT isolated Rex socket=${required.socketPath} near-source, direct and double require fixture-cli health calls=3 IIFEs=106 bundle actions=421`,
-  );
+    );
+    const required = await rex(requirePath, p.dir);
+    expect((await required.doAction("a000_health")).exitCode).toBe(0);
+    expect(await readCallCount(p.count)).toBe(3);
+    console.log(
+      `RECEIPT isolated Rex socket=${required.socketPath} near-source, direct and double require fixture-cli health calls=3 IIFEs=106 bundle actions=421`,
+    );
 
-  const expansion = `${input("z")}${input("a")}
+    const expansion = `${input("z")}${input("a")}
 [generates."by-input"]
 preset = "per-input"
 [generates."by-group"]
 preset = "per-group"
 preset_config.groups = { z = ["z", "a"], a = ["a"] }
 `;
-  await Bun.write(p.config, expansion);
-  const expanded = await generate(p.config);
-  expect(expanded.exitCode).toBe(0);
-  expect(
-    JSON.parse(expanded.stdout).files.map((path: string) => path.slice(p.dir.length + 1)),
-  ).toEqual([
-    "by-group/a.actions.lua",
-    "by-group/z.actions.lua",
-    "by-input/a.actions.lua",
-    "by-input/z.actions.lua",
-  ]);
-  const grouped = await Bun.file(join(p.dir, "by-group/z.actions.lua")).text();
-  expect(grouped.indexOf('name = "a_health"')).toBeLessThan(grouped.indexOf('name = "z_health"'));
-  const other = await makeShortTempDir("cg-outside-");
-  dirs.push(other);
-  await symlink(other, join(p.dir, "redirect"));
-  await Bun.write(p.config, config.replace('folder = "../lua"', 'folder = "../redirect"'));
-  expect((await generate(p.config)).stderr).toContain("escapes output target");
-  expect(await readdir(other)).toEqual([]);
-  await Bun.write(p.config, config.replace('folder = "../lua"', 'folder = "../../escape"'));
-  expect((await generate(p.config)).stderr).toContain("escape");
+    await Bun.write(p.config, expansion);
+    const expanded = await generate(p.config);
+    expect(expanded.exitCode).toBe(0);
+    expect(
+      JSON.parse(expanded.stdout).files.map((path: string) => path.slice(p.dir.length + 1)),
+    ).toEqual([
+      "by-group/a.actions.lua",
+      "by-group/z.actions.lua",
+      "by-input/a.actions.lua",
+      "by-input/z.actions.lua",
+    ]);
+    const grouped = await Bun.file(join(p.dir, "by-group/z.actions.lua")).text();
+    expect(grouped.indexOf('name = "a_health"')).toBeLessThan(grouped.indexOf('name = "z_health"'));
+    const other = await makeShortTempDir("cg-outside-");
+    dirs.push(other);
+    await symlink(other, join(p.dir, "redirect"));
+    await Bun.write(p.config, config.replace('folder = "../lua"', 'folder = "../redirect"'));
+    expect((await generate(p.config)).stderr).toContain("escapes output target");
+    expect(await readdir(other)).toEqual([]);
+    await Bun.write(p.config, config.replace('folder = "../lua"', 'folder = "../../escape"'));
+    expect((await generate(p.config)).stderr).toContain("escape");
+    await Bun.write(
+      p.config,
+      config.replace(
+        "preset_config = { base_lua",
+        'plugins = [{ rex-lua = { prefix = "duplicate" } }]\npreset_config = { base_lua',
+      ),
+    );
+    expect((await generate(p.config)).stderr).toContain("Duplicate Rex action name");
+  },
+  30000,
+);
+
+// Observe launches after calling Bun's real spawn functions. The preload runs in
+// the generator and in the module CLI so executable resolution cannot hide a build.
+async function observeLaunches() {
+  const dir = await makeShortTempDir("cg-launches-");
+  dirs.push(dir);
+  const log = join(dir, "launches.jsonl");
+  const preload = join(dir, "observe-spawn.ts");
+  await Bun.write(log, "");
   await Bun.write(
-    p.config,
-    config.replace(
-      "preset_config = { base_lua",
-      'plugins = [{ rex-lua = { prefix = "duplicate" } }]\npreset_config = { base_lua',
-    ),
+    preload,
+    `
+import { appendFileSync, realpathSync } from "node:fs";
+const runtime = realpathSync(process.execPath);
+for (const api of ["spawn", "spawnSync"]) {
+  const launch = Bun[api];
+  Bun[api] = function (...args) {
+    const child = Reflect.apply(launch, Bun, args);
+    const argv = Array.isArray(args[0]) ? args[0] : args[0].cmd;
+    const executable = argv[0];
+    let path;
+    try { path = realpathSync(Bun.which(executable) ?? executable); } catch {}
+    const valueOptions = new Set(["-r", "--preload", "--cwd", "--config", "--env-file", "--define"]);
+    let index = 1;
+    while (argv[index]?.startsWith("-")) {
+      if (argv[index] === "--") { index++; break; }
+      index += valueOptions.has(argv[index]) ? 2 : 1;
+    }
+    const subcommand = argv[index];
+    const build = (path === runtime || /(?:^|\\/)bun(?:\\.exe)?$/.test(executable)) && subcommand === "build";
+    appendFileSync(${q(log)}, JSON.stringify({ argv, build }) + "\\n");
+    return child;
+  };
+}
+`,
   );
-  expect((await generate(p.config)).stderr).toContain("Duplicate Rex action name");
-}, 30000);
+  return {
+    preload,
+    async check(mode: string) {
+      const raw = (await Bun.file(log).text()).trim();
+      const launches = raw ? raw.split("\n").map((line) => JSON.parse(line)) : [];
+      expect(launches.length, `${mode} must record real process launches`).toBeGreaterThan(0);
+      expect(
+        launches.filter(({ build }) => build),
+        `${mode} launched bun build`,
+      ).toEqual([]);
+      console.log(
+        `RECEIPT ${mode} observed ${launches.length} subprocess launches and zero bun build launches`,
+      );
+      await Bun.write(log, "");
+    },
+  };
+}
 
 test("AC-3 check observes every module selector, detects drift and preserves clean files", async () => {
   const p = await project();
-  await mkdir(join(p.dir, "bin"));
-  const bunGuard = join(p.dir, "bin/bun");
-  await Bun.write(
-    bunGuard,
-    `#!/bin/sh
-if [ "$1" = "build" ]; then
-  touch ${q(join(p.dir, "unexpected-build"))}
-  exit 99
-fi
-exec ${q(process.execPath)} "$@"
-`,
-  );
-  await chmod(bunGuard, 0o700);
+  const trace = await observeLaunches();
+  const run = (...args: string[]) => runGenerator(p.config, ["--preload", trace.preload], args);
   const modulePath = join(p.dir, "module");
   const moduleEnv = join(p.dir, "fixture-env.json");
   await Bun.write(
@@ -290,13 +373,12 @@ await Bun.write(Bun.stdout, JSON.stringify({
     p.config,
     '[inputs.module]\nloader = "module"\ncommand = "./module"\nmodule_config.compile = true\n[generates."actions.lua"]\npreset = "bundle"\n',
   );
-  expect(await generate(p.config)).toMatchObject({ exitCode: 0, stderr: "" });
+  expect(await run()).toMatchObject({ exitCode: 0, stderr: "" });
+  await trace.check("generate");
   const out = join(p.dir, "actions.lua");
   const filesBefore = await readdir(p.dir, { recursive: true });
   expect(filesBefore.toSorted()).toEqual([
     "actions.lua",
-    "bin",
-    "bin/bun",
     "client",
     "client/doc.json",
     "fixture",
@@ -311,12 +393,12 @@ await Bun.write(Bun.stdout, JSON.stringify({
   const moduleOutput = Bun.file(join(p.dir, "module-output.ts"));
   const moduleHash = Bun.hash(await moduleOutput.text());
   const moduleMtime = moduleOutput.lastModified;
-  expect(await generate(p.config, "--check")).toMatchObject({ exitCode: 0, stderr: "" });
+  expect(await run("--check")).toMatchObject({ exitCode: 0, stderr: "" });
   expect(Bun.hash(await Bun.file(out).text())).toBe(hash);
   expect((await readdir(p.dir, { recursive: true })).toSorted()).toEqual(
     [...filesBefore, "discover.jsonl"].sort(),
   );
-  expect(await Bun.file(join(p.dir, "unexpected-build")).exists()).toBe(false);
+  await trace.check("--check");
   expect(Bun.file(out).lastModified).toBe(mtime);
   expect(Bun.hash(await moduleOutput.text())).toBe(moduleHash);
   expect(Bun.file(moduleOutput.name ?? "").lastModified).toBe(moduleMtime);
@@ -327,25 +409,66 @@ await Bun.write(Bun.stdout, JSON.stringify({
   expect(observed.map((line) => line.selector)).toEqual([["one"], ["two"]]);
   expect(observed.map((line) => line.env)).toEqual([[], []]);
   await Bun.write(out, "-- drift");
-  expect(await generate(p.config, "--check")).toMatchObject({
+  expect(await run("--check")).toMatchObject({
     exitCode: 1,
     stderr: expect.stringContaining(out),
   });
   await Bun.write(out, before);
   const generated = await moduleOutput.text();
   await Bun.write(moduleOutput, "// drift");
-  expect(await generate(p.config, "--check")).toMatchObject({
+  expect(await run("--check")).toMatchObject({
     exitCode: 1,
     stderr: expect.stringContaining("module-output.ts"),
   });
   await Bun.write(moduleOutput, generated);
   await Bun.write(moduleEnv, q({ FIXTURE_MISBEHAVE: "different-discover-doc" }));
-  expect(await generate(p.config, "--check")).toMatchObject({
+  expect(await run("--check")).toMatchObject({
     exitCode: 1,
     stderr: expect.stringContaining(p.document),
   });
   console.log(
     `RECEIPT fixture-cli selectors=one,two with empty env and unchanged filesystem hash=${hash} mtime=${mtime} path=${out}`,
+  );
+}, 30000);
+
+test("AC-3 real network module checks module-level and per-service URL refs while unset", async () => {
+  const p = await project();
+  const trace = await observeLaunches();
+  const moduleDir = join(REPO_ROOT, "packages/action-network-client-generator");
+  const source = `{ kind = "openapi", path = ${q(join(moduleDir, "test/fixtures/identity.openapi.json"))} }`;
+  const envNames = ["LOCAL_FIXTURE_URL", "LOCAL_SERVICE_URL"];
+  await Bun.write(
+    p.config,
+    `
+[inputs.network]
+loader = "module"
+command = ${q([process.execPath, "--preload", trace.preload, join(moduleDir, "src/cli.ts"), "module-run"])}
+[inputs.network.module_config]
+target = "./network"
+packaging = "bundled"
+compile = true
+url = { env = "${envNames[0]}" }
+[inputs.network.module_config.services.inherited]
+source = ${source}
+[inputs.network.module_config.services.override]
+source = ${source}
+url = { env = "${envNames[1]}" }
+[generates."actions.lua"]
+preset = "bundle"
+`,
+  );
+  const run = (...args: string[]) =>
+    runGenerator(p.config, ["--preload", trace.preload], args, envNames);
+  expect(await run()).toMatchObject({ exitCode: 0, stderr: "" });
+  await trace.check("network generate");
+  const lua = await Bun.file(join(p.dir, "actions.lua")).text();
+  for (const name of envNames) expect(lua).toContain(name);
+  expect(await run("--check")).toMatchObject({ exitCode: 0, stderr: "" });
+  await trace.check("network --check");
+  expect(await Bun.file(join(p.dir, "network/inherited.openrpc.json")).exists()).toBe(true);
+  expect(await Bun.file(join(p.dir, "network/override.openrpc.json")).exists()).toBe(true);
+  console.log(
+    `RECEIPT real network module generated and checked bundled selectors inherited and override with ${envNames.join(", ")} unset`,
   );
 }, 30000);
 

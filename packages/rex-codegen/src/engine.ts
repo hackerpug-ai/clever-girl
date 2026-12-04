@@ -86,6 +86,7 @@ async function loadModule(config: InputConfig, context: LoaderContext, check: bo
       ];
       return [
         ...refs.flatMap((ref) => [ref?.file_env, ref?.env]),
+        ...(typeof source?.url === "object" ? [source.url.env] : []),
         ...(source?.after_success ?? []).map((hook) =>
           hook.kind === "write_file_from_field" ? hook.to_file_env : hook.file_env,
         ),
