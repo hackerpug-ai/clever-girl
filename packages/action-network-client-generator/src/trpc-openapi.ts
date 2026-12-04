@@ -630,6 +630,7 @@ function mergeOpenApiParameters(
   operationParams: readonly unknown[],
   paramsBucket: Readonly<Record<string, unknown>> | undefined,
   opKey: string,
+  strippedHeaders: ReadonlySet<string>,
 ): MergedOpenApiParam[] {
   const merged: MergedOpenApiParam[] = [];
   const indexByKey = new Map<string, number>();
@@ -647,6 +648,9 @@ function mergeOpenApiParameters(
         resolved.in.length > 0
       ) {
         const paramIn = resolved.in;
+        if (paramIn === "header" && strippedHeaders.has(resolved.name.toLowerCase())) {
+          continue;
+        }
         const key = `${paramIn}:${paramIn === "header" ? resolved.name.toLowerCase() : resolved.name}`;
         if (seenInScope.has(key)) {
           const scopeLabel = origin === "path" ? "path-level" : "operation-level";
@@ -710,6 +714,7 @@ function isJsonMediaType(mediaKey: string): boolean {
  */
 export function unwrapTrpcOpenApiDocument(
   rawDocument: Record<string, unknown>,
+  strippedHeaders: ReadonlySet<string> = new Set(),
 ): UnwrappedTrpcOpenApiResult {
   const doc = structuredClone(rawDocument);
   const trpcOperations = new Set<string>();
@@ -811,6 +816,7 @@ export function unwrapTrpcOpenApiDocument(
           opParams,
           paramsBucket,
           opKey,
+          strippedHeaders,
         );
         if (verb === "get") {
           const siblingQueryOriginByName = new Map<string, "path" | "operation">();
