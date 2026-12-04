@@ -177,6 +177,36 @@ function buildRichFixtureOpenRpcDoc(): Record<string, unknown> {
               },
             },
           },
+          {
+            name: "choice",
+            description: "Discriminated object with branch-specific empty values.",
+            required: false,
+            schema: {
+              oneOf: [
+                {
+                  type: "object",
+                  properties: { kind: { const: "object" }, items: { type: "object" } },
+                  required: ["kind", "items"],
+                },
+                {
+                  type: "object",
+                  properties: { kind: { const: "array" }, items: { type: "array" } },
+                  required: ["kind", "items"],
+                },
+              ],
+            },
+          },
+          {
+            name: "tuple",
+            description: "Discriminated tuple with branch-specific empty values.",
+            required: false,
+            schema: {
+              anyOf: [
+                { type: "array", items: [{ const: "object" }, { type: "object" }] },
+                { type: "array", items: [{ const: "array" }, { type: "array" }] },
+              ],
+            },
+          },
         ],
         result: {
           name: "result",
@@ -742,6 +772,30 @@ describe("AC-2: Request encoding, null refusal, empty table schema disambiguatio
       },
     });
     expect(encEcho.argv).toEqual([]);
+
+    for (const [kind, items] of [
+      ["object", {}],
+      ["array", []],
+    ] as const) {
+      const choice = { items, kind };
+      const tuple = [kind, items];
+      const choiceRes = await rexUnb.doAction("unb_echo_request", { choice });
+      expect(choiceRes.exitCode, choiceRes.stderr).toBe(0);
+      const tupleRes = await rexUnb.doAction("unb_echo_request", { tuple });
+      expect(tupleRes.exitCode, tupleRes.stderr).toBe(0);
+      for (const [result, params] of [
+        [choiceRes, { choice }],
+        [tupleRes, { tuple }],
+      ] as const) {
+        const echo = JSON.parse(unwrapRexStringStdout(result.stdout)) as { rawStdin: string };
+        expect(echo.rawStdin).toBe(
+          `{"jsonrpc":"2.0","id":1,"method":"echo.request","params":${JSON.stringify(params)}}\n`,
+        );
+      }
+      console.log(
+        `AC-2 branch observation: ${kind} encoded as ${JSON.stringify(items)} in object and tuple`,
+      );
+    }
 
     // 3. Safe integer bounds: -(2^53-1) accepted, +2^53 and -2^53 refused in Lua BEFORE exec.
     const minSafeRes = await rexUnb.doAction("unb_echo_request", { count: -9007199254740991 });
