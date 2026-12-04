@@ -10,6 +10,7 @@ import {
   DEFAULT_USER_AGENT,
   type ResolvedServiceConfig,
   type ResolvedValueSource,
+  refusal,
   validateConfig,
 } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
@@ -211,6 +212,36 @@ function validateModuleInputs(input: BuildRexModuleInput):
   return { ok: true, bunPath, entryFile, bundleFile: `${input.name}.js` };
 }
 
+function withoutInlineAuthOptIn(raw: CleverGirlConfigInput): CleverGirlConfigInput {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    copy[key] = (raw as Record<string, unknown>)[key];
+  }
+  copy.allowInlineAuthValues = false;
+  return copy as unknown as CleverGirlConfigInput;
+}
+
+function collectResolvedInlineAuthIssues(
+  services: readonly ResolvedServiceConfig[],
+): ConfigRefusal[] {
+  const issues: ConfigRefusal[] = [];
+  for (const [serviceIndex, service] of services.entries()) {
+    if (service.auth?.kind === "value") {
+      issues.push(refusal("inline_auth_forbidden", `services[${serviceIndex}].auth`));
+    }
+    if (service.operationAuth !== undefined) {
+      for (const [opName, opAuth] of Object.entries(service.operationAuth)) {
+        if (opAuth !== null && opAuth.kind === "value") {
+          issues.push(
+            refusal("inline_auth_forbidden", `services[${serviceIndex}].operationAuth.${opName}`),
+          );
+        }
+      }
+    }
+  }
+  return issues;
+}
+
 function validateAndCollectServices(sources: readonly RexModuleSource[]):
   | { readonly ok: true; readonly entries: readonly ResolvedModuleEntry[] }
   | {
@@ -230,6 +261,27 @@ function validateAndCollectServices(sources: readonly RexModuleSource[]):
         error: "invalid_config",
         message: `Configuration at source[${sourceIndex}] was refused: ${detail}`,
         issues: validated.issues,
+      };
+    }
+    // Rex modules never embed literal bearer values, even when a config opts into
+    // `allowInlineAuthValues` for legacy `generate`.
+    const inlineIssues: ConfigRefusal[] = [];
+    if (validated.config.allowInlineAuthValues) {
+      const strictCheck = validateConfig(withoutInlineAuthOptIn(source.config));
+      if (!strictCheck.ok) {
+        inlineIssues.push(...strictCheck.issues);
+      }
+    }
+    if (inlineIssues.length === 0) {
+      inlineIssues.push(...collectResolvedInlineAuthIssues(validated.config.services));
+    }
+    if (inlineIssues.length > 0) {
+      const detail = inlineIssues.map((issue) => `${issue.code} at ${issue.field}`).join("; ");
+      return {
+        ok: false,
+        error: "invalid_config",
+        message: `Configuration at source[${sourceIndex}] was refused: ${detail}`,
+        issues: inlineIssues,
       };
     }
     for (const service of validated.config.services) {
@@ -289,10 +341,6 @@ function filterAndValidateActions(
       }
       seenGenerated.add(actionName);
 
-      if (excludeSet.has(actionName)) {
-        excludedOpNames.add(operation.name);
-        continue;
-      }
       if (reservedSet.has(actionName)) {
         return {
           ok: false,
@@ -310,6 +358,10 @@ function filterAndValidateActions(
           error: "invalid_action_name",
           message: `Action name ${actionName} is invalid or longer than ${MAX_ACTION_SEGMENT_LENGTH} characters (${actionName.length})`,
         };
+      }
+      if (excludeSet.has(actionName)) {
+        excludedOpNames.add(operation.name);
+        continue;
       }
       keptOps.push(operation);
       keptActions.push(actionName);

@@ -1005,6 +1005,274 @@ describe("Kamino Rex modules", () => {
     );
   }, 120_000);
 
+  test("Rex module AC-27: refuses inline bearer credentials even when allowInlineAuthValues is true", async () => {
+    const tmp = await makeTempDir("cg-mod-ac27-inline-optin-");
+    await Bun.write(path.join(tmp, "router.ts"), renderAlphaRouterSource());
+    const optInAuthSecret = makeRuntimeToken("optin-auth");
+    const optInOpSecret = makeRuntimeToken("optin-op");
+    const optInTopSecret = makeRuntimeToken("optin-top");
+
+    const inlineOptInConfig = {
+      mode: "bundled" as const,
+      url: "https://example.com/trpc",
+      allowInlineAuthValues: true,
+      services: [
+        {
+          uuid: makeUuidV4(),
+          name: "inlineopt",
+          auth: { value: optInAuthSecret },
+          module: "./router.ts",
+          exportName: "router",
+        },
+      ],
+    };
+    const cfgInlineOptInPath = path.join(tmp, "config-service-auth.ts");
+    await Bun.write(cfgInlineOptInPath, `export default ${JSON.stringify(inlineOptInConfig)};\n`);
+
+    const cliOutDir = path.join(tmp, "out-cli");
+    const cliRes = await runCmd([
+      "bun",
+      CLI_PATH,
+      "module",
+      "--name",
+      "fixture-actions",
+      "--config",
+      cfgInlineOptInPath,
+      "--out-dir",
+      cliOutDir,
+    ]);
+    expect({ exitCode: cliRes.exitCode, stdout: cliRes.stdout }).toEqual({
+      exitCode: 1,
+      stdout: "",
+    });
+    const cliParsed = JSON.parse(cliRes.stderr.trim()) as {
+      ok?: unknown;
+      error?: unknown;
+      message?: string;
+    };
+    expect(cliParsed.ok).toBe(false);
+    expect(cliParsed.error).toBe("invalid_config");
+    expect(cliParsed.message).toContain("inline_auth_forbidden");
+    expect(cliRes.stderr).not.toContain(optInAuthSecret);
+    expect(existsSync(cliOutDir)).toBe(false);
+
+    const apiServiceOut = path.join(tmp, "out-api-service");
+    const apiServiceRes = await buildRexModule({
+      name: "fixture-actions",
+      sources: [{ config: inlineOptInConfig, baseDir: tmp }],
+      outDir: apiServiceOut,
+    });
+    expect(apiServiceRes.ok).toBe(false);
+    if (!apiServiceRes.ok) {
+      expect(apiServiceRes.error).toBe("invalid_config");
+      expect(apiServiceRes.message).toContain("inline_auth_forbidden");
+      expect(JSON.stringify(apiServiceRes)).not.toContain(optInAuthSecret);
+    }
+    expect(existsSync(apiServiceOut)).toBe(false);
+
+    const inlineOptInOpConfig = {
+      mode: "bundled" as const,
+      url: "https://example.com/trpc",
+      allowInlineAuthValues: true,
+      services: [
+        {
+          uuid: makeUuidV4(),
+          name: "inlineop",
+          operationAuth: { ping: { value: optInOpSecret } },
+          module: "./router.ts",
+          exportName: "router",
+        },
+      ],
+    };
+    const apiOpOut = path.join(tmp, "out-api-op");
+    const apiOpRes = await buildRexModule({
+      name: "fixture-actions",
+      sources: [{ config: inlineOptInOpConfig, baseDir: tmp }],
+      outDir: apiOpOut,
+    });
+    expect(apiOpRes.ok).toBe(false);
+    if (!apiOpRes.ok) {
+      expect(apiOpRes.message).toContain("inline_auth_forbidden");
+      expect(JSON.stringify(apiOpRes)).not.toContain(optInOpSecret);
+    }
+    expect(existsSync(apiOpOut)).toBe(false);
+
+    const inlineOptInTopConfig = {
+      mode: "bundled" as const,
+      url: "https://example.com/trpc",
+      allowInlineAuthValues: true,
+      auth: { value: optInTopSecret },
+      services: [
+        {
+          uuid: makeUuidV4(),
+          name: "inlinetop",
+          auth: null,
+          module: "./router.ts",
+          exportName: "router",
+        },
+      ],
+    };
+    const apiTopOut = path.join(tmp, "out-api-top");
+    const apiTopRes = await buildRexModule({
+      name: "fixture-actions",
+      sources: [{ config: inlineOptInTopConfig, baseDir: tmp }],
+      outDir: apiTopOut,
+    });
+    expect(apiTopRes.ok).toBe(false);
+    if (!apiTopRes.ok) {
+      expect(apiTopRes.message).toContain("inline_auth_forbidden");
+      expect(JSON.stringify(apiTopRes)).not.toContain(optInTopSecret);
+    }
+    expect(existsSync(apiTopOut)).toBe(false);
+
+    console.log(
+      "AC-27 inline-opt-in observation: refused CLI+API service auth, operationAuth, and top-level auth with allowInlineAuthValues:true and 0 files written",
+    );
+  }, 60_000);
+
+  test("Rex module AC-27: refuses reserved and overlength generated actions even when excluded", async () => {
+    const fixture = await createThreeConfigsFixture("cg-mod-ac27-excl-order-");
+
+    // 1. Excluding a generated action that also appears in --reserve still refuses.
+    const reserveOutCli = path.join(fixture.rootDir, "refuse-reserve-excl-cli");
+    const reserveCliRes = await runCmd([
+      "bun",
+      CLI_PATH,
+      "module",
+      "--name",
+      "fixture-actions",
+      "--config",
+      fixture.configPaths[0],
+      "--config",
+      fixture.configPaths[1],
+      "--config",
+      fixture.configPaths[2],
+      "--exclude",
+      "identity_health",
+      "--exclude",
+      "identity_bind",
+      "--exclude",
+      "identity_close",
+      "--reserve",
+      "identity_close",
+      "--out-dir",
+      reserveOutCli,
+    ]);
+    expect({ exitCode: reserveCliRes.exitCode, stdout: reserveCliRes.stdout }).toEqual({
+      exitCode: 1,
+      stdout: "",
+    });
+    const reserveCliJson = JSON.parse(reserveCliRes.stderr.trim()) as {
+      ok?: unknown;
+      error?: unknown;
+      message?: string;
+    };
+    expect(reserveCliJson.ok).toBe(false);
+    expect(reserveCliJson.error).toBe("reserved_action_conflict");
+    expect(reserveCliJson.message).toContain("identity_close");
+    expect(existsSync(reserveOutCli)).toBe(false);
+
+    const reserveOutApi = path.join(fixture.rootDir, "refuse-reserve-excl-api");
+    const reserveApiRes = await buildRexModule({
+      name: "fixture-actions",
+      sources: fixture.configs,
+      outDir: reserveOutApi,
+      exclude: ["identity_health", "identity_bind", "identity_close"],
+      reserved: ["identity_close"],
+    });
+    expect(reserveApiRes.ok).toBe(false);
+    if (!reserveApiRes.ok) {
+      expect(reserveApiRes.error).toBe("reserved_action_conflict");
+      expect(reserveApiRes.message).toContain("identity_close");
+    }
+    expect(existsSync(reserveOutApi)).toBe(false);
+
+    // 2. Excluding overlength (> 64 char) generated actions while leaving a valid action still refuses.
+    const dirLongMixed = path.join(fixture.rootDir, "svc-long-mixed");
+    await mkdir(dirLongMixed, { recursive: true });
+    const longMixedPrefix = "p".repeat(40);
+    const longMixedOp1 = "q".repeat(30);
+    const longMixedOp2 = "r".repeat(30);
+    const expectedLongMixed1 = `${longMixedPrefix}_${longMixedOp1}`;
+    const expectedLongMixed2 = `${longMixedPrefix}_${longMixedOp2}`;
+    await Bun.write(
+      path.join(dirLongMixed, "router.ts"),
+      [
+        `import { initTRPC } from ${JSON.stringify(TRPC_SERVER_IMPORT)};`,
+        `import { z } from ${JSON.stringify(ZOD_IMPORT)};`,
+        "const t = initTRPC.create({ isDev: false });",
+        "export const router = t.router({",
+        "  ok: t.procedure.input(z.object({})).query(() => ({ ok: true })),",
+        `  ${longMixedOp1}: t.procedure.input(z.object({})).query(() => ({ ok: true })),`,
+        `  ${longMixedOp2}: t.procedure.input(z.object({})).query(() => ({ ok: true })),`,
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const longMixedConfig = {
+      mode: "bundled" as const,
+      url: "https://example.com/trpc",
+      services: [
+        {
+          uuid: makeUuidV4(),
+          name: longMixedPrefix,
+          module: "./router.ts",
+          exportName: "router",
+        },
+      ],
+    };
+    const cfgLongMixedPath = path.join(dirLongMixed, "config.ts");
+    await Bun.write(cfgLongMixedPath, `export default ${JSON.stringify(longMixedConfig)};\n`);
+
+    const longOutCli = path.join(fixture.rootDir, "refuse-long-excl-cli");
+    const longCliRes = await runCmd([
+      "bun",
+      CLI_PATH,
+      "module",
+      "--name",
+      "fixture-actions",
+      "--config",
+      cfgLongMixedPath,
+      "--exclude",
+      expectedLongMixed1,
+      "--exclude",
+      expectedLongMixed2,
+      "--out-dir",
+      longOutCli,
+    ]);
+    expect({ exitCode: longCliRes.exitCode, stdout: longCliRes.stdout }).toEqual({
+      exitCode: 1,
+      stdout: "",
+    });
+    const longCliJson = JSON.parse(longCliRes.stderr.trim()) as {
+      ok?: unknown;
+      error?: unknown;
+      message?: string;
+    };
+    expect(longCliJson.ok).toBe(false);
+    expect(longCliJson.error).toBe("invalid_action_name");
+    expect(longCliJson.message).toContain(expectedLongMixed1);
+    expect(existsSync(longOutCli)).toBe(false);
+
+    const longOutApi = path.join(fixture.rootDir, "refuse-long-excl-api");
+    const longApiRes = await buildRexModule({
+      name: "fixture-actions",
+      sources: [{ config: longMixedConfig, baseDir: dirLongMixed }],
+      outDir: longOutApi,
+      exclude: [expectedLongMixed1, expectedLongMixed2],
+    });
+    expect(longApiRes.ok).toBe(false);
+    if (!longApiRes.ok) {
+      expect(longApiRes.error).toBe("invalid_action_name");
+      expect(longApiRes.message).toContain(expectedLongMixed1);
+    }
+    expect(existsSync(longOutApi)).toBe(false);
+
+    console.log(
+      `AC-27 exclude-order observation: refused reserve+exclude (identity_close) and overlength+exclude (${expectedLongMixed1.length} chars) via CLI+API with 0 files written`,
+    );
+  }, 60_000);
+
   test("Rex module AC-28: loads and runs in pinned Rex with Kamino module layout and environment isolation", async () => {
     if (luaToolSkip(REX_BIN)) return;
     if (REX_BIN === null) throw new Error("rex binary required for AC-28");
