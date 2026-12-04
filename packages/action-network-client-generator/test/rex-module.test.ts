@@ -1737,7 +1737,7 @@ describe("Kamino Rex modules", () => {
     expect(checkWithReadme.exitCode).toBe(0);
     await Bun.file(readmePath).delete();
 
-    // Save originals so we restore between the 5 drift scenarios.
+    // Save originals so we restore between the 6 drift scenarios.
     const origFiles = new Map<string, Uint8Array>();
     for (const fileName of ["manifest.json", "fixture-actions.lua", "fixture-actions.js"]) {
       origFiles.set(fileName, await Bun.file(path.join(outA, fileName)).bytes());
@@ -1782,19 +1782,19 @@ describe("Kamino Rex modules", () => {
     await assertDrift("extra-stale-js", ["stale.js"]);
     await Bun.file(stalePath).delete();
 
-    // Missing file detection (writes nothing).
+    // Drift 5: missing file detection (writes nothing).
     const origManifest = origFiles.get("manifest.json");
     if (origManifest === undefined) throw new Error("Missing original manifest.json");
     await Bun.file(path.join(outA, "manifest.json")).delete();
     await assertDrift("missing-manifest", ["manifest.json"]);
     await Bun.write(path.join(outA, "manifest.json"), origManifest);
 
-    // Drift 5: router input schema changed without rebuilding -> both .lua and .js drift.
+    // Drift 6: router input schema changed without rebuilding -> both .lua and .js drift.
     await Bun.write(setA.routerPaths.alpha, renderAlphaRouterSource(true));
     await assertDrift("schema-change", ["fixture-actions.lua", "fixture-actions.js"]);
 
     console.log(
-      `AC-29 observation: equalSha256=${JSON.stringify(snapA)} cleanCheckExit=0 driftCases=5`,
+      `AC-29 observation: equalSha256=${JSON.stringify(snapA)} cleanCheckExit=0 driftCases=6`,
     );
   }, 120_000);
 });

@@ -26,7 +26,8 @@ import type { RuntimeProgramSpec, RuntimeServiceSpec } from "./runtime-cli.ts";
  * The module rules and caps mirror Kamino's exports (`REX_MODULE_NAME`,
  * `REX_MODULE_ENTRY`, `REX_MODULE_MAX_ACTIONS`, `REX_FILE_MAX_BYTES`,
  * `REX_FOLDER_MAX_BYTES`). All three files are assembled and validated in memory
- * before anything is written to disk.
+ * before any of them is written to outDir (bundling uses a temporary entry file
+ * under os.tmpdir(), removed afterwards).
  */
 
 export const DEFAULT_KAMINO_BUN_PATH = "/usr/local/libexec/kamino-bun/bun";
@@ -102,7 +103,8 @@ function isManagedModuleFile(name: string): boolean {
 
 /**
  * Lists every `.lua`, `.js`, `.mjs` or `.json` file under `outDir` whose relative
- * POSIX path is not in `expectedRelativePaths`, sorted by code point.
+ * POSIX path is not in `expectedRelativePaths`, sorted by UTF-16 code unit
+ * (JavaScript string `<`).
  */
 export async function findExtraManagedModuleFiles(
   outDir: string,
@@ -269,7 +271,7 @@ function validateAndCollectServices(sources: readonly RexModuleSource[]):
       return refusedSource(sourceIndex, validated.issues);
     }
     // Rex modules never embed literal bearer values, even when a config opts into
-    // `allowInlineAuthValues` for legacy `generate`.
+    // `allowInlineAuthValues` for `generate`.
     const inlineIssues: ConfigRefusal[] = [];
     if (validated.config.allowInlineAuthValues) {
       const strictCheck = validateConfig(withoutInlineAuthOptIn(source.config));
