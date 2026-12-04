@@ -360,14 +360,14 @@ describe("AC-8: Draft-07 result validation for --calls via Ajv 8.20.0", () => {
             {
               name: "bind-404",
               method: "bind",
-              params: { role: "worker", roleVersion: "abcdef1", project: "__missing__" },
+              params: { role: "worker", roleVersion: "abcdef1", project: "missing-project" },
               expect: "error",
               expectCode: 404,
             },
             {
               name: "bind-undeclared-418",
               method: "bind",
-              params: { role: "worker", roleVersion: "abcdef1", project: "__undeclared__" },
+              params: { role: "worker", roleVersion: "abcdef1", project: "undeclared-project" },
               expect: "error",
               expectCode: 418,
             },
@@ -1331,4 +1331,216 @@ describe("AC-8: Draft-07 result validation for --calls via Ajv 8.20.0", () => {
       `AC-8 dependency observation: packages/rex-codegen/package.json dependencies.ajv=${pkg.dependencies?.ajv} dependencies.zod=${pkg.dependencies?.zod} z.fromJSONSchema-refs=0`,
     );
   });
+
+  test("refuses unresolved percent-encoded $ref via T1 reader before probes run (ask-18)", async () => {
+    const tmp = await createTempDir("rcg-conf-pct-unresolved-");
+    const doc = makeHealthDoc(
+      { $ref: "#/components/schemas/Health%52eply" },
+      "Unresolved percent-encoded ref against plain HealthReply.",
+      {
+        HealthReply: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+        },
+      },
+    );
+    const run = await runConformanceWithDoc(tmp, "pct-unresolved", doc, [
+      { name: "health-pct", method: "health", params: {}, expect: "ok" },
+    ]);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.report.ok).toBe(false);
+    expect(run.report.probes).toEqual([]);
+    expect(run.report.calls).toEqual([]);
+    expect(run.stderr).toContain("unresolved_ref");
+    expect(run.stderr).toContain("#/components/schemas/Health%52eply");
+    expect(
+      run.report.failures.some(
+        (f) => f.includes("unresolved_ref") && f.includes("#/components/schemas/Health%52eply"),
+      ),
+    ).toBe(true);
+
+    console.log(
+      `AC-8 percent-ref unresolved observation: exit=${run.exitCode} probes=${run.report.probes.length} calls=${run.report.calls.length} failure=unresolved_ref`,
+    );
+  }, 30_000);
+
+  test("refuses direct literal-% component $ref as schema_error before Ajv compiles, even beside decoded HealthReply (ask-18)", async () => {
+    const tmp = await createTempDir("rcg-conf-pct-direct-");
+    const doc = makeHealthDoc(
+      { $ref: "#/components/schemas/Health%52eply" },
+      "Direct literal-% component ref beside decoded HealthReply.",
+      {
+        "Health%52eply": {
+          type: "object",
+          properties: { ok: { type: "string" } },
+          required: ["ok"],
+        },
+        HealthReply: {},
+      },
+    );
+    const run = await runConformanceWithDoc(tmp, "pct-direct", doc, [
+      { name: "health-pct", method: "health", params: {}, expect: "ok" },
+    ]);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.report.ok).toBe(false);
+    expect(run.report.probes.length).toBe(21);
+    expect(run.report.probes.every((p) => p.ok)).toBe(true);
+    expect(run.report.calls.length).toBe(1);
+    expect(run.report.calls[0]?.name).toBe("health-pct");
+    expect(run.report.calls[0]?.method).toBe("health");
+    expect(run.report.calls[0]?.ok).toBe(false);
+    expect(run.report.calls[0]?.outcome).toBe("schema_error");
+    expect(run.report.calls[0]?.detail).toContain("health");
+    expect(run.report.calls[0]?.detail).toContain("#/components/schemas/Health%52eply");
+
+    console.log(
+      `AC-8 percent-ref direct observation: exit=${run.exitCode} probes=${run.report.probes.length}/21 outcome=${run.report.calls[0]?.outcome}`,
+    );
+  }, 30_000);
+
+  test("refuses transitive Wrap literal-% component $ref and data-keyword $ref as schema_error while recording all probes and other calls (ask-18)", async () => {
+    const tmp = await createTempDir("rcg-conf-pct-wrap-");
+
+    // 1. Transitive ref: result -> Wrap -> Health%52eply beside HealthReply: {}.
+    const wrapDoc = makeHealthDoc(
+      { $ref: "#/components/schemas/Wrap" },
+      "Transitive literal-% component ref via Wrap beside decoded HealthReply.",
+      {
+        Wrap: { $ref: "#/components/schemas/Health%52eply" },
+        "Health%52eply": {
+          type: "object",
+          properties: { ok: { type: "string" } },
+          required: ["ok"],
+        },
+        HealthReply: {},
+      },
+    );
+    const wrapRun = await runConformanceWithDoc(tmp, "pct-wrap", wrapDoc, [
+      { name: "health-pct", method: "health", params: {}, expect: "ok" },
+    ]);
+
+    expect(wrapRun.exitCode).toBe(1);
+    expect(wrapRun.report.ok).toBe(false);
+    expect(wrapRun.report.probes.length).toBe(21);
+    expect(wrapRun.report.probes.every((p) => p.ok)).toBe(true);
+    expect(wrapRun.report.calls.length).toBe(1);
+    expect(wrapRun.report.calls[0]?.name).toBe("health-pct");
+    expect(wrapRun.report.calls[0]?.method).toBe("health");
+    expect(wrapRun.report.calls[0]?.ok).toBe(false);
+    expect(wrapRun.report.calls[0]?.outcome).toBe("schema_error");
+    expect(wrapRun.report.calls[0]?.detail).toContain("health");
+    expect(wrapRun.report.calls[0]?.detail).toContain("#/components/schemas/Health%52eply");
+
+    // 2. Multi-call isolation: when health holds a direct '%' ref and a sibling method does not,
+    // all 21 probes and both calls are recorded, the sibling passes, and health gets schema_error.
+    const multiDoc = {
+      openrpc: "1.4.1",
+      info: {
+        title: "MultiCallPercentDoc",
+        description: "One method with direct literal-% ref beside one plain method.",
+        version: "1.0.0",
+      },
+      methods: [
+        {
+          name: "health",
+          summary: "Health",
+          description: "Health with literal-% ref.",
+          paramStructure: "by-name",
+          "x-rex-mutating": false,
+          params: [],
+          result: {
+            name: "result",
+            description: "Health reply.",
+            schema: { $ref: "#/components/schemas/Health%52eply" },
+          },
+        },
+        {
+          name: "preflight.check",
+          summary: "Preflight check",
+          description: "Plain echo method.",
+          paramStructure: "by-name",
+          "x-rex-mutating": false,
+          params: [],
+          result: {
+            name: "result",
+            description: "Echo reply.",
+            schema: {
+              type: "object",
+              properties: { ok: { type: "boolean" }, received: { type: "object" } },
+              required: ["ok", "received"],
+            },
+          },
+        },
+      ],
+      components: {
+        schemas: {
+          "Health%52eply": {
+            type: "object",
+            properties: { ok: { type: "string" } },
+            required: ["ok"],
+          },
+          HealthReply: {},
+        },
+      },
+    };
+    const multiRun = await runConformanceWithDoc(tmp, "pct-multi", multiDoc, [
+      { name: "health-pct", method: "health", params: {}, expect: "ok" },
+      { name: "sibling-ok", method: "preflight.check", params: {}, expect: "ok" },
+    ]);
+
+    expect(multiRun.exitCode).toBe(1);
+    expect(multiRun.report.ok).toBe(false);
+    expect(multiRun.report.probes.length).toBe(21);
+    expect(multiRun.report.calls.length).toBe(2);
+    expect(multiRun.report.calls[0]?.ok).toBe(false);
+    expect(multiRun.report.calls[0]?.outcome).toBe("schema_error");
+    expect(multiRun.report.calls[0]?.detail).toContain("health");
+    expect(multiRun.report.calls[0]?.detail).toContain("#/components/schemas/Health%52eply");
+    expect(multiRun.report.calls[1]?.name).toBe("sibling-ok");
+    expect(multiRun.report.calls[1]?.ok).toBe(true);
+    expect(multiRun.report.calls[1]?.outcome).toBe("result");
+
+    // 3. Fail-closed data keyword check: a string "$ref" holding '%' under const/default is refused
+    // as schema_error without copying any reply canary value.
+    const canary = "CANARY_PCT_SCHEMA_ERR_7a2e";
+    const constRefDoc = makePreflightDoc(
+      [{ name: "secret", schema: { type: "string" }, required: true }],
+      {
+        type: "object",
+        properties: {
+          secret: { type: "string" },
+          meta: { const: { $ref: "100%" } },
+        },
+        required: ["secret"],
+      },
+      "Fail-closed $ref string holding % inside const data.",
+    );
+    const constRefRun = await runConformanceWithDoc(tmp, "pct-const-data", constRefDoc, [
+      {
+        name: "const-pct-ref",
+        method: "preflight.check",
+        params: { secret: canary },
+        expect: "ok",
+      },
+    ]);
+
+    expect(constRefRun.exitCode).toBe(1);
+    expect(constRefRun.report.ok).toBe(false);
+    expect(constRefRun.report.probes.length).toBe(21);
+    expect(constRefRun.report.calls.length).toBe(1);
+    expect(constRefRun.report.calls[0]?.ok).toBe(false);
+    expect(constRefRun.report.calls[0]?.outcome).toBe("schema_error");
+    expect(constRefRun.report.calls[0]?.detail).toContain("preflight.check");
+    expect(constRefRun.report.calls[0]?.detail).toContain("100%");
+    expect(constRefRun.reportText).not.toContain(canary);
+    expect(constRefRun.stdout).not.toContain(canary);
+    expect(constRefRun.stderr).not.toContain(canary);
+
+    console.log(
+      `AC-8 percent-ref wrap/multi/const observation: wrap=schema_error(probes=21) multi=[schema_error,ok] const-data=schema_error(canary=0)`,
+    );
+  }, 60_000);
 });

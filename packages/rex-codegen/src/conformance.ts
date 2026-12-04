@@ -306,6 +306,41 @@ function normalizeComponentSchemas(
   return out;
 }
 
+/**
+ * Recursively walks a JSON value looking for any own `"$ref"` member whose string value
+ * holds `'%'` (including data under `const`, `enum`, `default`, and `examples`, failing closed).
+ * T1's reader resolves `$ref` literally without percent-decoding, whereas Ajv percent-decodes
+ * URI fragments per RFC 6901 §6, so any `'%'` ref must be refused before Ajv ever sees it.
+ */
+function findPercentRef(value: unknown, visited = new Set<object>()): string | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  if (visited.has(value)) {
+    return undefined;
+  }
+  visited.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findPercentRef(item, visited);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  if (Object.hasOwn(record, "$ref")) {
+    const refVal = record.$ref;
+    if (typeof refVal === "string" && refVal.includes("%")) {
+      return refVal;
+    }
+  }
+  for (const key of Object.keys(record)) {
+    const found = findPercentRef(record[key], visited);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 function createDraft07Ajv(): Ajv {
   const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: true });
   // Replace Ajv's fast-deep-equal-backed keywords with own-property/null-prototype-safe
@@ -802,6 +837,7 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
     resolvedDocument.methods.map((m) => [m.name, m]),
   );
   const ajv = createDraft07Ajv();
+  const componentPercentRef = findPercentRef(resolvedDocument.components?.schemas);
   const normalizedComponentSchemas = normalizeComponentSchemas(
     resolvedDocument.components?.schemas,
   );
@@ -873,20 +909,28 @@ export async function runConformance(options: ConformanceOptions): Promise<Confo
       if (check.hasResult) {
         let validatorEntry = compiledResultValidators.get(spec.method);
         if (validatorEntry === undefined) {
-          try {
-            const validate = ajv.compile({
-              allOf: [preserveProtoKeywordsInSchema(methodDef.result.schema)],
-              components: {
-                schemas: normalizedComponentSchemas,
-              },
-            });
-            validatorEntry = { ok: true, validate };
-          } catch (err) {
-            const reason = err instanceof Error ? err.message : String(err);
+          const percentRef = findPercentRef(methodDef.result.schema) ?? componentPercentRef;
+          if (percentRef !== undefined) {
             validatorEntry = {
               ok: false,
-              detail: `result schema compilation failed for method "${spec.method}": ${reason}`,
+              detail: `result schema for method "${spec.method}" cannot be compiled because $ref "${percentRef}" contains '%' (refs are resolved literally)`,
             };
+          } else {
+            try {
+              const validate = ajv.compile({
+                allOf: [preserveProtoKeywordsInSchema(methodDef.result.schema)],
+                components: {
+                  schemas: normalizedComponentSchemas,
+                },
+              });
+              validatorEntry = { ok: true, validate };
+            } catch (err) {
+              const reason = err instanceof Error ? err.message : String(err);
+              validatorEntry = {
+                ok: false,
+                detail: `result schema compilation failed for method "${spec.method}": ${reason}`,
+              };
+            }
           }
           compiledResultValidators.set(spec.method, validatorEntry);
         }

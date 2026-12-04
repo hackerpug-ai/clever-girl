@@ -1102,7 +1102,7 @@ async function runJsonRpcMode(): Promise<never> {
     return writeStdoutAndExit(out.payload, out.exitCode);
   }
   if (method === "bind") {
-    if (paramsObj.project === "__missing__") {
+    if (paramsObj.project === "missing-project" || paramsObj.project === "__missing__") {
       const out = formatJsonRpcResponse(
         id,
         { error: { code: 404, message: "Project not found" } },
@@ -1110,7 +1110,7 @@ async function runJsonRpcMode(): Promise<never> {
       );
       return writeStdoutAndExit(out.payload, out.exitCode);
     }
-    if (paramsObj.project === "__undeclared__") {
+    if (paramsObj.project === "undeclared-project" || paramsObj.project === "__undeclared__") {
       const out = formatJsonRpcResponse(
         id,
         { error: { code: 418, message: "Undeclared HTTP status" } },
