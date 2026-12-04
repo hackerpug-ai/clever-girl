@@ -403,14 +403,14 @@ function filterAndValidateActions(
   return { ok: true, prepared, actions: keptActions };
 }
 
-async function bundleRuntimeModule(
+export async function bundleRuntimeModule(
   spec: RuntimeProgramSpec,
   moduleName: string,
+  runtimeModulePath: string = fileURLToPath(import.meta.resolve("./runtime-cli.ts")),
 ): Promise<
   | { readonly ok: true; readonly bytes: Uint8Array }
   | { readonly ok: false; readonly error: string; readonly message: string }
 > {
-  const runtimeModulePath = fileURLToPath(import.meta.resolve("./runtime-cli.ts"));
   const entrySource = renderRuntimeEntry(spec, runtimeModulePath, moduleName);
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "cg-rex-module-"));
   try {
