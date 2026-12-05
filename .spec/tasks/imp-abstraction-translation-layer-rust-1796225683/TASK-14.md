@@ -878,3 +878,28 @@ Probed 2026-12-04 on an export of trunk 7c4f2dc (`git archive`), then `bun insta
 - **Test file** (instruction 3). On the candidate: 3 pass, 0 fail in about 4.6 s, and the same with `--timeout 1 -t "AC-"`. On the start tree: `-t "AC-1"` gave 2 fail (the Rex test on `"rpc_code": -32092`, the engine test on `Unknown property "method_env_ref_groups"`), and `-t "AC-2"` gave 1 fail at `Unknown option '--release'`. Before its input had `timeout_ms = 120000`, one start-tree run of the engine test failed instead at the module's 10 s default deadline, the first launch of a freshly written script on a busy host.
 - **Controls** (instruction 5), each on a disposable copy of the candidate, each exit 1 at the point instruction 5 names: per-method groups dropped (identity_bind `rpc_code: -32092`), applied service-wide (identity_health `exit=1`, `http=[]`), release not sent (`--release exit=0 dist=[]`), compile through PATH (`child exited unsuccessfully or timed out`), and release always sent (plain generate wrote `dist/identity`).
 - **Gates.** On the candidate with the production change only: `bun run lint`, `bun run typecheck` and `REX_AUTOSTART=0 bun test` (158 pass, 0 fail, 11 files) all exited 0. With the test file added, all five AGENTS.md gates exited 0: `bun install --frozen-lockfile`, `bun run lint`, `bun run typecheck`, `REX_AUTOSTART=0 bun test` (161 pass, 0 fail, 12 files) and `bash scripts/check-workflows.sh`.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-14",
+  "commit_sha": "9b60a9811edbb83fd8d5b29e53e5e8e28a0a18ed",
+  "done": "Generated Rex actions check their own method’s credentials before launching the CLI, and explicit release generation compiles enabled network binaries with the module’s Bun executable. For U-TASK-14-1, AC-2 now asserts the exact release/watch diagnostic and compares project entries, file hashes, and metadata before and after the rejected command. Both acceptance checks passed twice and with a 1 ms default timeout. All five repository gates passed with 161 tests and zero failures.",
+  "deviations": [
+    "The method-group parser preserves every own JSON key so the engine can reject unknown keys. The end-to-end test checks that case in both modes and adds both subprocess caps to its deadline.",
+    "An intermediate test fixture encoded the prototype key as a JavaScript object literal and lost it before serialization. The committed fixture parses the JSON text before serializing the response, and the clean candidate and parser control verify the repair.",
+    "Cycle 2 changed only the AC-2 test. The original start-state RED receipts are retained, and both acceptance checks have fresh receipts for the new commit."
+  ],
+  "concerns": [],
+  "findings": [
+    "The planned Zod record silently discarded the own __proto__ key, and the extra control in implementer-cycle-1/controls/ac-1-drop-prototype-key.log reproduces the generator accepting the invalid response.",
+    "The five planned negative controls are in implementer-cycle-1/controls/, the repeat and 1 ms timeout runs and affected regressions are in implementer-cycle-1/green/, and the five repository gates are in implementer-cycle-1/green/root-gates.log.",
+    "The frozen install cloned packages from Bun’s install cache as recorded in implementer-cycle-1/setup.log. Release tests compiled fresh binaries in temporary directories.",
+    "The diagnostic mutation failed at the exact stderr assertion in implementer-cycle-2/controls/ac-2-watch-message-final.log, and the unexpected-write mutation failed at the project comparison in implementer-cycle-2/controls/ac-2-watch-write.log.",
+    "Both focused rechecks, the 1 ms timeout runs, and the fresh five-gate run are recorded under implementer-cycle-2/green/."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
