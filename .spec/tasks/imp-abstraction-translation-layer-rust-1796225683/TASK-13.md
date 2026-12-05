@@ -211,6 +211,7 @@ For the pinned decisions D1-D19 and T6's full text, read the binding scope named
     "verification_service": "bun test 1.4.2 running the committed network-module.test.ts: real module-run, emitted CLI, Biome, bun build --compile, T2 conformance, mkfifo and nested bun test child processes, loopback Hono, tRPC and Bun.serve servers, and the real filesystem",
     "negative_control": {
      "would_fail_if": [
+      "the five assertions AC-2 adds are omitted (the start state): the assertion-count check `n=$(grep -c 'expect(' packages/action-network-client-generator/test/network-module.test.ts); echo \"expect_lines=$n\"; test \"$n\" -eq 339` prints `expect_lines=334` and exits 1",
       "an existing case or assertion is removed, skipped or weakened to make the run pass: `git diff --numstat` shows a deleted line other than the 16 closings, or `grep -c 'expect('` prints less than 339",
       "a child cap or HTTP deadline is changed (for example invokeEmittedCli's 15_000 default or AC-7's 3_000): a deleted line outside the 16 closings",
       "a test name is changed: TASK-06's or TASK-12's filters select a different number of tests",
@@ -228,9 +229,11 @@ For the pinned decisions D1-D19 and T6's full text, read the binding scope named
       "start_ref": "reproduction",
       "action": {
        "steps": [
-        "run `bun test packages/action-network-client-generator/test/network-module.test.ts -t \"AC-|TASK-12\"` on the unchanged file and keep the log as the baseline (15 pass on a quiet host; a failure at 5000 ms is the defect itself and is kept as evidence)",
+        "run `bun test packages/action-network-client-generator/test/network-module.test.ts -t \"AC-|TASK-12\"` on the unchanged file and keep the log as the regression baseline, which is not the RED (15 pass on a quiet host; a failure at 5000 ms is the defect itself and is kept as evidence)",
+        "on the unchanged file, whose `shasum -a 256` prints `b9a8524b21da4b67872953c28e314e1502d91fe3a57ae4db0c16ae1250db9556`, run AC-3's assertion-count check `n=$(grep -c 'expect(' packages/action-network-client-generator/test/network-module.test.ts); echo \"expect_lines=$n\"; test \"$n\" -eq 339` and keep the log: watch it print `expect_lines=334` and exit 1, because the five assertions AC-2 adds are absent; this is the RED",
         "make the changes of agent instruction 4 and run `biome check --write` on the file",
         "run `bun test packages/action-network-client-generator/test/network-module.test.ts -t \"AC-|TASK-12\"` on the clean candidate, twice; then TASK-06's filters `bun test packages/action-network-client-generator/test/network-module.test.ts -t \"AC-1\"` to `-t \"AC-8\"`; then TASK-12's filters `-t \"TASK-12 script mode\"`, `-t \"TASK-12 binary hash\"` and `-t \"TASK-12 multipleOf\"`",
+        "run the same assertion-count check on the clean candidate: it prints `expect_lines=339` and exits 0",
         "run `git diff --numstat a760825 -- packages/action-network-client-generator/test/network-module.test.ts`, `git diff -U0 a760825 -- packages/action-network-client-generator/test/network-module.test.ts | grep '^-[^-]'`, `git diff --name-only $(git merge-base HEAD improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust) HEAD`, `grep -c 'expect(' packages/action-network-client-generator/test/network-module.test.ts` and `grep -cE '\\.(skip|todo|only|if|skipIf|failing)\\(|^\\s+return;$' packages/action-network-client-generator/test/network-module.test.ts`"
        ]
       },
@@ -239,12 +242,14 @@ For the pinned decisions D1-D19 and T6's full text, read the binding scope named
         "`bun test packages/action-network-client-generator/test/network-module.test.ts -t \"AC-|TASK-12\"` exits 0 with `15 pass` and `0 fail`, twice",
         "TASK-06's filters print `Ran 3 tests` (AC-1), `Ran 2 tests` (AC-5) and `Ran 1 test` for the other six; TASK-12's print `Ran 1 test`, `Ran 2 tests` and `Ran 1 test`; each shows `0 fail`",
         "`git diff --numstat a760825` reports 16 deleted lines for the file, and the deleted lines are 11 `-  });`, 3 `-  }, 180_000);`, 1 `-  }, 120_000);` and 1 `-});`",
-        "`grep -c 'expect('` prints 339 and the skip grep prints 0"
+        "`grep -c 'expect('` prints 339 and the skip grep prints 0",
+        "the RED log, run on the unchanged file (sha256 `b9a8524b21da4b67872953c28e314e1502d91fe3a57ae4db0c16ae1250db9556`), prints `expect_lines=334` and records `EXIT_CODE=1`; the same check on the clean candidate prints `expect_lines=339` and exits 0"
        ],
        "must_not_observe": [
         "a deleted line other than the 16 closings (an edited case, assertion or cap)",
         "a file other than network-module.test.ts in `git diff --name-only $(git merge-base HEAD improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust) HEAD` (this task's own changes touch nothing else)",
-        "`grep -c 'expect('` printing less than 339"
+        "`grep -c 'expect('` printing less than 339",
+        "an AC-3 RED log that exits 0, such as the passing start-tree baseline offered as the RED (F-TASK-13-1)"
        ]
       }
      }
@@ -302,7 +307,8 @@ Per the Supreme Rule: this task is complete only when each AC is verified agains
 3. RED logs, on the unchanged file:
    - AC-1: `bun test packages/action-network-client-generator/test/network-module.test.ts --timeout 1 -t "AC-|TASK-12"` exits 1 with at least 11 fail. All 11 TASK-06 tests fail, each with `this test timed out after 1ms` or `a beforeEach/afterEach hook timed out for this test`. TASK-12's tests may also fail through the hook; how many depends on how fast the hook runs.
    - AC-2: `grep -c 'AC-7 phase' packages/action-network-client-generator/test/network-module.test.ts` prints 0. On a start-tree copy with the slow-first-launch mutation, `bun test packages/action-network-client-generator/test/network-module.test.ts -t "AC-7"` exits 1 at `FIFO/file check hung for missing`, with a received value of 2600 or more.
-   - AC-3: `bun test packages/action-network-client-generator/test/network-module.test.ts -t "AC-|TASK-12"` is the baseline. On a quiet host it gives 15 pass. If it fails at 5000 ms, keep that log too: it is the defect itself.
+   - AC-3: its RED is the assertion-count check, run on the unchanged file: `n=$(grep -c 'expect(' packages/action-network-client-generator/test/network-module.test.ts); echo "expect_lines=$n"; test "$n" -eq 339` prints `expect_lines=334` and exits 1, because the five assertions AC-2 adds are absent. Before the check, the log records `shasum -a 256 packages/action-network-client-generator/test/network-module.test.ts`, which prints `b9a8524b21da4b67872953c28e314e1502d91fe3a57ae4db0c16ae1250db9556`. In AC-3's proof row, `red` names this log. The ordinary run `bun test packages/action-network-client-generator/test/network-module.test.ts -t "AC-|TASK-12"` stays the regression baseline, and it is not the RED. On a quiet host it gives 15 pass. If it fails at 5000 ms, keep that log too: it is the defect itself.
+   - If the candidate is already committed (as 202f1fd is), rebuild the start file in the task worktree for AC-3's RED: run `git checkout a760825 -- packages/action-network-client-generator/test/network-module.test.ts`, then write the RED log. Its `git status --porcelain` lists the file as modified, and `git diff --stat a760825 -- packages/action-network-client-generator/test/network-module.test.ts` prints nothing. Then run `git checkout HEAD -- packages/action-network-client-generator/test/network-module.test.ts` and confirm `git status --porcelain` prints nothing. Never commit the start file.
 4. Make the change. Edit only network-module.test.ts. Change no existing line except the 16 closing lines.
    - Directly above `afterEach(async () => {` (start line 39), insert:
 
@@ -369,7 +375,7 @@ Per the Supreme Rule: this task is complete only when each AC is verified agains
 5. GREEN logs, on the clean candidate commit, each verify run twice:
    - AC-1: `bun test packages/action-network-client-generator/test/network-module.test.ts --timeout 1 -t "AC-|TASK-12"` exits 0 with 15 pass. Then the two deadline controls on candidate copies: put back `  });` as AC-8's closing line (exit 1, AC-8 `timed out after 1ms`), and on a second copy put back the hook's `});` (exit 1, a hook timeout).
    - AC-2: `bun test packages/action-network-client-generator/test/network-module.test.ts -t "AC-7"` exits 0 with 1 pass and the 8 `AC-7 phase:` lines AC-2 lists. Then the two controls on candidate copies: the slow-first-launch mutation (exit 0, discover `elapsed_ms` 2600 or more) and the FIFO mutation (exit 1 at `FIFO/file check hung for FIFO`, after `AC-7 phase: discover exit=0` and `AC-7 phase: FIFO exit=137`).
-   - AC-3: `bun test packages/action-network-client-generator/test/network-module.test.ts -t "AC-|TASK-12"` exits 0 with 15 pass; TASK-06's filters `-t "AC-1"` to `-t "AC-8"` and TASK-12's three filters give the counts AC-3 lists; and the diff and grep checks of AC-3's last step.
+   - AC-3: `bun test packages/action-network-client-generator/test/network-module.test.ts -t "AC-|TASK-12"` exits 0 with 15 pass; TASK-06's filters `-t "AC-1"` to `-t "AC-8"` and TASK-12's three filters give the counts AC-3 lists; the diff and grep checks of AC-3's last step; and instruction 3's assertion-count check, which prints `expect_lines=339` and exits 0.
 6. To recount a test's children (only if instruction 1 found a changed base): on a disposable copy, make `runCmd` append `options.timeoutMs ?? 60_000` and `argv.slice(0, 3)` to a log file after each child exits, and run that test alone with its `-t` filter. The sum of the logged caps plus 30_000 is its deadline. Never commit the instrumentation.
 7. Run the root run of `## Verification posture` last, and attach it.
 8. Do not edit any task file, SPRINT.md, or any file outside `> Files:`.
@@ -384,6 +390,7 @@ Per the Supreme Rule: this task is complete only when each AC is verified agains
 6. TASK-12.md: `## Risks` (the 180_000 and 120_000 deadlines) and its `## Handoff` concerns (the first-child timeout in TASK-06's AC-4 filter).
 7. Bun's `node_modules/.bun/bun-types@1.4.5/node_modules/bun-types/test.d.ts`: `HookOptions` (line 314) and `afterEach` (line 381), which take a timeout in ms as their last argument.
 8. AGENTS.md (root): `## Verification gates`.
+9. `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-13/cycle-1.verdict.json`: finding F-TASK-13-1, the passing AC-3 RED that `## Amendments` (ask-35) resolves; and `cycle-3.blocked.json` beside it, whose proposal ask-35 adopts.
 
 ## Coding standards
 
@@ -424,3 +431,29 @@ Authorized by ask-34 (kind revise), from TASK-13's cycle-1 blocked report (`.kb-
 - If the driver merges the trunk into the task branch before review, the merge base moves to the merged trunk commit. The trunk's own changes drop out and only this task's changes remain. That trunk will hold at least this amendment's planning commit, which changes TASK-13.md.
 - The start commit b0135a8 as the left side would list that merged TASK-13.md change and fail again.
 - The implementer's `git diff --name-only HEAD^ HEAD` checks only the last commit. It misses earlier commits of the task, and on a merge commit it lists what the trunk brought in.
+
+### 2026-12-04: give AC-3 a real start-state RED (ask-35, review finding F-TASK-13-1)
+
+Authorized by ask-35 (kind revise), from TASK-13's cycle-3 blocked report (`.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-13/cycle-3.blocked.json`, sha256 `56a77768c3cf11656b55013df92c249f27baa118ad300a246fa8bf0dcdd011a8`), its decision (item `TASK-13:blocked:3:scope_impact:0:56a77768c3cf11656b55013df92c249f27baa118ad300a246fa8bf0dcdd011a8`, `blocked-decision-c3.json`, sha256 `a6149dc8dd2d55b7fc50c3431f799aece5824ff8dd9567de5f835c862fd1f82d`) and the cycle-1 review (`cycle-1.verdict.json`, sha256 `d1bcbd2a67e2252ec93a1a823dc8979d11d847c51e14f22f6e8c7d48e3df5d46`). The review passed all three checks on candidate 202f1fd, and each of its own mutations was caught. It failed AC-3 only on its proof row: the RED log recorded the start-tree baseline with 15 pass and exit 0. AC-3's first step and agent instruction 3 named that passing run as the RED, while the contract declares no RED exemption. The contract and the review rule disagreed.
+
+**The shape chosen: the implementer's.** AC-3's RED is its existing assertion-count check, written as a command that can fail: `n=$(grep -c 'expect(' packages/action-network-client-generator/test/network-module.test.ts); echo "expect_lines=$n"; test "$n" -eq 339`. On the start file it prints `expect_lines=334` and exits 1, because the five assertions AC-2 adds are absent. On the candidate it prints `expect_lines=339` and exits 0. Probed 2026-12-04 on the file's bytes at a760825 (sha256 `b9a8524b21da4b67872953c28e314e1502d91fe3a57ae4db0c16ae1250db9556`) and at 202f1fd (sha256 `0cf4a937a799f5f25e221fee18d27675b385c0488c32ddd1b0fadef2601d9ded`), taken with `git show`: 334 and exit 1, then 339 and exit 0. The ordinary run is still logged on the start file, as the regression baseline, but it is no longer the RED.
+
+Why this one:
+
+- It fails on the start file on any host, for a reason that is AC-3's own end state (339 assertion lines), and the same command passes on the candidate. A reviewer checks it by reading two numbers and two exit codes.
+- Exact equality also catches a trade: removing one existing assertion while adding the five gives 338.
+- Candidate 202f1fd needs no code change.
+
+Why not the alternatives:
+
+- `verification_policy.requires_red_evidence: false` applies to the whole task in the contract format, so it would also drop the RED that AC-1 and AC-2 need (the same reason as ask-22 for TASK-10). A real RED needs no exemption, so `verification_policy` stays absent.
+- AC-3's verify on a start-tree copy with the slow-first-launch mutation would fail, because its filter selects AC-7, but at AC-7's `missing` case, which is AC-2's RED again. Whether other tests also cross 5,000 ms there depends on host load. It adds no new evidence, so it was not probed.
+
+What changed:
+
+- **AC-3 scenario.** Step 1 names the ordinary run as the regression baseline, not the RED. A new step 2 is the RED above. A new step 5 runs the same check on the candidate. A new first `would_fail_if` names the start state. A new `must_observe` gives the RED's and the candidate's numbers and exit codes. A new `must_not_observe` refuses an AC-3 RED that exits 0.
+- **Agent instruction 3.** AC-3's line names the RED and says `red` in the proof row points at it. A new line says how to rebuild the start file in the task worktree when the candidate is already committed, as TASK-10 did after ask-22.
+- **Agent instruction 5.** AC-3's GREEN line adds the count check.
+- **Reading list.** Item 9 names F-TASK-13-1 and the cycle-3 blocked report.
+
+Not changed: the objective, AC-1 to AC-3 and their text, every verify command, the Test Criteria, the fixtures, the write_allowed path, the AGENT line, the dependencies on TASK-06 and TASK-12, the scenarios of AC-1 and AC-2 and their RED, and every existing AC-3 check: the regression baseline, the numstat and `-U0` checks on a760825, the merge-base scope check, the `grep -c 'expect('` line and the skip grep. The cycle-2 GREEN logs and the review's mutation logs stay valid. Only AC-3's RED log is new. It replaces the passing log in AC-3's proof row.
