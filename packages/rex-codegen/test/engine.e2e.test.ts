@@ -13,6 +13,7 @@ import {
   REPO_ROOT,
   REX_BIN,
   readCallCount,
+  requireRexBin,
   runCmd,
   startIsolatedRex,
 } from "./helpers.ts";
@@ -352,7 +353,17 @@ return {actions = {{name = 'base_health', description = description}}}
   );
 });
 
-async function customActionBundle() {
+async function sha256(path: string) {
+  return new Bun.CryptoHasher("sha256").update(await Bun.file(path).bytes()).digest("hex");
+}
+
+async function customActionBundle(
+  options: {
+    extraRegistration?: "direct" | "pcall";
+    extraDeclaration?: boolean;
+    second?: string;
+  } = {},
+) {
   const p = await project();
   const base = join(p.dir, "base.lua");
   const bundle = join(p.dir, "actions.lua");
@@ -364,27 +375,44 @@ async function customActionBundle() {
     input("live") +
       `[generates."actions.lua"]
 preset = "bundle"
-plugins = ["custom-actions"]
+plugins = ${q(["custom-actions", ...(options.second === undefined ? [] : ["second-plugin"])])}
 preset_config.base_lua = "base.lua"
 [hooks]
 before_all_write = ${q([process.execPath, hook])}
 `,
   );
   const generator = createGenerator();
+  const extra =
+    '{ name = "review_" .. "extra", title = "Extra", run = function() return "extra" end }';
+  const extraCall =
+    options.extraRegistration === "pcall" ? `pcall(register, ${extra})` : `register(${extra})`;
   generator.registerPlugin({
     name: "custom-actions",
     generate: () => ({
-      prepend: `-- rex.action({ name = "base_health" })
-local note = [=[rex.action({ name = "base_health" })]=]
-rex.action { name = [=[review_prepend]=], title = "Prepend", run = function() return note end }`,
-      content: `rex-- comment between tokens
-.action({ name = "review\\95health", title = "Custom health", run = function()
-  local data = {name = "base_health"}
-  return "custom action"
-end })`,
-      append: `rex["action"]({ run = function() return "append" end; ["name"] = 'review_append'; title = 'Append' })`,
+      actions: [
+        "review_prepend",
+        "review_health",
+        "review_append",
+        ...(options.extraDeclaration ? ["review_ghost"] : []),
+      ],
+      prepend: `rex.action { name = "review_prepend", title = "Prepend", run = function() return "prepend" end };`,
+      content: `(rex.action)({ name = "review_health", title = "Health", run = function() return "health" end })`,
+      append: `local register = rex.action
+register({ name = "review_append", title = "Append", run = function() return "append" end })
+${options.extraRegistration ? extraCall : ""}
+`,
     }),
   });
+  if (options.second !== undefined) {
+    const declared = options.second;
+    generator.registerPlugin({
+      name: "second-plugin",
+      generate: () => ({
+        actions: [declared],
+        content: `rex.action { name = ${q(declared)}, title = "Second", run = function() return "second" end }`,
+      }),
+    });
+  }
   const writeBase = (name: string) =>
     Bun.write(
       base,
@@ -393,7 +421,7 @@ end })`,
   return { ...p, base, bundle, generator, marker, writeBase };
 }
 
-test("AC-2 rejects registered plugin collisions in every output section", async () => {
+test("AC-2 rejects declared plugin collisions in every output section", async () => {
   const p = await customActionBundle();
   const rejection = (name: string, check: boolean) =>
     expect(p.generator.generate(p.config, { check })).rejects.toThrow(
@@ -411,34 +439,102 @@ test("AC-2 rejects registered plugin collisions in every output section", async 
   expect(await Bun.file(p.marker).text()).toBe("ran");
   await Bun.file(p.marker).delete();
   await p.generator.generate(p.config, { check: true });
-  const contents = await Bun.file(p.bundle).text();
+  const hash = await sha256(p.bundle);
   const mtime = Bun.file(p.bundle).lastModified;
   for (const name of ["review_prepend", "review_health", "review_append"]) {
     await p.writeBase(name);
     await rejection(name, false);
     await rejection(name, true);
-    expect(await Bun.file(p.bundle).text()).toBe(contents);
+    expect(await sha256(p.bundle)).toBe(hash);
     expect(Bun.file(p.bundle).lastModified).toBe(mtime);
     expect(await Bun.file(p.marker).exists()).toBe(false);
   }
   console.log(
-    `RECEIPT custom plugin prepend/content/append collisions preserved ${p.bundle} at mtime=${mtime} and did not run the hook`,
+    `RECEIPT custom plugin prepend/content/append collisions preserved ${p.bundle} at sha256=${hash} mtime=${mtime} and did not run the hook`,
   );
 });
 
+test("AC-2 refuses duplicate and malformed declarations before touching output", async () => {
+  for (const [second, error] of [
+    [
+      "review_health",
+      /Duplicate Rex action name "review_health".*input live.*custom-actions.*input live.*second-plugin/,
+    ],
+    ["", /second-plugin.*actions/],
+  ] as const) {
+    const p = await customActionBundle({ second });
+    await p.writeBase("base_health");
+    for (const check of [false, true]) {
+      await expect(p.generator.generate(p.config, { check })).rejects.toThrow(error);
+      expect(await Bun.file(p.bundle).exists()).toBe(false);
+      expect(await Bun.file(p.marker).exists()).toBe(false);
+    }
+    console.log(
+      `RECEIPT both modes refused second-plugin declaration ${q(second)} with no bundle or hook marker at ${p.dir}`,
+    );
+  }
+});
+
+test("AC-2 compares declarations to Lua decimal escapes as UTF-8 bytes", async () => {
+  const p = await customActionBundle({ second: "review_é" });
+  await Bun.write(p.base, String.raw`return { actions = {{ name = "review_\195\169" }} }`);
+  for (const check of [false, true]) {
+    await expect(p.generator.generate(p.config, { check })).rejects.toThrow(
+      `Duplicate Rex action name "review_é" from ${p.base}`,
+    );
+    expect(await Bun.file(p.bundle).exists()).toBe(false);
+    expect(await Bun.file(p.marker).exists()).toBe(false);
+  }
+  console.log(`RECEIPT both modes refused review_é from Lua byte escapes in ${p.base}`);
+});
+
 test.skipIf(luaToolSkip(REX_BIN))(
-  "AC-2 runs the noncolliding registered action in isolated Rex",
+  "AC-2 runs declared registrations and the base action in isolated Rex",
   async () => {
     const p = await customActionBundle();
     await p.writeBase("base_health");
     await p.generator.generate(p.config);
     const server = await rex(p.bundle, p.dir);
-    const result = await server.doAction("review_health");
-    expect(result.exitCode, result.stderr + server.getLogs()).toBe(0);
-    expect(result.stdout).toContain("custom action");
-    console.log(
-      `RECEIPT isolated Rex socket=${server.socketPath} ran review_health and returned ${result.stdout.trim()}`,
-    );
+    for (const [name, value] of [
+      ["review_prepend", "prepend"],
+      ["review_health", "health"],
+      ["review_append", "append"],
+      ["base_health", "base"],
+    ] as const) {
+      const result = await server.doAction(name);
+      expect(result.exitCode, result.stderr + server.getLogs()).toBe(0);
+      expect(result.stdout.trim()).toBe(q(value));
+      console.log(
+        `RECEIPT isolated Rex socket=${server.socketPath} ran ${name} and returned ${result.stdout.trim()}`,
+      );
+    }
+  },
+);
+
+test.skipIf(luaToolSkip(REX_BIN))(
+  "AC-2 Rex config check refuses undeclared and unregistered action names",
+  async () => {
+    for (const [options, diagnostic] of [
+      [{ extraRegistration: "direct" }, "Undeclared Rex action name: review_extra"],
+      [{ extraRegistration: "pcall" }, "Undeclared Rex action name: review_extra"],
+      [{ extraDeclaration: true }, "Declared Rex action name not registered: review_ghost"],
+    ] as const) {
+      const p = await customActionBundle(options);
+      await p.writeBase("base_health");
+      await p.generator.generate(p.config);
+      const home = join(p.dir, "home");
+      await mkdir(home);
+      const cmd = [requireRexBin(), "--autostart=false", "config", "check", p.bundle];
+      const result = await runCmd(cmd, {
+        env: { ...process.env, HOME: home, REX_AUTOSTART: "0" },
+      });
+      const output = result.stdout + result.stderr;
+      expect(result.exitCode, output).toBe(1);
+      expect(output).toContain(diagnostic);
+      console.log(
+        `RECEIPT HOME=${home} REX_AUTOSTART=0 ${cmd.join(" ")} exited ${result.exitCode}\n${output.trim()}`,
+      );
+    }
   },
 );
 
@@ -661,19 +757,23 @@ type OwnedLaunch = {
   executable: string;
   args: readonly string[];
   bunScript?: true;
+  command?: string;
 };
 
 function classifyLaunch(launch: Launch, allowed: readonly OwnedLaunch[]) {
   if (!isAbsolute(launch.path) || launch.call === "fork" || launch.call === "vfork") return;
-  if (launch.argv[0] !== launch.path) return;
   const [, first, script, ...args] = launch.argv;
   if (launch.path === process.execPath && first === "--no-env-file") {
+    if (launch.argv[0] !== process.execPath) return;
     return allowed.find(
       (entry) => entry.bunScript && script === entry.executable && Bun.deepEquals(args, entry.args),
     )?.kind;
   }
   return allowed.find(
-    (entry) => entry.executable === launch.path && Bun.deepEquals(launch.argv.slice(1), entry.args),
+    (entry) =>
+      entry.executable === launch.path &&
+      launch.argv[0] === (entry.command ?? entry.executable) &&
+      Bun.deepEquals(launch.argv.slice(1), entry.args),
   )?.kind;
 }
 
@@ -747,6 +847,31 @@ after_all_write = ["./hook", "after"]
       }),
     );
 
+    const catPath = Bun.which("cat", { cwd: p.dir });
+    if (catPath === null) throw new Error("cat executable not found on PATH");
+    const reply = join(p.dir, "discover-reply.jsonl");
+    const catConfig = join(p.dir, "cat.toml");
+    await Bun.write(
+      reply,
+      `${q({ jsonrpc: "2.0", id: 1, result: await Bun.file(p.document).json() })}\n`,
+    );
+    await Bun.write(
+      catConfig,
+      `[inputs.bare]
+loader = "openrpc-discover"
+command = "cat"
+argv_prefix = [${q(reply)}]
+[generates."cat.lua"]
+preset = "bundle"
+`,
+    );
+    const cat: OwnedLaunch = {
+      kind: "bare",
+      executable: catPath,
+      command: "cat",
+      args: [reply],
+    };
+
     const controls = [
       ["PATH bun", 'Bun.spawnSync(["bun", "build", "--help"], { stdout: "ignore" })'],
       [
@@ -759,7 +884,7 @@ after_all_write = ["./hook", "after"]
     for (const check of [false, true]) {
       const mode = check ? "--check" : "generate";
       const allowed = [...base, ...(check ? checkOnly : [generateOnly])];
-      const run = async (preload?: string) => {
+      const run = async (preload?: string, config = p.config, owned = allowed) => {
         const tmpDir = await makeShortTempDir("cg-engine-tmp-");
         dirs.push(tmpDir);
         const traceFile = join(traceDir, "engine.trace");
@@ -772,7 +897,7 @@ after_all_write = ["./hook", "after"]
             cli,
             "generate",
             "--config",
-            p.config,
+            config,
             ...(check ? ["--check"] : []),
           ],
           {
@@ -799,7 +924,7 @@ after_all_write = ["./hook", "after"]
         expect(JSON.parse(stdout).pid).toBe(child.pid);
         const launches = await readEngineLaunches(traceFile, child.pid);
         expect(launches.length, `${mode} trace for engine pid ${child.pid}`).toBeGreaterThan(0);
-        const kinds = launches.map((launch) => classifyLaunch(launch, allowed));
+        const kinds = launches.map((launch) => classifyLaunch(launch, owned));
         const forbidden = launches.filter((_, i) => kinds[i] === undefined);
         return { pid: child.pid, launches, kinds, forbidden, tmpDir };
       };
@@ -842,6 +967,20 @@ after_all_write = ["./hook", "after"]
         );
       }
       if (!check) await Bun.file(marker).delete();
+      const bare = await run(undefined, catConfig, [cat]);
+      expect(bare.launches).toHaveLength(1);
+      const [launch] = bare.launches;
+      if (!launch) throw new Error("Missing cat launch");
+      expect(launch.path).toBe(cat.executable);
+      expect(launch.argv).toEqual(["cat", reply]);
+      expect(bare.forbidden).toEqual([]);
+      const rewritten = { ...launch, argv: [launch.path, ...launch.argv.slice(1)] };
+      expect(classifyLaunch(rewritten, [cat])).toBeUndefined();
+      console.log(
+        `RECEIPT ${mode} engine pid=${bare.pid} cat trace=${q(launch)}; rewritten argv[0] forbidden`,
+      );
+      await expectNoBinaries(p.dir);
+      await expectNoBinaries(bare.tmpDir);
     }
   },
   60000,

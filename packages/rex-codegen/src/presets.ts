@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { GeneratorConfig, OutputConfig } from "./config.ts";
+import { luaString } from "./plugins/rex-lua/escape.ts";
 
 export type OutputJob = {
   path: string;
@@ -115,12 +116,28 @@ const luaEscapes: Readonly<Record<string, string>> = {
   v: "\v",
 };
 
-function decodeLuaQuotedString(token: string): string {
-  return token.slice(1, -1).replace(/\\(\d{1,3}|\r\n|\n\r|[\s\S])/g, (_, escaped: string) => {
-    if (/^\d/.test(escaped)) return String.fromCharCode(Number(escaped));
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function decodeLuaQuotedString(token: string): string | undefined {
+  // Lua decimal escapes write one byte, including when several form one UTF-8 character.
+  const encoded = Buffer.from(token.slice(1, -1)).toString("latin1");
+  let valid = true;
+  const bytes = encoded.replace(/\\(\d{1,3}|\r\n|\n\r|[\s\S])/g, (_, escaped: string) => {
+    if (/^\d/.test(escaped)) {
+      const byte = Number(escaped);
+      if (byte > 255) valid = false;
+      return String.fromCharCode(byte);
+    }
     if (escaped.startsWith("\r") || escaped.startsWith("\n")) return "\n";
     return luaEscapes[escaped] ?? escaped;
   });
+  if (!valid) return;
+  try {
+    return utf8.decode(Buffer.from(bytes, "latin1"));
+  } catch {
+    // A non-UTF-8 Lua name cannot match a plugin declaration encoded by luaString.
+    return undefined;
+  }
 }
 
 type LuaToken = { text: string; stringValue?: string };
@@ -134,7 +151,8 @@ function* luaTokens(source: string): Iterable<LuaToken> {
     if (longString !== undefined) {
       yield { text, stringValue: longString.replace(/\r\n|\n\r|\r/g, "\n").replace(/^\n/, "") };
     } else if (text.startsWith('"') || text.startsWith("'")) {
-      yield { text, stringValue: decodeLuaQuotedString(text) };
+      const stringValue = decodeLuaQuotedString(text);
+      yield stringValue === undefined ? { text } : { text, stringValue };
     } else {
       yield { text };
     }
@@ -153,77 +171,9 @@ export function* baseActionNames(source: string): Iterable<string> {
   }
 }
 
-const nestedLua = new Map([
-  ["{", "}"],
-  ["(", ")"],
-  ["[", "]"],
-  ["function", "end"],
-  ["if", "end"],
-  ["do", "end"],
-  ["repeat", "until"],
-]);
-const fieldSeparators = new Set([",", ";"]);
+type BundlePart = { lua: string; actions: readonly string[] };
 
-function literalKeyEnd(tokens: readonly LuaToken[], start: number, key: string): number {
-  return tokens[start]?.text === "[" &&
-    tokens[start + 1]?.stringValue === key &&
-    tokens[start + 2]?.text === "]"
-    ? start + 3
-    : start;
-}
-
-function readActionTable(tokens: readonly LuaToken[], table: number) {
-  const nested: string[] = [];
-  let name: string | undefined;
-  for (let i = table + 1; i < tokens.length; i++) {
-    const text = tokens[i]?.text ?? "";
-    const previous = tokens[i - 1]?.text ?? "";
-    if (nested.length === 0) {
-      if (text === "}") return { name, end: i };
-      if (previous === "{" || fieldSeparators.has(previous)) {
-        const equals = text === "name" ? i + 1 : literalKeyEnd(tokens, i, "name");
-        if (tokens[equals]?.text === "=") {
-          const end = tokens[equals + 2]?.text ?? "";
-          name =
-            end === "}" || fieldSeparators.has(end) ? tokens[equals + 1]?.stringValue : undefined;
-        }
-      }
-    }
-    const close = nestedLua.get(text);
-    if (close !== undefined) nested.push(close);
-    else if (text === nested.at(-1)) nested.pop();
-  }
-}
-
-export function* emittedActionNames(source: string): Iterable<string> {
-  const tokens = [...luaTokens(source)];
-  for (const [i, token] of tokens.entries()) {
-    const previous = tokens[i - 1]?.text;
-    if (token.text !== "rex" || previous === "." || previous === ":") continue;
-    const property = i + 1;
-    let table =
-      tokens[property]?.text === "." && tokens[property + 1]?.text === "action"
-        ? property + 2
-        : literalKeyEnd(tokens, property, "action");
-    if (table === property) continue;
-    // Lua accepts a table argument both with and without call parentheses.
-    const argument = table;
-    while (tokens[table]?.text === "(") table++;
-    if (tokens[table]?.text !== "{") continue;
-    const action = readActionTable(tokens, table);
-    if (action?.name === undefined) continue;
-    const parentheses = table - argument;
-    if (parentheses > 0) {
-      const closing = tokens.slice(action.end + 1, action.end + parentheses + 1);
-      const last = closing.at(-1)?.text;
-      if (closing.length !== parentheses || (last !== ")" && last !== ",")) continue;
-      if (closing.slice(0, -1).some(({ text }) => text !== ")")) continue;
-    }
-    yield action.name;
-  }
-}
-
-export function wrapBundle(parts: readonly string[], baseLua?: string): string {
+export function wrapBundle(parts: readonly BundlePart[], baseLua?: string): string {
   const base =
     baseLua === undefined
       ? []
@@ -242,13 +192,41 @@ export function wrapBundle(parts: readonly string[], baseLua?: string): string {
   return [
     "local actions, seen = {}, {}",
     "local runtime = rex",
-    "local rex = setmetatable({ action = function(action)",
+    "local function add_action(action)",
     '  assert(not seen[action.name], "Duplicate Rex action name: " .. action.name)',
     "  seen[action.name] = action",
     "  actions[#actions + 1] = action",
-    "end }, { __index = runtime })",
+    "end",
+    "local rex = setmetatable({ action = add_action }, { __index = runtime })",
+    "local function input_rex(names)",
+    "  local registered, violation = {}, nil",
+    "  for _, name in ipairs(names) do registered[name] = false end",
+    "  local proxy = setmetatable({ action = function(action)",
+    "    local name = action.name",
+    "    if registered[name] == nil then",
+    '      violation = violation or ("Undeclared Rex action name: " .. tostring(name))',
+    "      error(violation, 2)",
+    "    end",
+    "    add_action(action)",
+    "    registered[name] = true",
+    "  end }, { __index = runtime })",
+    "  return proxy, function()",
+    "    assert(not violation, violation)",
+    "    for _, name in ipairs(names) do",
+    '      assert(registered[name], "Declared Rex action name not registered: " .. name)',
+    "    end",
+    "  end",
+    "end",
     ...base,
-    ...parts.map(scopedLua),
+    ...parts.map(({ lua, actions }) =>
+      [
+        "do",
+        `local rex, verify = input_rex({${actions.map(luaString).join(", ")}})`,
+        scopedLua(lua),
+        "verify()",
+        "end",
+      ].join("\n"),
+    ),
     "for _, action in ipairs(actions) do runtime.action(action) end",
     "return { actions = actions }",
     "",

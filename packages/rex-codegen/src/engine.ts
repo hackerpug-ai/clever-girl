@@ -18,13 +18,7 @@ import {
   parseModuleResponse,
 } from "./module-protocol.ts";
 import { normalizeActionName } from "./plugins/rex-lua/index.ts";
-import {
-  baseActionNames,
-  emittedActionNames,
-  expandOutputs,
-  type OutputJob,
-  wrapBundle,
-} from "./presets.ts";
+import { baseActionNames, expandOutputs, type OutputJob, wrapBundle } from "./presets.ts";
 import {
   combinePluginOutputs,
   createDefaultRegistry,
@@ -47,6 +41,7 @@ type RunOptions = {
   cache?: ReadonlyMap<string, LoadedInput>;
   onInput?: (input: GenerationSummary["inputs"][number]) => void;
 };
+const actionDeclarations = z.array(z.string().min(1));
 const luaOptions = z.strictObject({
   prefix: z.string().optional(),
   prefixes: z.record(z.string(), z.string()).optional(),
@@ -186,7 +181,10 @@ export function createGenerator() {
     configDir: string,
   ) {
     const seenNames = new Map<string, string>();
-    async function renderPlugins(models: CliModel[]) {
+    async function renderPlugins(
+      models: CliModel[],
+      acceptOutput?: (plugin: string, output: PluginOutput) => void,
+    ) {
       const parts: PluginOutput[] = [];
       for (const entry of job.config.plugins) {
         const name = typeof entry === "string" ? entry : Object.keys(entry)[0];
@@ -194,8 +192,8 @@ export function createGenerator() {
         const options = typeof entry === "string" ? undefined : entry[name];
         const plugin = registry.getPlugin(name);
         if (!plugin) throw new Error(`${job.path}: unknown plugin ${name}`);
-        if (name === "rex-lua") {
-          const parsed = luaOptions.parse(options ?? {});
+        const parsed = name === "rex-lua" ? luaOptions.parse(options ?? {}) : undefined;
+        if (parsed && job.config.preset !== "bundle") {
           for (const model of models) {
             const prefix =
               (parsed.prefixes && Object.hasOwn(parsed.prefixes, model.inputId)
@@ -215,7 +213,9 @@ export function createGenerator() {
             }
           }
         }
-        parts.push(await plugin.generate({ models, outputPath: job.path, configDir }, options));
+        const output = await plugin.generate({ models, outputPath: job.path, configDir }, options);
+        acceptOutput?.(name, output);
+        parts.push(output);
       }
       return combinePluginOutputs(parts);
     }
@@ -227,25 +227,29 @@ export function createGenerator() {
     if (job.config.preset === "bundle") {
       const baseLua = job.baseLua ? await Bun.file(job.baseLua).text() : undefined;
       const baseNames = new Set(baseLua === undefined ? [] : baseActionNames(baseLua));
-      const emittedNames = new Map<string, string>();
+      const declaredNames = new Map<string, string>();
       const parts = [];
       for (const id of job.ids) {
-        const part = await renderPlugins(modelsFor([id]));
-        for (const name of emittedActionNames(part)) {
-          if (baseNames.has(name)) {
-            throw new Error(
-              `${job.path}: Duplicate Rex action name "${name}" from ${job.baseLua} and input ${id}`,
-            );
+        const actions: string[] = [];
+        const lua = await renderPlugins(modelsFor([id]), (plugin, output) => {
+          if (!("actions" in output)) return;
+          const origin = `input ${id} plugin ${plugin}`;
+          const declarations = actionDeclarations.safeParse(output.actions);
+          if (!declarations.success) {
+            throw new Error(`${job.path}: ${origin} actions must be an array of non-empty strings`);
           }
-          const previous = emittedNames.get(name);
-          if (previous !== undefined) {
-            throw new Error(
-              `${job.path}: Duplicate Rex action name "${name}" from input ${previous} and input ${id}`,
-            );
+          for (const name of declarations.data) {
+            const previous = baseNames.has(name) ? job.baseLua : declaredNames.get(name);
+            if (previous !== undefined) {
+              throw new Error(
+                `${job.path}: Duplicate Rex action name "${name}" from ${previous} and ${origin}`,
+              );
+            }
+            declaredNames.set(name, origin);
+            actions.push(name);
           }
-          emittedNames.set(name, id);
-        }
-        parts.push(part);
+        });
+        parts.push({ lua, actions });
       }
       return wrapBundle(parts, baseLua);
     }

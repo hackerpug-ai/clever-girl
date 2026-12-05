@@ -18,6 +18,7 @@ export type PluginOutput = {
   readonly prepend?: string;
   readonly content: string;
   readonly append?: string;
+  readonly actions?: readonly string[];
 };
 
 export type PluginContext = {

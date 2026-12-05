@@ -338,6 +338,7 @@ function buildRexLuaParts(
   return {
     prepend: `${prependParts.join("\n\n")}\n`,
     content: `${actionBlocks.join("\n\n")}\n`,
+    actions: [...seenActions.keys()],
   };
 }
 

@@ -36,7 +36,8 @@ export async function credentialFreeArgv(argv: readonly string[], cwd: string): 
       return [process.execPath, "--no-env-file", executable, ...args];
     }
   }
-  return [executable, ...args];
+  // Bun resolves bare names through PATH while preserving the original argv[0].
+  return [local, ...args];
 }
 
 export async function readChildLine(
