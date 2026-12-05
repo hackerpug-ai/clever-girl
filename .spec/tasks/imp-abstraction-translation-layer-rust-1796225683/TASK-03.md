@@ -621,3 +621,25 @@ return { actions = actions }
 Not changed: the objective; AC-1, AC-4, AC-5 and AC-6 and their checks; AC-3's text, its launch rule and the tracer source; every verify command; the test criteria table; the `reproduction` fixture; the Rex 1.0.1 pin and its isolation terms (ask-28); the Rex-on-CI convention (Rex-backed cases use `luaToolSkip(REX_BIN)` from packages/rex-codegen/test/helpers.ts, and skip only when CI=true, Rex is absent and REQUIRE_REX is not 1); the dependencies on TASK-01 and TASK-02; the AGENT line. No assertion that 3cc7754 proves is lowered.
 
 For the next agent: start from 3cc7754 as the Agent instructions say. TASK-04 depends on this task and has not started. It edits engine.ts and adds the usage and just loaders. Loaders return models, not Lua, so they need no `actions` list.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-03",
+  "commit_sha": "c1ac39bd5e8a788f3b5f05ed8b0f02fba5b1bbd1",
+  "done": "Implemented ask-36 from 78e88499330dbce01d5e687da9c424d329216b0c. Generate and --check validate bundle action declarations before touching outputs, and isolated Rex 1.0.1 rejects undeclared or missing registrations at load. Bare non-Bun discovery commands preserve argv[0] while Bun resolves the executable through PATH. All six acceptance checks passed twice. Frozen install, lint, typecheck, workflow checks, and the workspace suite passed with 147 tests and zero failures.",
+  "deviations": [
+    "Retained the original start-state RED logs for AC-1 and AC-4 through AC-6 and captured fresh RED logs for the amended AC-2 and AC-3 on the cycle-6 base.",
+    "The workspace log and all four other workspace gate receipts are under implementer-cycle-6/green/."
+  ],
+  "concerns": [],
+  "findings": [
+    "F-TASK-03-8 is resolved by declared-name preflight in packages/rex-codegen/src/engine.ts:237 and isolated per-input registration checks in packages/rex-codegen/src/presets.ts:201.",
+    "Cycle-6 red/ac-2-edge-cases.log also reproduced a missed collision for a multi-byte Lua decimal escape and a bundle that accepted an undeclared registration after pcall caught the error.",
+    "F-TASK-03-9 is resolved at packages/rex-codegen/src/loaders/openrpc-discover.ts:40, and the macOS trace caught all six build controls and classified a rewritten cat argv[0] as forbidden in both modes."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```

@@ -296,8 +296,8 @@
           ]
         },
         "TASK-03": {
-          "status": "pending",
-          "merge_sha": null,
+          "status": "landed",
+          "merge_sha": "e31fab9df7d3dfd730d6009b8fab6352607d5438",
           "triage": [
             {
               "at": "2026-12-04T21:58:13.573784Z",
@@ -325,6 +325,20 @@
               "route": "code",
               "reason": "Cycle 2 checked duplicate names among built-in generated actions and deferred collisions with base_lua to Rex. Cycle 3 added a preflight for literal base names against the built-in name list, so engine.ts still lets both modes accept a bundle containing the same literal action name from a registered plugin. AC-2 requires both modes to reject that collision, and the emitted Lua exposes both names before any write, hook, or file comparison.",
               "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-05T00:56:24.954606Z",
+              "route": "contract",
+              "reason": "AC-2 promises to catch duplicate generated action names before writing a bundle, but plugins can register actions through arbitrary Lua and the contract never says which names the engine can know in advance. Define generated names through structured registrations supplied by each plugin. AC-3 already forbids rewriting a non-Bun command’s first argument, and both defects remain reachable through the shared commands, so the candidate has no independently verified slice ready to land as-is.",
+              "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-05T01:08:53.962256Z",
+              "route": "revised",
+              "reason": "revise ask ask-36 published at add76ac5e53ea6a381463ca3f27b0e4296fc1c4b",
+              "by": "sprint_handoff publish-plan",
               "covers": []
             }
           ],
@@ -358,6 +372,18 @@
               "kind": "review_cycle",
               "ref": "01a24348-3b8c-7de2-908b-638e7f97b682:cycle-3",
               "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-05T00:41:34.395343Z",
+              "kind": "implementer",
+              "ref": "01a243a6-2169-7123-ae8a-d5a50e96a3e7",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-05T01:09:14.320850Z",
+              "kind": "implementer",
+              "ref": "01a243bf-770e-7b10-9001-14b974dda717",
+              "by": "sprint_handoff register-implementer"
             }
           ]
         },
@@ -663,7 +689,7 @@
           ]
         },
         "TASK-13": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "1452d927bb788047086c734dbdc16dab316048f2",
           "attempts": [
             {
@@ -1182,6 +1208,31 @@
             ],
             "no_gate_step_why": null
           },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-10",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-03",
+          "role": "run",
+          "status": "triaged",
+          "asked_at": "2026-12-04T17:54:39-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": null,
+          "parked_at": null,
+          "resolved_at": "2026-12-04T17:56:00-07:00",
+          "category": "budget",
+          "resolution": {
+            "option": null,
+            "text_sha256": "bf9bdb3bc3e4fe8a34e7eeee9e8a2ac82cb1180e2e667bb77ae992615b4762c8",
+            "ref": "/Users/justinrich/Projects/clever-girl/.claude/worktrees/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust/.kb-run-sprint/worktrees/imp-abstraction-translation-layer-rust-1796225683/reader-78b7af8a-0092-484c-bf3d-c94d34f00aa2/.kb-inbox/78b7af8a-0092-484c-bf3d-c94d34f00aa2/verdict.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "reader",
+            "by": "owner-question-reader"
+          },
+          "holds": null,
           "delivered": "sent"
         }
       ]
