@@ -27,6 +27,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 | TASK-11 | [Type nested empty tables through allOf, sibling combinators, if/then/else and schema-form dependencies](TASK-11.md) | bun-implementer | P1 |
 | TASK-12 | [Check script mode and binary bytes in --check, and decide multipleOf exactly in the network CLI](TASK-12.md) | bun-implementer | P1 |
 | TASK-13 | [Give every child-process test in network-module.test.ts its own deadline, and warm up AC-7's CLI before its credential stopwatch](TASK-13.md) | bun-implementer | P1 |
+| TASK-14 | [Carry each method's credential groups into its own Rex action, and add generate --release](TASK-14.md) | bun-implementer | P1 |
 
 ## Dependencies
 
@@ -43,6 +44,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 - TASK-11 depends on: TASK-02 (needs its landed Lua preflight code, which this task changes)
 - TASK-12 depends on: TASK-06 (needs its landed network-module.ts, jsonrpc-cli.ts and network-module.test.ts, which this task changes)
 - TASK-13 depends on: TASK-06 (needs its landed network-module.test.ts harness, whose deadlines and AC-7 credential cases this task repairs), TASK-12 (needs its four landed TASK-12 tests in that file, whose deadlines this task sets)
+- TASK-14 depends on: TASK-03 (needs its landed engine.ts and cli.ts generate and --check entry points, which this task changes), TASK-06 (needs its landed network-module.ts module-run, env ref groups and release compile, which this task changes), TASK-12 (needs its landed check-mode comparison of each release binary with its SHA-256 record, which `--check --release` runs)
 
 ## Human Testing Gate
 
@@ -70,7 +72,7 @@ Pre-steps (one-time, before step 1):
 
 ## Where each bound criterion went
 
-The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; each chunk is one task here, carrying its sub-criteria verbatim as AC-1..AC-n. Gate step N observes chunk N's deliverable. Since ask-13, T5 spans two tasks: TASK-05 and its split remainder, TASK-09. Since ask-14, T2 spans two tasks: TASK-02 and its split remainder, TASK-10. Since ask-19, T2 also spans TASK-11, the remainder of a second TASK-02 split. Since ask-23, T6 spans two tasks: TASK-06 and its split remainder, TASK-12. Since ask-33, T6 also spans TASK-13, a repair of TASK-06's test harness. The bound text is kept word for word in the binding scope and in ~/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.proposal.md.
+The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; each chunk is one task here, carrying its sub-criteria verbatim as AC-1..AC-n. Gate step N observes chunk N's deliverable. Since ask-13, T5 spans two tasks: TASK-05 and its split remainder, TASK-09. Since ask-14, T2 spans two tasks: TASK-02 and its split remainder, TASK-10. Since ask-19, T2 also spans TASK-11, the remainder of a second TASK-02 split. Since ask-23, T6 spans two tasks: TASK-06 and its split remainder, TASK-12. Since ask-33, T6 also spans TASK-13, a repair of TASK-06's test harness. Since ask-38, T7 also spans TASK-14, which closes the production gaps TASK-07's end-to-end proof found; TASK-07 runs after TASK-14 lands. The bound text is kept word for word in the binding scope and in ~/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.proposal.md.
 
 | Bound chunk | What it covers | Task |
 |---|---|---|
@@ -86,6 +88,7 @@ The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; e
 | T6 (remainder of the ask-23 split) | Check mode's comparison of each emitted script's 0755 mode and of each release binary's bytes with the SHA-256 generate records beside it, and exact decimal multipleOf in the CLI's inline validator | TASK-12 |
 | T6 (harness repair, ask-33) | A finite deadline of its own for every test in network-module.test.ts, the sum of its child processes' caps, and AC-7's credential stopwatch kept off its CLI's first launch | TASK-13 |
 | T7 | The end-to-end proof through Rex, live Agent Content and Identity, and the receipt | TASK-07 |
+| T7 (production gaps, ask-38) | Each method's own credential groups checked in Lua before exec, and `generate --release` sending release to modules, with the network module compiling under its own Bun | TASK-14 |
 | T8 | The four docs, the README rows and the docs test that keeps them true | TASK-08 |
 
 ## Notes
