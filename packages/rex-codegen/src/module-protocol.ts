@@ -29,6 +29,16 @@ const SafePathSchema = z
   .min(1)
   .refine((value) => !CONTROL_OR_NUL_PATTERN.test(value), "Path must not contain NUL or CR/LF");
 
+// Validate entries before rebuilding the record so Zod cannot discard an own "__proto__" key.
+const MethodEnvRefGroupsSchema = z
+  .custom<Record<string, unknown>>(
+    (value) => value !== null && typeof value === "object" && !Array.isArray(value),
+    "Expected object record",
+  )
+  .transform((value) => Object.entries(value))
+  .pipe(z.array(z.tuple([z.string().min(1), z.array(EnvRefGroupSchema)])))
+  .transform((entries) => Object.fromEntries(entries));
+
 export const ModuleRequestSchema = z.strictObject({
   protocol: z.literal(MODULE_PROTOCOL_VERSION),
   mode: z.enum(["generate", "check"]),
@@ -54,6 +64,7 @@ export const ModuleServiceEntrySchema = z.strictObject({
     )
     .max(1),
   env_ref_groups: z.array(EnvRefGroupSchema),
+  method_env_ref_groups: MethodEnvRefGroupsSchema.optional(),
   watch_paths: z.array(SafePathSchema),
 });
 

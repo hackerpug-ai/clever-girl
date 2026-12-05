@@ -39,6 +39,7 @@ export type GenerationSummary = {
 };
 type RunOptions = {
   check?: boolean;
+  release?: boolean;
   affected?: ReadonlySet<string>;
   cache?: ReadonlyMap<string, LoadedInput>;
   onInput?: (input: GenerationSummary["inputs"][number]) => void;
@@ -50,7 +51,12 @@ const luaOptions = z.strictObject({
   includeHeader: z.boolean().optional(),
 });
 
-async function loadModule(config: InputConfig, context: LoaderContext, check: boolean) {
+async function loadModule(
+  config: InputConfig,
+  context: LoaderContext,
+  check: boolean,
+  release: boolean,
+) {
   const [executable, ...args] = Array.isArray(config.command) ? config.command : [config.command];
   if (!executable) throw new Error("Expected a module command");
   const request = parseModuleRequest({
@@ -58,6 +64,7 @@ async function loadModule(config: InputConfig, context: LoaderContext, check: bo
     mode: check ? "check" : "generate",
     input_id: context.inputId,
     config_dir: context.configDir,
+    release,
     module_config: {
       ...(config.source && { source: config.source }),
       ...config.module_config,
@@ -104,12 +111,23 @@ async function loadModule(config: InputConfig, context: LoaderContext, check: bo
   )) {
     const path = resolve(context.configDir, service.openrpc_path);
     const command = resolveExecutable(context.configDir, service.command);
-    const undeclared = service.env_ref_groups.flat().find((name) => !names.has(name));
+    const methodGroups = service.method_env_ref_groups ?? {};
+    const undeclared = [service.env_ref_groups, ...Object.values(methodGroups)]
+      .flat(2)
+      .find((name) => !names.has(name));
     if (undeclared !== undefined) {
       throw new Error(`${service.service_id}: undeclared environment ref ${undeclared}`);
     }
     moduleCommands.push(command);
     const document = await readOpenRpcFile(path);
+    const unknown = Object.keys(methodGroups).find(
+      (name) => !document.methods.some((method) => method.name === name),
+    );
+    if (unknown !== undefined) {
+      throw new Error(
+        `${service.service_id}: method_env_ref_groups names unknown method ${unknown}`,
+      );
+    }
     if (check) {
       const report = await runConformance({
         documentPath: path,
@@ -139,7 +157,13 @@ async function loadModule(config: InputConfig, context: LoaderContext, check: bo
             : `${context.inputId}_${service.service_id}`,
       },
     );
-    models.push(openRpcToCliModel(document, { ...options, sourceKind: "module" }));
+    models.push(
+      openRpcToCliModel(document, {
+        ...options,
+        methodEnvRefGroups: methodGroups,
+        sourceKind: "module",
+      }),
+    );
     watchPaths.push(path, ...service.watch_paths.map((item) => resolve(context.configDir, item)));
   }
   return { models, watchPaths, moduleCommands };
@@ -283,7 +307,12 @@ export function createGenerator() {
         let models: CliModel[];
         let moduleCommands: string[] | undefined;
         if (input.loader === "module") {
-          const result = await loadModule(input, context, options.check === true);
+          const result = await loadModule(
+            input,
+            context,
+            options.check === true,
+            options.release === true,
+          );
           models = result.models;
           moduleCommands = result.moduleCommands;
           watchPaths.push(...result.watchPaths);
@@ -394,7 +423,7 @@ export function createGenerator() {
     run,
     async generate(
       configPath: string,
-      options?: Pick<RunOptions, "check" | "onInput">,
+      options?: Pick<RunOptions, "check" | "release" | "onInput">,
     ): Promise<GenerationSummary> {
       const { summary } = await run(configPath, await readGeneratorConfig(configPath), options);
       return summary;

@@ -388,7 +388,7 @@
           ]
         },
         "TASK-04": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "9fc3e0c6173a00cde114058178165bf7e43377fb",
           "triage": [
             {
@@ -613,6 +613,14 @@
               "by": "sprint_handoff publish-plan",
               "covers": []
             }
+          ],
+          "attempts": [
+            {
+              "at": "2026-12-05T02:24:46.116293Z",
+              "kind": "implementer",
+              "ref": "01a24404-9cff-7b22-9110-8d148be67878",
+              "by": "sprint_handoff register-implementer"
+            }
           ]
         },
         "TASK-08": {
@@ -764,6 +772,18 @@
               "reason": "revise ask ask-35 published at 4f7d583498b2347b970bc7fd7ceef05aa9270b4a",
               "by": "sprint_handoff publish-plan",
               "covers": []
+            }
+          ]
+        },
+        "TASK-14": {
+          "status": "landed",
+          "merge_sha": "0a1fad030a8f565e6d48aba2b955aa47edb48f79",
+          "attempts": [
+            {
+              "at": "2026-12-05T03:17:42.252653Z",
+              "kind": "implementer",
+              "ref": "01a24435-0c0e-7b72-93fe-6f8b49526c4f",
+              "by": "sprint_handoff register-implementer"
             }
           ]
         }
