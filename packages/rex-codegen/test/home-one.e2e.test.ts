@@ -170,11 +170,23 @@ test.skipIf(skipHomeOne)(
       using proxy = Bun.serve({
         port: 0,
         hostname: "127.0.0.1",
-        fetch(request) {
+        async fetch(request) {
           const url = new URL(request.url);
           const destination = new URL(url.pathname + url.search, live.worker.url);
           requests.push(`${request.method} ${url.pathname}`);
-          return fetch(new Request(destination.href, request), { redirect: "manual" });
+          const headers = new Headers(request.headers);
+          headers.delete("host");
+          const response = await fetch(destination, {
+            method: request.method,
+            headers,
+            body: request.body,
+            redirect: "manual",
+          });
+          const contentType = response.headers.get("content-type");
+          return new Response(response.body ? await response.arrayBuffer() : null, {
+            status: response.status,
+            headers: contentType ? { "content-type": contentType } : {},
+          });
         },
       });
       try {
