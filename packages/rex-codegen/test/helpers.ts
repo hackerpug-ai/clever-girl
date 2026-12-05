@@ -385,3 +385,16 @@ export async function readCallCount(countFile: string): Promise<number> {
 export async function cleanupTempDir(dir: string): Promise<void> {
   await rm(dir, { recursive: true, force: true });
 }
+
+export async function requireToolVersion(command: string, args: string[], prefix: string) {
+  const result = await runCmd([command, ...args]);
+  expectVersion(result, prefix);
+  console.log(result.stdout.trim().split("\n")[0]);
+}
+
+function expectVersion(result: CmdResult, prefix: string) {
+  const first = result.stdout.trim().split("\n")[0];
+  if (result.exitCode !== 0 || (first !== prefix && !first?.startsWith(`${prefix} `))) {
+    throw new Error(`Expected ${prefix}, got ${first || result.stderr.trim()}`);
+  }
+}

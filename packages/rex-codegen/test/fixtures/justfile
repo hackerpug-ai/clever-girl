@@ -1,0 +1,14 @@
+# Exit with a nonzero status for the caller.
+fail:
+    @exit 3
+
+# Mark execution before exceeding the caller's deadline.
+slow:
+    @touch started
+    @exec sleep 3
+
+[doc("Return the supplied argument.")]
+[group("proof")]
+[arg("message", pattern=".+")]
+show message:
+    @printf '%s\n' {{quote(message)}}

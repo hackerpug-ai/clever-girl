@@ -45,7 +45,14 @@ export const ModuleServiceEntrySchema = z.strictObject({
   service_id: SafeTokenSchema,
   openrpc_path: SafePathSchema,
   command: SafeTokenSchema,
-  argv_prefix: z.array(SafeTokenSchema),
+  argv_prefix: z
+    .array(
+      SafeTokenSchema.refine(
+        (value) => !/[/\\]/.test(value),
+        "Token must be a selector without path separators",
+      ),
+    )
+    .max(1),
   env_ref_groups: z.array(EnvRefGroupSchema),
   watch_paths: z.array(SafePathSchema),
 });

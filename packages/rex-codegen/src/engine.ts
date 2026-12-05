@@ -9,8 +9,10 @@ import {
   resolveExecutable,
 } from "./config.ts";
 import { runConformance } from "./conformance.ts";
+import { justLoader } from "./loaders/just.ts";
 import { modelOptions, readOpenRpcFile } from "./loaders/openrpc.ts";
 import { credentialFreeArgv, readChildLine } from "./loaders/openrpc-discover.ts";
+import { usageLoader } from "./loaders/usage.ts";
 import { type CliModel, openRpcToCliModel } from "./model.ts";
 import {
   MODULE_PROTOCOL_VERSION,
@@ -27,7 +29,7 @@ import {
 } from "./registry.ts";
 import { selectModels } from "./selection.ts";
 
-type LoadedInput = { models: CliModel[]; watchPaths: string[] };
+type LoadedInput = { models: CliModel[]; watchPaths: string[]; moduleCommands?: string[] };
 export type GenerationSummary = {
   mode: "generate" | "check";
   pid: number;
@@ -96,17 +98,17 @@ async function loadModule(config: InputConfig, context: LoaderContext, check: bo
   );
   const models: CliModel[] = [];
   const watchPaths: string[] = [];
+  const moduleCommands: string[] = [];
   for (const service of response.services.toSorted((a, b) =>
     a.service_id > b.service_id ? 1 : -1,
   )) {
     const path = resolve(context.configDir, service.openrpc_path);
     const command = resolveExecutable(context.configDir, service.command);
-    if (
-      service.argv_prefix.length > 1 ||
-      service.env_ref_groups.some((group) => group.some((name) => !names.has(name)))
-    ) {
-      throw new Error(`${service.service_id}: invalid selector or undeclared environment ref`);
+    const undeclared = service.env_ref_groups.flat().find((name) => !names.has(name));
+    if (undeclared !== undefined) {
+      throw new Error(`${service.service_id}: undeclared environment ref ${undeclared}`);
     }
+    moduleCommands.push(command);
     const document = await readOpenRpcFile(path);
     if (check) {
       const report = await runConformance({
@@ -138,9 +140,9 @@ async function loadModule(config: InputConfig, context: LoaderContext, check: bo
       },
     );
     models.push(openRpcToCliModel(document, { ...options, sourceKind: "module" }));
-    watchPaths.push(...service.watch_paths.map((item) => resolve(context.configDir, item)));
+    watchPaths.push(path, ...service.watch_paths.map((item) => resolve(context.configDir, item)));
   }
-  return { models, watchPaths };
+  return { models, watchPaths, moduleCommands };
 }
 
 async function runHook(
@@ -174,6 +176,8 @@ async function runHook(
 
 export function createGenerator() {
   const registry = createDefaultRegistry();
+  registry.registerLoader(usageLoader);
+  registry.registerLoader(justLoader);
 
   async function render(
     job: OutputJob,
@@ -275,10 +279,13 @@ export function createGenerator() {
       try {
         const loader = registry.getLoader(input.loader);
         const watchPaths = inputWatchPaths(configPath, input);
+        if (input.loader === "just" && !input.path) watchPaths.push(resolve(dir, "justfile"));
         let models: CliModel[];
+        let moduleCommands: string[] | undefined;
         if (input.loader === "module") {
           const result = await loadModule(input, context, options.check === true);
           models = result.models;
+          moduleCommands = result.moduleCommands;
           watchPaths.push(...result.watchPaths);
         } else {
           if (!loader) throw new Error(`unknown loader ${input.loader}`);
@@ -286,7 +293,11 @@ export function createGenerator() {
           models = "actions" in result ? [result] : [...result];
         }
 
-        loaded.set(id, { models: selectModels(models, input.selection), watchPaths });
+        loaded.set(id, {
+          models: selectModels(models, input.selection),
+          watchPaths,
+          ...(moduleCommands && { moduleCommands }),
+        });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(
@@ -296,6 +307,28 @@ export function createGenerator() {
         const timing = { id, elapsed_ms: performance.now() - inputStart };
         inputs.push(timing);
         options.onInput?.(timing);
+      }
+    }
+
+    const commandOwners = new Map<string, string>();
+    for (const [id, input] of loaded) {
+      for (const command of input.moduleCommands ?? []) {
+        const resolved = command.includes("/")
+          ? command
+          : (Bun.which(command, { cwd: dir }) ?? resolve(dir, command));
+        const canonical = await realpath(resolved).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return resolved;
+        });
+        for (const key of [resolved.toLowerCase(), canonical.toLowerCase()]) {
+          const previous = commandOwners.get(key);
+          if (previous !== undefined && previous !== id) {
+            throw new Error(
+              `Duplicate module command "${command}" across inputs ${previous} and ${id}`,
+            );
+          }
+          commandOwners.set(key, id);
+        }
       }
     }
 

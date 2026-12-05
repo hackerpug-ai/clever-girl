@@ -1,0 +1,65 @@
+{
+  "openrpc": "1.4.1",
+  "info": {
+    "title": "Counter",
+    "version": "1.0.0",
+    "description": "Read and increment a counter stored on disk."
+  },
+  "methods": [
+    {
+      "name": "counter_get",
+      "summary": "Get the counter",
+      "description": "Read the current count.",
+      "paramStructure": "by-name",
+      "params": [],
+      "errors": [
+        {
+          "code": -32092,
+          "message": "Configuration refused"
+        }
+      ],
+      "result": {
+        "name": "count",
+        "description": "The current counter value.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "x-rex-mutating": false
+    },
+    {
+      "name": "counter_add",
+      "summary": "Increment the counter",
+      "description": "Add a positive integer and return the new count.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "by",
+          "description": "The amount to add.",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32092,
+          "message": "Configuration refused"
+        }
+      ],
+      "result": {
+        "name": "count",
+        "description": "The current counter value.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "x-rex-mutating": true
+    }
+  ]
+}
