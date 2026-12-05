@@ -406,7 +406,7 @@ test.skipIf(skipLiveWorkers)(
       await cleanupTempDir(dir);
     }
   },
-  600_000,
+  810_000,
 );
 
 test.skipIf(skipLiveWorkers || missingChainTool)(
@@ -574,6 +574,7 @@ preset = "bundle"
         agent.token,
         live.secret,
         live.enrollToken,
+        live.enrollReadyProof,
         stderrCanary,
         ...identitySecrets,
       ];
@@ -617,5 +618,5 @@ preset = "bundle"
       await cleanupTempDir(dir);
     }
   },
-  900_000,
+  1_110_000,
 );

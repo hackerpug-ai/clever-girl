@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { readGeneratorConfig } from "../src/config.ts";
@@ -548,22 +549,44 @@ export async function homeOneSource(): Promise<string> {
   return path.resolve(stdout.trim(), "..", "..", "home-one");
 }
 
+const HOME_ONE_IDENTITY_PIN = "e22e27ae066c02d6e7a5270aede898deccf260c6";
+
 export async function cloneHomeOne(dir: string, identityPin = false): Promise<string> {
   const source = await homeOneSource();
   const clone = path.join(dir, "home-one");
   await checkedCmd(["git", "clone", "--shared", source, clone], { timeoutMs: 120_000 });
   if (identityPin) {
-    const pinned = "15c1580f8";
+    const checkout = await runCmd(
+      ["git", "-c", "advice.detachedHead=false", "checkout", "--detach", HOME_ONE_IDENTITY_PIN],
+      { cwd: clone, timeoutMs: 60_000 },
+    );
+    if (checkout.exitCode !== 0) {
+      throw new Error(
+        `Could not check out Home One Identity at ${HOME_ONE_IDENTITY_PIN} from ${source}; exit=${checkout.exitCode}`,
+      );
+    }
+    const head = await checkedCmd(["git", "rev-parse", "HEAD"], {
+      cwd: clone,
+      timeoutMs: 60_000,
+    });
+    if (head.stdout.trim() !== HOME_ONE_IDENTITY_PIN) {
+      throw new Error(
+        `Home One Identity HEAD is ${head.stdout.trim()}; expected ${HOME_ONE_IDENTITY_PIN}`,
+      );
+    }
     const files = ["apps/identity/src/contracts.ts", "apps/identity/src/http.ts"];
     const changed = await checkedCmd(
-      ["git", "diff", "--name-only", pinned, "HEAD", "--", ...files],
+      ["git", "diff", "--name-only", HOME_ONE_IDENTITY_PIN, "--", ...files],
       {
         cwd: clone,
       },
     );
     if (changed.stdout.trim()) {
-      throw new Error(`Home One Identity differs from ${pinned}: ${changed.stdout.trim()}`);
+      throw new Error(
+        `Home One Identity differs from ${HOME_ONE_IDENTITY_PIN}: ${changed.stdout.trim()}`,
+      );
     }
+    console.log(`RECEIPT Home One Identity copy ${clone} HEAD=${head.stdout.trim()}`);
   }
   await checkedCmd([process.execPath, "install", "--frozen-lockfile"], {
     cwd: clone,
@@ -631,22 +654,40 @@ export async function checkConformance(options: {
   return report;
 }
 
+function allocateLoopbackPort() {
+  using listener = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(null),
+  });
+  return listener.port;
+}
+
+async function stopWorkerGroup(proc: Pick<Bun.Subprocess, "pid" | "exitCode" | "exited">) {
+  const signalGroup = (signal: "SIGTERM" | "SIGKILL") => {
+    try {
+      process.kill(-proc.pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  };
+  if (proc.exitCode === null) signalGroup("SIGTERM");
+  const stopped = await Promise.race([
+    proc.exited.then(() => true),
+    Bun.sleep(3000).then(() => false),
+  ]);
+  if (!stopped) signalGroup("SIGKILL");
+  await proc.exited;
+}
+
 export async function startLocalWorker(options: {
   cwd: string;
   wrangler: string;
   persist: string;
   varsFile: string;
-  config?: string;
   registry?: string;
 }) {
-  const port = (() => {
-    using listener = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response(null),
-    });
-    return listener.port;
-  })();
+  const port = allocateLoopbackPort();
   const url = `http://127.0.0.1:${port}`;
   const proc = Bun.spawn(
     [
@@ -661,7 +702,6 @@ export async function startLocalWorker(options: {
       options.persist,
       "--env-file",
       options.varsFile,
-      ...(options.config ? ["--config", options.config] : []),
     ],
     {
       cwd: options.cwd,
@@ -682,19 +722,7 @@ export async function startLocalWorker(options: {
   };
   const drained = Promise.all([drain(proc.stdout), drain(proc.stderr)]);
   const stop = async () => {
-    if (proc.exitCode === null) {
-      try {
-        process.kill(-proc.pid, "SIGTERM");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-    }
-    const stopped = await Promise.race([
-      proc.exited.then(() => true),
-      Bun.sleep(3000).then(() => false),
-    ]);
-    if (!stopped) process.kill(-proc.pid, "SIGKILL");
-    await proc.exited;
+    await stopWorkerGroup(proc);
     await drained;
   };
   const deadline = Date.now() + 45_000;
@@ -864,6 +892,76 @@ export async function stageIdentityConfig(clone: string) {
 
 export const IDENTITY_PROJECT = "hackerpug-ai/clever-girl-e2e";
 
+async function startEnrollHelper(dir: string, cwd: string, registry: string) {
+  const helperDir = await mkdtemp(path.join(dir, "enroll-helper-"));
+  await chmod(helperDir, 0o700);
+  const envFile = path.join(helperDir, "helper.env");
+  const enrollToken = randomBytes(32).toString("base64url");
+  const enrollReadyProof = randomBytes(32).toString("base64url");
+  await Bun.write(envFile, `ENROLL_TOKEN=${enrollToken}\nENROLL_READY_PROOF=${enrollReadyProof}\n`);
+  await chmod(envFile, 0o600);
+
+  const port = allocateLoopbackPort();
+  const url = `http://127.0.0.1:${port}`;
+  const proc = Bun.spawn(
+    [
+      "node",
+      "tools/enroll-worker/dev.mjs",
+      "--config",
+      "tools/enroll-worker/wrangler.jsonc",
+      "--ip",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--env-file",
+      envFile,
+      "--local",
+    ],
+    {
+      cwd,
+      env: {
+        ...localWorkerEnv(registry),
+        CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "true",
+        CLOUDFLARE_INCLUDE_PROCESS_ENV: "false",
+      },
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      detached: true,
+      signal: AbortSignal.timeout(480_000),
+      timeout: 480_000,
+    },
+  );
+  const stop = () => stopWorkerGroup(proc);
+  const deadline = performance.now() + 90_000;
+  try {
+    while (performance.now() < deadline && proc.exitCode === null) {
+      const challenge = randomBytes(32).toString("base64url");
+      const expected = createHmac("sha256", enrollReadyProof).update(challenge).digest("hex");
+      const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+      const response = await fetch(`${url}/ready`, {
+        headers: { "X-Enroll-Challenge": challenge },
+        redirect: "manual",
+        signal: AbortSignal.timeout(Math.min(1_000, remaining)),
+      }).catch(() => undefined);
+      if (response?.status === 204 && response.headers.get("X-Enroll-Ready") === expected) {
+        console.log(
+          "RECEIPT enroll helper launcher=tools/enroll-worker/dev.mjs ready=204 hmac=match",
+        );
+        return { url, stop, enrollToken, enrollReadyProof };
+      }
+      await response?.body?.cancel();
+      await Bun.sleep(Math.min(100, Math.max(0, deadline - performance.now())));
+    }
+    throw new Error(
+      `Enrollment helper tools/enroll-worker/dev.mjs did not prove readiness; exit=${proc.exitCode}`,
+    );
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
 export async function startIdentity(
   dir: string,
   identity: Awaited<ReturnType<typeof stageIdentityConfig>>,
@@ -883,17 +981,7 @@ export async function startIdentity(
   await Bun.write(varsFile, "\n");
   const worker = await startLocalWorker({ cwd, wrangler, persist, varsFile, registry });
   try {
-    const enrollToken = crypto.randomUUID();
-    const enrollVars = path.join(dir, "enroll.vars");
-    await Bun.write(enrollVars, `ENROLL_TOKEN=${enrollToken}\n`);
-    const helper = await startLocalWorker({
-      cwd,
-      wrangler,
-      persist: path.join(dir, "enroll-persist"),
-      varsFile: enrollVars,
-      config: path.join(cwd, "tools/enroll-worker/wrangler.jsonc"),
-      registry,
-    });
+    const helper = await startEnrollHelper(dir, cwd, registry);
     let secret: string;
     try {
       const device = "clever-girl-e2e-device";
@@ -901,7 +989,7 @@ export async function startIdentity(
       const enroll = async (operation: string, params: Record<string, string>) => {
         const response = await fetch(`${helper.url}/${operation}`, {
           method: "POST",
-          headers: { "content-type": "application/json", "x-enroll-token": enrollToken },
+          headers: { "content-type": "application/json", "x-enroll-token": helper.enrollToken },
           body: JSON.stringify({ device, operator, project: IDENTITY_PROJECT, ...params }),
           signal: AbortSignal.timeout(10_000),
         });
@@ -937,7 +1025,8 @@ export async function startIdentity(
     return {
       worker,
       secret,
-      enrollToken,
+      enrollToken: helper.enrollToken,
+      enrollReadyProof: helper.enrollReadyProof,
       badgeFile,
       refreshFile,
       env: {

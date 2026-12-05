@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { stat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import { join } from "node:path";
 import Ajv from "ajv";
 import { parseOpenRpcJson } from "../src/openrpc.ts";
@@ -154,16 +154,26 @@ test.skipIf(skipHomeOne)(
       expect(discovered.result).toEqual(await Bun.file(identity.document).json());
       const biome = join(identity.cwd, "node_modules/.bin/biome");
       await requireToolVersion(biome, ["--version"], "Version: 2.6.8");
+      const devVars = join(identity.cwd, "tools/enroll-worker/.dev.vars");
+      await expect(
+        lstat(devVars),
+        "enroll-worker .dev.vars before Identity test",
+      ).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       for (const check of ["test", "lint", "typecheck", "fallow"]) {
+        const started = performance.now();
         const result = await runCmd(
           [process.execPath, "run", "--no-orphans", "--filter", "identity", check],
-          { cwd: clone, timeoutMs: check === "test" ? 480_000 : 120_000 },
+          { cwd: clone, timeoutMs: check === "test" ? 1_500_000 : 120_000 },
         );
+        const timing =
+          check === "test" ? ` elapsed_ms=${Math.round(performance.now() - started)}` : "";
+        console.log(`RECEIPT Home One Identity ${check} exit=${result.exitCode}${timing}`);
         expect(
           result.exitCode,
           `Identity ${check}\n${result.stdout.slice(-4000)}\n${result.stderr.slice(-2000)}`,
         ).toBe(0);
-        console.log(`RECEIPT Home One Identity ${check} exit=${result.exitCode}`);
       }
       const live = await startIdentity(dir, identity);
       const requests: string[] = [];
@@ -260,11 +270,15 @@ test.skipIf(skipHomeOne)(
       } finally {
         await live.worker.stop();
       }
+      await expect(lstat(devVars), "enroll-worker .dev.vars after live run").rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      console.log("RECEIPT enroll-worker .dev.vars absent before=true after=true");
     } finally {
       await cleanupTempDir(dir);
     }
   },
-  1_500_000,
+  2_730_000,
 );
 
 const bindParams = { project: IDENTITY_PROJECT, role: "implementer", roleVersion: "abcdef0" };
@@ -294,5 +308,5 @@ test.skipIf(skipHomeOne)(
       await cleanupTempDir(dir);
     }
   },
-  900_000,
+  1_020_000,
 );
