@@ -214,7 +214,7 @@ For the pinned decisions D1-D19 and T6's full text, read the binding scope named
       "an existing case or assertion is removed, skipped or weakened to make the run pass: `git diff --numstat` shows a deleted line other than the 16 closings, or `grep -c 'expect('` prints less than 339",
       "a child cap or HTTP deadline is changed (for example invokeEmittedCli's 15_000 default or AC-7's 3_000): a deleted line outside the 16 closings",
       "a test name is changed: TASK-06's or TASK-12's filters select a different number of tests",
-      "a file other than network-module.test.ts is changed: `git diff --stat a760825 HEAD` lists it"
+      "a file other than network-module.test.ts is changed by this task's commits: `git diff --name-only $(git merge-base HEAD improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust) HEAD` lists it"
      ]
     },
     "evidence": {
@@ -231,7 +231,7 @@ For the pinned decisions D1-D19 and T6's full text, read the binding scope named
         "run `bun test packages/action-network-client-generator/test/network-module.test.ts -t \"AC-|TASK-12\"` on the unchanged file and keep the log as the baseline (15 pass on a quiet host; a failure at 5000 ms is the defect itself and is kept as evidence)",
         "make the changes of agent instruction 4 and run `biome check --write` on the file",
         "run `bun test packages/action-network-client-generator/test/network-module.test.ts -t \"AC-|TASK-12\"` on the clean candidate, twice; then TASK-06's filters `bun test packages/action-network-client-generator/test/network-module.test.ts -t \"AC-1\"` to `-t \"AC-8\"`; then TASK-12's filters `-t \"TASK-12 script mode\"`, `-t \"TASK-12 binary hash\"` and `-t \"TASK-12 multipleOf\"`",
-        "run `git diff --numstat a760825 -- packages/action-network-client-generator/test/network-module.test.ts`, `git diff -U0 a760825 -- packages/action-network-client-generator/test/network-module.test.ts | grep '^-[^-]'`, `git diff --stat a760825 HEAD`, `grep -c 'expect(' packages/action-network-client-generator/test/network-module.test.ts` and `grep -cE '\\.(skip|todo|only|if|skipIf|failing)\\(|^\\s+return;$' packages/action-network-client-generator/test/network-module.test.ts`"
+        "run `git diff --numstat a760825 -- packages/action-network-client-generator/test/network-module.test.ts`, `git diff -U0 a760825 -- packages/action-network-client-generator/test/network-module.test.ts | grep '^-[^-]'`, `git diff --name-only $(git merge-base HEAD improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust) HEAD`, `grep -c 'expect(' packages/action-network-client-generator/test/network-module.test.ts` and `grep -cE '\\.(skip|todo|only|if|skipIf|failing)\\(|^\\s+return;$' packages/action-network-client-generator/test/network-module.test.ts`"
        ]
       },
       "end_state": {
@@ -243,7 +243,7 @@ For the pinned decisions D1-D19 and T6's full text, read the binding scope named
        ],
        "must_not_observe": [
         "a deleted line other than the 16 closings (an edited case, assertion or cap)",
-        "a file other than network-module.test.ts in `git diff --stat a760825 HEAD` (the commit changes nothing else)",
+        "a file other than network-module.test.ts in `git diff --name-only $(git merge-base HEAD improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust) HEAD` (this task's own changes touch nothing else)",
         "`grep -c 'expect('` printing less than 339"
        ]
       }
@@ -409,3 +409,18 @@ Probed 2026-12-04 on an export of trunk b5658f9 (`git archive`), whose network-m
   - AC-8's closing put back to `  });` on a candidate copy: `--timeout 1 -t "AC-|TASK-12"` exited 1 with 14 pass and 1 fail, AC-8 `timed out after 1ms`.
   - The hook's closing put back to `});` on a candidate copy: the same command exited 1 with 10 pass and 5 fail, each `a beforeEach/afterEach hook timed out for this test`.
 - **Gates.** On the candidate, `bun install --frozen-lockfile`, `bun run lint`, `bun run typecheck`, `REX_AUTOSTART=0 bun test` (133 pass, 0 fail, 9 files) and `bash scripts/check-workflows.sh` all exited 0.
+
+## Amendments
+
+### 2026-12-04: AC-3's scope check compares this task's own changes, not the whole repository since a760825 (ask-34)
+
+Authorized by ask-34 (kind revise), from TASK-13's cycle-1 blocked report (`.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-13/cycle-1.blocked.json`, sha256 `6f2471e6a7026b3be873c4429bd40243b05e218de0da9bf6adda4fc0995f1422`) and its decision (item `TASK-13:blocked:1:scope_impact:0:6f2471e6a7026b3be873c4429bd40243b05e218de0da9bf6adda4fc0995f1422`). AC-3 said no file other than network-module.test.ts may appear in `git diff --stat a760825 HEAD`. This task starts from b0135a8, and `git diff --name-only a760825 b0135a8` already lists seven sprint planning files (SPRINT.md, TASK-03, TASK-04, TASK-07, TASK-12, TASK-13 and state.json), which the task may not edit. No candidate could meet the line. Candidate 99a21a9 met every other check.
+
+**What changed.** Three places in AC-3 used that whole-repository range: the last `would_fail_if`, the last action step and the second `must_not_observe` line. Each now uses `git diff --name-only $(git merge-base HEAD improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust) HEAD`. The intent is unchanged: this task's commits change only network-module.test.ts. Nothing else changes. The numstat and `-U0` checks stay anchored on a760825 for the test file's path. Every other line, every verify command, the write path, the dependencies and the AGENT line are as before.
+
+**Which left side, and why the merge base.** The left side is the merge base of HEAD and the trunk branch `improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust`.
+
+- With no merge, the merge base is the task's start commit. For candidate 99a21a9 it is b0135a8, and the command prints only `packages/action-network-client-generator/test/network-module.test.ts` (checked 2026-12-04).
+- If the driver merges the trunk into the task branch before review, the merge base moves to the merged trunk commit. The trunk's own changes drop out and only this task's changes remain. That trunk will hold at least this amendment's planning commit, which changes TASK-13.md.
+- The start commit b0135a8 as the left side would list that merged TASK-13.md change and fail again.
+- The implementer's `git diff --name-only HEAD^ HEAD` checks only the last commit. It misses earlier commits of the task, and on a merge commit it lists what the trunk brought in.
