@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, readdir, stat } from "node:fs/promises";
+import { chmod, lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   cleanupTempDir,
@@ -326,7 +326,21 @@ test.skipIf(luaToolSkip(REX_BIN))(
 test("AC-2 generate --release forwards release: only an explicit release with compile=true writes binaries", async () => {
   const identity = identityServer();
   const p = await identityProject(true);
-  const step = async (args: string[], exit: number) => {
+  const snapshotProject = async () => {
+    const entries = [".", ...(await readdir(p.dir, { recursive: true })).sort()];
+    return Promise.all(
+      entries.map(async (entry) => {
+        const path = join(p.dir, entry);
+        const metadata = await lstat(path);
+        const { ino, mode, mtimeMs, ctimeMs, size } = metadata;
+        const sha256 = metadata.isFile()
+          ? new Bun.CryptoHasher("sha256").update(await Bun.file(path).arrayBuffer()).digest("hex")
+          : undefined;
+        return { entry, ino, mode, mtimeMs, ctimeMs, size, sha256 };
+      }),
+    );
+  };
+  const step = async (args: string[], exit: number, stderr = "") => {
     const result = await p.generate(args);
     const lua = await Bun.file(p.lua)
       .text()
@@ -336,6 +350,7 @@ test("AC-2 generate --release forwards release: only an explicit release with co
       `AC-2 ${args.join(" ") || "generate"} exit=${result.exitCode} dist=${json(await listDist(p.dist))} command=${command.replace(p.dir, "<dir>")} ${result.stderr.trim()}`,
     );
     expect(result.exitCode, result.stderr).toBe(exit);
+    if (stderr) expect(result.stderr).toBe(stderr);
     return command;
   };
   const script = join(p.dir, "generated/cli/index.ts");
@@ -351,7 +366,19 @@ test("AC-2 generate --release forwards release: only an explicit release with co
   expect(built.mode & 0o777).toBe(0o755);
   expect(await step(["--check", "--release"], 0)).toBe(binary);
   expect((await stat(binary)).mtimeMs).toBe(built.mtimeMs);
-  expect(await step(["--release", "--watch"], 1)).toBe(binary);
+  const beforeWatch = await snapshotProject();
+  expect(
+    await step(
+      ["--release", "--watch"],
+      1,
+      "Use --release with generate or --check, not --watch\n",
+    ),
+  ).toBe(binary);
+  const afterWatch = await snapshotProject();
+  expect(afterWatch, "rejected release/watch command changed project files").toEqual(beforeWatch);
+  console.log(
+    `AC-2 rejected release/watch left project entries unchanged: ${json(afterWatch.map(({ entry }) => entry))}`,
+  );
 
   const discover = await runCmd([binary], {
     env: {},
