@@ -457,3 +457,29 @@ What changed:
 - **Reading list.** Item 9 names F-TASK-13-1 and the cycle-3 blocked report.
 
 Not changed: the objective, AC-1 to AC-3 and their text, every verify command, the Test Criteria, the fixtures, the write_allowed path, the AGENT line, the dependencies on TASK-06 and TASK-12, the scenarios of AC-1 and AC-2 and their RED, and every existing AC-3 check: the regression baseline, the numstat and `-U0` checks on a760825, the merge-base scope check, the `grep -c 'expect('` line and the skip grep. The cycle-2 GREEN logs and the review's mutation logs stay valid. Only AC-3's RED log is new. It replaces the passing log in AC-3's proof row.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-13",
+  "commit_sha": "0230a38e41c7baee52ca67a8d13fcc9633b35d66",
+  "done": "Completed TASK-13 cycle 4 on the clean candidate. The committed repair gives all 15 tests and the cleanup hook explicit deadlines and warms up the emitted CLI before timing credential checks. AC-3 now has a failing receipt from the pinned start file. Each acceptance command passed twice, all 11 regression filters selected the expected tests, and all five repository gates passed with 133 tests and zero failures.",
+  "deviations": [
+    "Captured the AC-3 RED late using the pinned start file per ask-35 and restored HEAD before all candidate checks.",
+    "Reused the verified cycle 1 RED receipts for AC-1 and AC-2 and kept implementer-cycle-1/red/ac-3.log as the passing regression baseline.",
+    "The existing repair at 99a21a9 required no source change or new commit in cycle 4."
+  ],
+  "concerns": [],
+  "findings": [
+    "F-TASK-13-1 has a failing start-state receipt in implementer-cycle-4/red/ac-3.log:6 and a passing candidate count in implementer-cycle-4/green/static-audit.log:50.",
+    "The scope audit records one changed file, 51 insertions and 16 closing-line replacements, with zero skip or early-return matches.",
+    "Removing either deadline triggered a timeout under the 1 ms default in implementer-cycle-4/controls/ac-1-ac8.log and implementer-cycle-4/controls/ac-1-hook.log.",
+    "The slow-launch control logged discovery at 2831 ms and the missing-file check at 33 ms in implementer-cycle-4/controls/ac-2-slow.log:19.",
+    "The blocked-open control logged FIFO exit 137 at 3003 ms before the stopwatch assertion failed in implementer-cycle-4/controls/ac-2-fifo.log:23.",
+    "All five repository gate receipts are in implementer-cycle-4/green/root-gates.log."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
