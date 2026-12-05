@@ -8,7 +8,7 @@ AGENT: planner=open-rpc-planner | implementer=bun-implementer | reviewer=open-rp
 > Repo: clever-girl
 > Repo Root: this sprint's worktree (see > Scope)
 > Depends on: TASK-03 (the usage and just loaders and the module runner hang off 03's engine and registry)
-> Files: packages/rex-codegen/src/loaders/usage.ts, packages/rex-codegen/src/loaders/just.ts, packages/rex-codegen/src/module-protocol.ts, packages/rex-codegen/src/engine.ts, packages/rex-codegen/test/helpers.ts, packages/rex-codegen/test/fixtures/justfile, packages/rex-codegen/test/inputs.e2e.test.ts, examples/python-module/module.py
+> Files: packages/rex-codegen/src/loaders/usage.ts, packages/rex-codegen/src/loaders/just.ts, packages/rex-codegen/src/module-protocol.ts, packages/rex-codegen/src/engine.ts, packages/rex-codegen/test/helpers.ts, packages/rex-codegen/test/fixtures/justfile, packages/rex-codegen/test/inputs.e2e.test.ts, examples/python-module/module.py, examples/python-module/counter.openrpc.json, examples/python-module/counter_cli.py
 > Patterns: minimum-diff-discipline, anti-stub
 > Scope: /Users/justinrich/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.json (binding; chosen option owner-revised-ts, chunk T4)
 
@@ -26,10 +26,10 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 
 ## Acceptance Criteria
 
-- [ ] AC-1: mise (unchanged): the usage loader pipes `mise usage` into `usage generate json -f -` (usage 7.5.0, version checked, a closed schema that names any unknown field), maps effect read/write/destructive to x-rex-mutating false/true/true, and honors double_dash and flag negate/count/var/arg/default. Selected mise commands pass `rex config check --json` with 0 diagnostics, a real read-only mise command runs through `rex do`, and a bad argument is refused before exec.
+- [ ] AC-1: mise (unchanged): the usage loader pipes `mise usage` into `usage generate json -f -` (usage 7.5.0, version checked, a closed schema that names any unknown field), maps effect read/write/destructive to x-rex-mutating false/true/true, and honors double_dash and flag negate/count/var/arg/default. Selected mise commands pass `rex config check --json` with 0 diagnostics, a real read-only mise command runs through `rex do`, and a bad argument is refused before exec. Separator rule (ask-37): the argv model has one `--`, placed before all positionals. A command with at least one visible positional, all of them double_dash `Required`, gets `--` before them. A command with no `Required` visible positional (`Optional`, `Automatic` or unset) gets no `--`, and Lua refuses a '-'-leading positional. A command with `Required` on some visible positionals and not on others never becomes an action; in the pinned dump these are exactly `exec`, `bootstrap.repos.exec`, `tasks.add` and `tasks.set`. When its input's `selection` selects it (no `include` list or an `include` glob matches its name, and no `exclude` glob matches), generate and --check exit 1, write no file, and print `<name> requires positional arguments on both sides of --` (for mise exec: `exec requires positional arguments on both sides of --`). When that selection leaves it out, nothing is reported.
 - [ ] AC-2: just (unchanged): the dump (just 1.59.0, closed schema) becomes actions; a recipe exiting 3 returns exit_failed with exit_code=3; a sleeping state-changing recipe returns unknown_outcome retryable=false; a '-'-leading positional is refused before exec.
 - [ ] AC-3: Module runner (unchanged): the module argv runs with no shell and an allowlisted env (a canary exported in the parent env is absent from the module's env, shown with an inline `sh -c 'env > $OUT; printf <response>'` module); one request, one bounded response line, timeout. Refused: unknown response fields, a wrong protocol string, '-'-leading or path-escaping command/argv_prefix tokens, env_ref_groups naming a var not declared as a ref in that input's module_config, and case-insensitive duplicate command paths across inputs.
-- [ ] AC-4: The Python module (stdlib only) writes counter.openrpc.json (openrpc "1.4.1"; counter_get with x-rex-mutating false; counter_add with by an integer 1..1000 and x-rex-mutating true; both with summary, description and result.description; no servers[]) and counter_cli.py (0755). Check mode writes nothing and reports drift. The document passes T1's reader, and openrpc-linter validate + lint -r openrpc/rules.yml with zero diagnostics. `bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` exits 0 in CI. These checks need the counter file, so they live here: a notification for counter_add -> no stdout, exit 2, count unchanged; counter_add followed by a second frame -> one -32600 line, count unchanged; explicit id null on counter_add -> -32600, count unchanged; by 0 sent directly on stdin -> -32602 with issues [{field:"by",code:...}] and no value echoed, count unchanged; params [2] -> -32602; rpc.discover with COUNTER_FILE unset -> the exact document; counter_add with COUNTER_FILE unset -> -32092, nothing written.
+- [ ] AC-4: The Python module (stdlib only) writes counter.openrpc.json (openrpc "1.4.1"; counter_get with x-rex-mutating false; counter_add with by an integer 1..1000 and x-rex-mutating true; both with summary, description and result.description; no servers[]) and counter_cli.py (0755). Check mode writes nothing and reports drift. The document passes T1's reader, and openrpc-linter validate + lint -r openrpc/rules.yml with zero diagnostics. `bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` exits 0 in CI. These checks need the counter file, so they live here: a notification for counter_add -> no stdout, exit 2, count unchanged; counter_add followed by a second frame -> one -32600 line, count unchanged; explicit id null on counter_add -> -32600, count unchanged; by 0 sent directly on stdin -> -32602 with issues [{field:"by",code:...}] and no value echoed, count unchanged; params [2] -> -32602; rpc.discover with COUNTER_FILE unset -> the exact document; counter_add with COUNTER_FILE unset -> -32092, nothing written. Committed outputs (ask-37): examples/python-module/counter.openrpc.json (git mode 100644) and examples/python-module/counter_cli.py (git mode 100755) are committed exactly as module.py's generate mode writes them, so the conformance command above runs from a clean checkout with no setup step. The AC-4 test, which root `bun test` and CI run, catches drift between them and module.py: module.py's check mode, run with config_dir set to the repository's examples/python-module and module_config {}, reports `drifted_files: []` and leaves both files' bytes, modes and mtimes unchanged.
 - [ ] AC-5: Through an isolated Rex, the Python module's actions pass `rex config check --json` with 0 diagnostics; counter_add {by=2} twice then counter_get returns 4; by=0, by=1.5 and an unset COUNTER_FILE are refused in Lua before exec (count unchanged); TIMING lines are printed for generate and --check.
 - [ ] AC-6: Adding a module needs no generator change (unchanged): the Python module is wired only through config; packages/rex-codegen/src contains no reference to any module (grep for action-network-client-generator, python and counter is empty) and packages/rex-codegen/package.json depends on no module package.
 
@@ -72,7 +72,9 @@ For full reproduction evidence, considered alternatives, challenger notes and th
    "packages/rex-codegen/test/helpers.ts",
    "packages/rex-codegen/test/fixtures/justfile",
    "packages/rex-codegen/test/inputs.e2e.test.ts",
-   "examples/python-module/module.py"
+   "examples/python-module/module.py",
+   "examples/python-module/counter.openrpc.json",
+   "examples/python-module/counter_cli.py"
   ]
  },
  "requirements": [
@@ -112,18 +114,24 @@ For full reproduction evidence, considered alternatives, challenger notes and th
        "must_observe": [
         "mise (unchanged): the usage loader pipes `mise usage` into `usage generate json -f -` (usage 7.5.0, version checked, a closed schema that names any unknown field), maps effect read/write/destructive to x-rex-mutating fal",
         "Selected mise commands pass `rex config check --json` with 0 diagnostics, a real read-only mise command runs through `rex do`, and a bad argument is refused before exec.",
+        "Separator rule, explicit selection: an input with `selection.include = [\"exec\"]` makes generate exit 1 with stderr containing `exec requires positional arguments on both sides of --` and no Lua file written, and --check on the same config exits 1 with the same line. include [\"bootstrap.repos.exec\"], [\"tasks.add\"] and [\"tasks.set\"] each do the same, naming that command.",
+        "Separator rule, default selection: an input with no `selection` makes generate exit 1 with a `requires positional arguments on both sides of --` line naming one of those four commands and no Lua file written, so the default selection drops nothing silently. With `selection.exclude = [\"exec\", \"bootstrap.repos.exec\", \"tasks.add\", \"tasks.set\"]` and no include list, generate exits 0 and prints no such line.",
+        "Separator rule, model: loading the real dump with that exclude list yields no action named exec, bootstrap.repos.exec, tasks.add or tasks.set; `oci.run`, `dotfiles.capture` and `generate.git-pre-commit` (every visible positional `Required`) have `doubleDash: true`; `ssh` and `watch` (`Automatic` on their last positional, `Optional` before it) and `install` have `doubleDash: false`.",
+        "Native control (kept from candidate 19a86fd): `mise exec usage@7.5.0 -- /usr/bin/printf '%s\\n' --literal` exits 0 and prints `--literal`, so the refused shape is real mise behavior.",
         "`REX_AUTOSTART=0 bun test packages/rex-codegen/test/inputs.e2e.test.ts -t \"AC-1\"` exits 0 (written first as a failing check)"
        ],
        "must_not_observe": [
         "the start state is unchanged: the probe files of fixture reproduction still read as listed (nothing ran)",
         "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)",
-        "fixture-cli's call-count file stays at 0 after a call that should have executed (the call never reached the real CLI)"
+        "fixture-cli's call-count file stays at 0 after a call that should have executed (the call never reached the real CLI)",
+        "an action named exec, bootstrap.repos.exec, tasks.add or tasks.set in any loaded model or generated Lua",
+        "generate exiting 0 while its input's selection selects one of those four commands (a silent drop)"
        ]
       }
      }
     ]
    },
-   "text": "mise (unchanged): the usage loader pipes `mise usage` into `usage generate json -f -` (usage 7.5.0, version checked, a closed schema that names any unknown field), maps effect read/write/destructive to x-rex-mutating false/true/true, and honors double_dash and flag negate/count/var/arg/default. Selected mise commands pass `rex config check --json` with 0 diagnostics, a real read-only mise command runs through `rex do`, and a bad argument is refused before exec."
+   "text": "mise (unchanged): the usage loader pipes `mise usage` into `usage generate json -f -` (usage 7.5.0, version checked, a closed schema that names any unknown field), maps effect read/write/destructive to x-rex-mutating false/true/true, and honors double_dash and flag negate/count/var/arg/default. Selected mise commands pass `rex config check --json` with 0 diagnostics, a real read-only mise command runs through `rex do`, and a bad argument is refused before exec. Separator rule (ask-37): the argv model has one `--`, placed before all positionals. A command with at least one visible positional, all of them double_dash `Required`, gets `--` before them. A command with no `Required` visible positional (`Optional`, `Automatic` or unset) gets no `--`, and Lua refuses a '-'-leading positional. A command with `Required` on some visible positionals and not on others never becomes an action; in the pinned dump these are exactly `exec`, `bootstrap.repos.exec`, `tasks.add` and `tasks.set`. When its input's `selection` selects it (no `include` list or an `include` glob matches its name, and no `exclude` glob matches), generate and --check exit 1, write no file, and print `<name> requires positional arguments on both sides of --` (for mise exec: `exec requires positional arguments on both sides of --`). When that selection leaves it out, nothing is reported."
   },
   {
    "id": "AC-2",
@@ -259,18 +267,21 @@ For full reproduction evidence, considered alternatives, challenger notes and th
         "The Python module (stdlib only) writes counter.openrpc.json (openrpc \"1.4.1\"; counter_get with x-rex-mutating false; counter_add with by an integer 1..1000 and x-rex-mutating true; both with summary, description and resu",
         "The document passes T1's reader, and openrpc-linter validate + lint -r openrpc/rules.yml with zero diagnostics.",
         "`bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` exits 0 in CI.",
+        "Clean checkout: in a fresh clone of the candidate commit with only `bun install --frozen-lockfile` run, `bun packages/rex-codegen/src/conformance.ts --document examples/python-module/counter.openrpc.json -- python3 examples/python-module/counter_cli.py` exits 0 from the repository root with probes=21/21 and ok=true, and `git status --porcelain` prints nothing afterwards.",
+        "`git ls-files -s examples/python-module` lists counter.openrpc.json with mode 100644 and counter_cli.py with mode 100755, and the AC-4 test's check-mode run against the committed directory reports `drifted_files: []` with both files' bytes, modes and mtimes unchanged.",
         "`bun packages/rex-codegen/src/conformance.ts --document examples/python-module/counter.openrpc.json -- python3 examples/python-module/counter_cli.py` exits 0 (written first as a failing check)"
        ],
        "must_not_observe": [
         "the start state is unchanged: the probe files of fixture reproduction still read as listed (nothing ran)",
         "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)",
-        "fixture-cli's call-count file stays at 0 after a call that should have executed (the call never reached the real CLI)"
+        "fixture-cli's call-count file stays at 0 after a call that should have executed (the call never reached the real CLI)",
+        "the AC-4 verify failing on a clean checkout with ENOENT on counter.openrpc.json or counter_cli.py, or needing any setup step before it"
        ]
       }
      }
     ]
    },
-   "text": "The Python module (stdlib only) writes counter.openrpc.json (openrpc \"1.4.1\"; counter_get with x-rex-mutating false; counter_add with by an integer 1..1000 and x-rex-mutating true; both with summary, description and result.description; no servers[]) and counter_cli.py (0755). Check mode writes nothing and reports drift. The document passes T1's reader, and openrpc-linter validate + lint -r openrpc/rules.yml with zero diagnostics. `bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` exits 0 in CI. These checks need the counter file, so they live here: a notification for counter_add -> no stdout, exit 2, count unchanged; counter_add followed by a second frame -> one -32600 line, count unchanged; explicit id null on counter_add -> -32600, count unchanged; by 0 sent directly on stdin -> -32602 with issues [{field:\"by\",code:...}] and no value echoed, count unchanged; params [2] -> -32602; rpc.discover with COUNTER_FILE unset -> the exact document; counter_add with COUNTER_FILE unset -> -32092, nothing written."
+   "text": "The Python module (stdlib only) writes counter.openrpc.json (openrpc \"1.4.1\"; counter_get with x-rex-mutating false; counter_add with by an integer 1..1000 and x-rex-mutating true; both with summary, description and result.description; no servers[]) and counter_cli.py (0755). Check mode writes nothing and reports drift. The document passes T1's reader, and openrpc-linter validate + lint -r openrpc/rules.yml with zero diagnostics. `bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` exits 0 in CI. These checks need the counter file, so they live here: a notification for counter_add -> no stdout, exit 2, count unchanged; counter_add followed by a second frame -> one -32600 line, count unchanged; explicit id null on counter_add -> -32600, count unchanged; by 0 sent directly on stdin -> -32602 with issues [{field:\"by\",code:...}] and no value echoed, count unchanged; params [2] -> -32602; rpc.discover with COUNTER_FILE unset -> the exact document; counter_add with COUNTER_FILE unset -> -32092, nothing written. Committed outputs (ask-37): examples/python-module/counter.openrpc.json (git mode 100644) and examples/python-module/counter_cli.py (git mode 100755) are committed exactly as module.py's generate mode writes them, so the conformance command above runs from a clean checkout with no setup step. The AC-4 test, which root `bun test` and CI run, catches drift between them and module.py: module.py's check mode, run with config_dir set to the repository's examples/python-module and module_config {}, reports `drifted_files: []` and leaves both files' bytes, modes and mtimes unchanged."
   },
   {
    "id": "AC-5",
@@ -371,9 +382,34 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 }
 -->
 
+## Agent instructions
+
+Reading list, in this order:
+
+1. [PRIMARY PATTERN] `packages/rex-codegen/src/loaders/usage.ts` at 19a86fd: `usageActions` (lines 432-492). Its both-sides branch (lines 448-461) refuses only when an `include` glob matches. With no `selection` it leaves out all four both-sides commands without a word. AC-1's separator rule replaces that branch.
+2. `packages/rex-codegen/src/selection.ts`: `selectModels`. The separator rule decides "selected" for the input's `selection` with exactly this include/exclude rule, on the dotted action name.
+3. `packages/rex-codegen/test/inputs.e2e.test.ts` at 19a86fd: the AC-1 cases (lines 62-189), including `AC-1 F-TASK-04-1` (lines 135-159) with its native mise exec control, and the AC-4 case (lines 463-578), whose temp-dir drift checks stay.
+4. `examples/python-module/module.py` at 19a86fd: `main` (line 244): the request shape, `module_config.target` defaulting to `.`, and the exact modes (0o644 and 0o755) that check mode compares.
+5. `packages/rex-codegen/test/helpers.ts`: `REPO_ROOT`, `runCmd` and `luaToolSkip`.
+
+Coding standards: `AGENTS.md` at the repository root (section "Verification gates"), with the root Biome 2.6.9 and TypeScript 7.0.2 configuration. `bun run lint` checks the committed counter.openrpc.json. module.py's `json.dumps(indent=2)` output passed Biome 2.6.9 as written (probed 2026-12-04). Biome does not check .py files.
+
+Work notes:
+
+- Start from candidate 19a86fd. If `git cat-file -t 19a86fd4a053773afa06e61b5dccfcdd9bb2361f` prints `commit`, check out every `> Files:` path that exists there. At 19a86fd, F-TASK-04-2, F-TASK-04-3 and F-TASK-04-4 are fixed, every verify command exits 0 once the Python files exist, and the five root gates passed with 155 tests. Keep every test and assertion it has.
+- AC-4: write the two files with module.py itself, never by hand. From the repository root run `printf '{"protocol":"clever-girl-module/v1","mode":"generate","input_id":"counter","config_dir":"%s","module_config":{}}\n' "$PWD/examples/python-module" | python3 examples/python-module/module.py`, then commit both files. Add to the AC-4 test the check-mode run against the committed directory (`config_dir` is `join(REPO_ROOT, "examples/python-module")`, `module_config` is `{}`): assert `drifted_files` is `[]` and that both files' bytes, modes and mtimes are unchanged. Whenever module.py changes, regenerate both files and commit them in the same commit.
+- AC-4 proof: run the verify in a fresh clone of your commit (`git clone` into a temp dir, `bun install --frozen-lockfile`, then the verify from the clone's root) and record `git status --porcelain` afterwards. A run in your own worktree does not prove a clean checkout.
+- AC-1: apply the separator rule in `usageActions`, using the input's `selection` with `selectModels`' rule (`Bun.Glob`, as `selectModels` uses). The output's `selection` does not change it. Keep the diagnostic text exactly `<name> requires positional arguments on both sides of --`, where `<name>` is the dotted action name. The engine prefixes it with `input <id>: `; that prefix stays.
+- Stop rule (AC-1): do not edit `packages/rex-codegen/src/model.ts`, `packages/rex-codegen/src/plugins/rex-lua/index.ts` or `packages/rex-codegen/src/plugins/rex-lua/runners.ts`. Do not emit a both-sides command in any reduced form: no moving `--`, no dropping the positionals on either side, no treating `Required` as `Automatic`. If the separator cases cannot pass inside this task's write paths, or mise 2026.11.10 with usage 7.5.0 yields a both-sides set other than `exec`, `bootstrap.repos.exec`, `tasks.add` and `tasks.set`, stop and report blocked with the dump evidence. Do not change the rule or its diagnostic yourself.
+- The separator cases need mise and usage but no Rex. Gate them like the existing AC-1 cases (`luaToolSkip(REX_BIN) || luaToolSkip(mise)`), so CI without those tools skips them, as the Risks below describe.
+- Put `AC-1` or `AC-4` in the title of every new case, so the verify filters (`-t "AC-1"`, `-t "AC-4"`) run it.
+- Do not edit `conformance.ts`, `model.ts`, `selection.ts` or any rex-lua plugin file. Other tasks own them.
+- Run the five root gates once before handoff, attach the log, and report any failure as you find it, with no edit outside this task's files.
+
 ## Out of scope
 
 - home-one commits (6 files written to a temporary copy only)
+- An interior `--` in the argv model (packages/rex-codegen/src/model.ts, plugins/rex-lua/index.ts and plugins/rex-lua/runners.ts). AC-1's separator rule refuses those commands instead (ask-37).
 - gRPC module
 - Node bridge and custom program hooks
 - Rust
@@ -389,6 +425,8 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 - T7 is heavy: a shared clone plus bun install of home-one, three wrangler dev processes (Agent Content, Identity, enroll-worker) with local R2 and D1, and port collisions. Expect minutes per run and port flakiness; probe for free ports and kill process groups on exit.
 - --watch knows a module's inputs only through the watch_paths the module returns (plus [watch] extras). A module that under-reports misses changes; the network module must list the router or document file, and the guide must say so.
 - Emitted CLI and JSON must be Biome-clean under both clever-girl's Biome 2.6.9 and home-one's 2.6.8. Round 4 showed 2.6.8 passing on equivalent files; T6 checks 2.6.9 and T7 checks 2.6.8.
+- AC-4's committed files carry git modes 100644 and 100755, and module.py's check mode compares exact modes (0644 and 0755). A checkout made under a umask other than 022 (for example 002) gets 0664 and 0775, so the AC-4 drift case fails there. This Mac uses umask 022 (probed 2026-12-04); GitHub-hosted runners were not probed. Fix a local failure with module.py's generate mode, never by loosening the check.
+- The separator rule makes a mise input with no `selection` fail until it excludes `exec`, `bootstrap.repos.exec`, `tasks.add` and `tasks.set`. A later mise release that adds a both-sides command fails the same way, by design; the mise version check (2026.11.10) runs first, so the message is clear.
 
 ## Verification posture
 
@@ -419,3 +457,30 @@ What changed:
 Guidance for the implementer and reviewer: run the reproduction record first. If `rex version` prints anything other than `rex 1.0.1` on its first line (for example, because automatic updates were turned back on), the fixture fails: stop and report it. Do not run the AC-1, AC-2 or AC-5 proofs on another build.
 
 Not changed: the objective, AC-1 to AC-6 and their text, every verify command, the 8 write paths, the dependency on TASK-03, the AGENT line, and the Risks. The 2026-12-03 entry above stays as history.
+
+### 2026-12-04: clean-checkout AC-4 and the mise separator rule (ask-37, revise)
+
+Source: TASK-04's cycle-2 blocked report (`cycle-2.blocked.json`, sha256 `cd4e185e9be118fbbea3e73c54245067d239bb006ae6ffda21d09931ee0b167e`, candidate 19a86fd) and its two scope_impact items, `TASK-04:blocked:2:scope_impact:0:cd4e185e…` (AC-4) and `TASK-04:blocked:2:scope_impact:1:cd4e185e…` (AC-1); the orchestrator's `revise` decision on each; and review cycle 1 (`cycle-1.verdict.json`, sha256 `045ff6b81d4dfdaf5c8881d13d7443ea81590e6d04a03935475d253bdc58138d`), items U-TASK-04-1 and F-TASK-04-1.
+
+**AC-4 (U-TASK-04-1): commit the two generated files.**
+
+- Choice: examples/python-module/counter.openrpc.json and examples/python-module/counter_cli.py join the write paths, committed exactly as module.py generates them. The AC-4 verify command stays byte for byte.
+- Why not generate inside the verify: the command reads fixed paths in the repository, so generating first would write untracked files into the checkout on every run. Gate step 4 and TASK-08's walkthrough also point people at a worked example that runs as cloned.
+- How drift is caught: the AC-4 test runs module.py's check mode against the committed directory and fails unless `drifted_files` is `[]`. Root `bun test` and CI run that test, so changing module.py without regenerating the files fails the root gates on every candidate.
+- Probed 2026-12-04 on a fresh clone of 19a86fd, with the two generated files committed (git modes 100644 and 100755) and only `bun install --frozen-lockfile` run: the frozen command exited 0 with probes=21/21 and ok=true, check mode reported `drifted_files: []`, `git status --porcelain` printed nothing, and `biome check .` passed on 69 files.
+
+**AC-1 (F-TASK-04-1): refuse these commands; do not extend the argv model.**
+
+- Choice: AC-1 now states the separator rule. A mise command with `Required` double_dash on some visible positionals and not on others never becomes an action. Generate and --check exit 1 with `<name> requires positional arguments on both sides of --` whenever the input's selection selects it. The write paths do not gain model.ts, plugins/rex-lua/index.ts or plugins/rex-lua/runners.ts.
+- Why:
+  1. The binding scope models one double_dash policy per command, with `--` before the positionals ("-- before positionals when the spec allows it"). A separator between positionals is a second argv shape the scope does not define.
+  2. Supporting it would reopen three files that completed tasks own (TASK-01 to TASK-03), including the reviewed Lua refusal of '-'-leading values, which would then need a split position.
+  3. No gate step needs these commands. Step 3 uses mise only for the direct-CLI loaders.
+  4. Refusal keeps the scope's promise: a selected mise command either works through Rex or generation stops and names it.
+  5. Support can be added later without undoing this: a new task can add a separator position to the model.
+- What the rule closes beyond the candidate: 19a86fd refuses only when an `include` glob matches. With no `selection` it still drops all four commands without a word (probed 2026-12-04: generate exited 0 and wrote 1.0 MB of Lua with no `mise_exec`, `mise_bootstrap_repos_exec`, `mise_tasks_add` or `mise_tasks_set`). Under the rule, the input's selection decides with `selectModels`' own include/exclude rule, so a default selection fails loudly until the four are excluded.
+- The four commands come from the pinned dump (mise 2026.11.10, usage 7.5.0, probed 2026-12-04): `exec` (TOOL@VERSION Optional, COMMAND Required), `bootstrap.repos.exec` (PATH Optional, COMMAND Required), and `tasks.add` and `tasks.set` (TASK Optional, RUN Required). For an explicit exec selection, 19a86fd already prints `input mise: exec requires positional arguments on both sides of --` and exits 1 with no Lua file, from generate and --check alike.
+
+For TASK-07 (its file is not changed by this ask): its e2e.rex-codegen.toml must give the mise input an `include` list, or exclude these four commands; otherwise its generate exits 1 under this rule.
+
+Not changed: the objective; AC-2, AC-3, AC-5 and AC-6 and their text; every verify command; the test criteria table; the `reproduction` fixture; the Rex 1.0.1 pin; the dependency on TASK-03; the AGENT line; and every assertion 19a86fd proves. AC-1 and AC-4 keep their original sentences word for word and gain the text above. Added: two write paths, an agent instructions section, one out-of-scope line and two risks.
