@@ -459,6 +459,7 @@ test.skipIf(skipLiveWorkers || missingChainTool)(
       const live = await startIdentity(dir, identity);
       const stderrCanary = crypto.randomUUID();
       const identitySecrets: string[] = [];
+      const conformanceSecrets: string[] = [];
       try {
         const rex = await startIsolatedRex({
           configPath: identity.lua,
@@ -489,6 +490,40 @@ test.skipIf(skipLiveWorkers || missingChainTool)(
           await rex.stop();
           captures.push(["Identity Rex server log", rex.getLogs()]);
         }
+        using conformanceProxy = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(request) {
+            const { pathname, search } = new URL(request.url);
+            const headers = new Headers(request.headers);
+            headers.delete("host");
+            const response = await fetch(new URL(pathname + search, live.worker.url), {
+              method: request.method,
+              headers,
+              body: request.body,
+              redirect: "manual",
+            });
+            const contentType = response.headers.get("content-type");
+            const forwarded = new Response(response.body ? await response.arrayBuffer() : null, {
+              status: response.status,
+              headers: contentType ? { "content-type": contentType } : {},
+            });
+            if (request.method === "POST" && pathname === "/bind" && forwarded.ok) {
+              // Observe conformance's own bind before close removes its credential files.
+              const { badge, refreshToken } = (await forwarded.clone().json()) as {
+                badge?: unknown;
+                refreshToken?: unknown;
+              };
+              for (const credential of [badge, refreshToken]) {
+                if (typeof credential !== "string" || credential.length === 0) {
+                  throw new Error("Identity conformance bind did not issue both credentials");
+                }
+                conformanceSecrets.push(credential);
+              }
+            }
+            return forwarded;
+          },
+        });
         await checkConformance({
           target: "identity",
           packaging: "unbundled",
@@ -496,8 +531,15 @@ test.skipIf(skipLiveWorkers || missingChainTool)(
           cli: identity.cli,
           calls: IDENTITY_CALLS,
           report: join(dir, "identity-report.json"),
-          env: live.env,
+          env: {
+            ...live.env,
+            CHAIN_IDENTITY_URL: conformanceProxy.url.href,
+            IDENTITY_BADGE_FILE: join(dir, "conformance-badge"),
+            IDENTITY_REFRESH_TOKEN_FILE: join(dir, "conformance-refresh"),
+          },
         });
+        expect(conformanceSecrets.length).toBe(2);
+        console.log("RECEIPT observed both credentials from the live Identity conformance bind");
       } finally {
         await live.worker.stop();
       }
@@ -577,6 +619,7 @@ preset = "bundle"
         live.enrollReadyProof,
         stderrCanary,
         ...identitySecrets,
+        ...conformanceSecrets,
       ];
       expect(canaries.every((value) => value.length > 0)).toBe(true);
       const globs = [

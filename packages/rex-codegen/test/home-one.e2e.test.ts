@@ -177,6 +177,7 @@ test.skipIf(skipHomeOne)(
       }
       const live = await startIdentity(dir, identity);
       const requests: string[] = [];
+      const closeStatuses: number[] = [];
       using proxy = Bun.serve({
         port: 0,
         hostname: "127.0.0.1",
@@ -192,6 +193,9 @@ test.skipIf(skipHomeOne)(
             body: request.body,
             redirect: "manual",
           });
+          if (request.method === "DELETE" && url.pathname === "/bind") {
+            closeStatuses.push(response.status);
+          }
           const contentType = response.headers.get("content-type");
           return new Response(response.body ? await response.arrayBuffer() : null, {
             status: response.status,
@@ -246,6 +250,7 @@ test.skipIf(skipHomeOne)(
           }
           expect(await ok("refresh")).toMatchObject({ ok: true });
           expect(await ok("close")).toBeNull();
+          expect(closeStatuses, "Identity Worker DELETE /bind status").toEqual([204]);
           expect(await Bun.file(live.badgeFile).exists()).toBe(false);
           expect(await Bun.file(live.refreshFile).exists()).toBe(false);
           const refused = await rex.doAction("identity_refresh");
@@ -262,7 +267,7 @@ test.skipIf(skipHomeOne)(
             "DELETE /bind",
           ]);
           console.log(
-            `RECEIPT Identity Rex socket=${rex.socketPath}; Worker requests=${requests.join(",")}; post-close refresh requests=0`,
+            `RECEIPT Identity Rex socket=${rex.socketPath}; Worker requests=${requests.join(",")}; DELETE /bind HTTP status=${closeStatuses[0]}; post-close refresh requests=0`,
           );
         } finally {
           await rex.stop();
