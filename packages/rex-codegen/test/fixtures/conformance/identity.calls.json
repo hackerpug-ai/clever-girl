@@ -1,0 +1,15 @@
+[
+  { "method": "health", "expect": "ok" },
+  {
+    "method": "bind",
+    "params": {
+      "project": "hackerpug-ai/clever-girl-e2e",
+      "role": "implementer",
+      "roleVersion": "abcdef0"
+    },
+    "expect": "ok"
+  },
+  { "method": "refresh", "expect": "ok" },
+  { "method": "close", "expect": "ok" },
+  { "method": "refresh", "expect": "error", "expectCode": -32092 }
+]

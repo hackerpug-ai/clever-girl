@@ -1,0 +1,7 @@
+[
+  { "method": "list_agents", "expect": "ok" },
+  { "method": "get_agent", "params": { "name": "alpha" }, "expect": "ok" },
+  { "method": "list_kbs", "expect": "ok" },
+  { "method": "get_kb", "params": { "slug": "demo" }, "expect": "ok" },
+  { "method": "get_agent", "params": { "name": "absent" }, "expect": "error", "expectCode": 404 }
+]
