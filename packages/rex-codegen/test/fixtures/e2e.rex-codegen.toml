@@ -1,0 +1,81 @@
+[inputs.mise]
+loader = "usage"
+command = "@MISE@"
+selection.include = ["version"]
+options.usage_command = "@USAGE@"
+
+[inputs.just]
+loader = "just"
+client_dir = "clients"
+command = "@JUST@"
+path = "justfile"
+
+[inputs.fixture]
+loader = "openrpc-discover"
+command = "@FIXTURE@"
+selection.include = ["health"]
+
+[inputs.python]
+loader = "module"
+command = ["@PYTHON@", "@PYTHON_MODULE@"]
+module_config.target = "python"
+module_config.auth.env = "COUNTER_FILE"
+
+[inputs.hono]
+loader = "module"
+command = ["@BUN@", "@NETWORK@", "module-run"]
+[inputs.hono.module_config]
+service_id = "hono"
+source = { kind = "openapi", path = "@LOOPBACK@", export = "honoApp" }
+target = "hono"
+dist_dir = "dist"
+url = { env = "CHAIN_HONO_URL" }
+allow_loopback_http = true
+compile = true
+timeout_ms = 1500
+
+[inputs.hub]
+loader = "module"
+command = ["@BUN@", "@NETWORK@", "module-run"]
+[inputs.hub.module_config]
+packaging = "bundled"
+target = "hub"
+dist_dir = "dist"
+allow_loopback_http = true
+compile = true
+[inputs.hub.module_config.services.bundled_hono]
+source = { kind = "openapi", path = "@LOOPBACK@", export = "honoApp" }
+url = { env = "CHAIN_BUNDLED_HONO_URL" }
+[inputs.hub.module_config.services.trpc]
+source = { kind = "trpc", path = "@LOOPBACK@", export = "trpcRouter" }
+url = { env = "CHAIN_TRPC_URL" }
+
+# The emitted CLI owns its HTTP deadline. This view gives Rex an earlier one.
+[inputs.outer]
+loader = "openrpc"
+client_dir = "clients"
+path = "outer/outer.rex.openrpc.json"
+command = "./outer/cli/index.ts"
+
+[inputs.session]
+loader = "module"
+command = ["@BUN@", "@NETWORK@", "module-run"]
+[inputs.session.module_config]
+service_id = "session"
+source = { kind = "openapi", path = "session.openapi.json" }
+target = "session"
+dist_dir = "dist"
+url = { env = "CHAIN_SESSION_URL" }
+allow_loopback_http = true
+compile = true
+operation_auth = { mint = { file_env = "CHAIN_DEVICE_FILE" }, use = { file_env = "CHAIN_SESSION_FILE" }, revoke = { file_env = "CHAIN_SESSION_FILE" } }
+after_success = [
+  { kind = "write_file_from_field", operation = "mint", from_field = "token", to_file_env = "CHAIN_SESSION_FILE", mode = "0600" },
+  { kind = "remove_file", operation = "revoke", file_env = "CHAIN_SESSION_FILE" },
+]
+
+[generates."clients"]
+preset = "near-source"
+
+[generates."bundle.lua"]
+preset = "bundle"

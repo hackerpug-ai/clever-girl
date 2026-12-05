@@ -1,0 +1,22 @@
+[inputs.identity]
+loader = "module"
+command = ["@BUN@", "@NETWORK@", "module-run"]
+client_dir = "generated"
+
+[inputs.identity.module_config]
+target = "generated"
+dist_dir = "dist"
+compile = true
+url = { env = "CHAIN_IDENTITY_URL" }
+source = { kind = "openapi", path = "generated/identity.openapi.json" }
+allow_loopback_http = true
+operation_auth = { bind = { file_env = "IDENTITY_DEVICE_SECRET_FILE" }, close = { file_env = "IDENTITY_BADGE_FILE" }, refresh = { file_env = "IDENTITY_REFRESH_TOKEN_FILE" } }
+after_success = [
+  { kind = "write_file_from_field", operation = "bind", from_field = "badge", to_file_env = "IDENTITY_BADGE_FILE", mode = "0600" },
+  { kind = "write_file_from_field", operation = "bind", from_field = "refreshToken", to_file_env = "IDENTITY_REFRESH_TOKEN_FILE", mode = "0600" },
+  { kind = "remove_file", operation = "close", file_env = "IDENTITY_BADGE_FILE" },
+  { kind = "remove_file", operation = "close", file_env = "IDENTITY_REFRESH_TOKEN_FILE" },
+]
+
+[generates."generated"]
+preset = "near-source"
