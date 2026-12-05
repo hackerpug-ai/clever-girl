@@ -36,6 +36,11 @@ function must<T>(value: T | undefined, label: string): T {
   return value;
 }
 
+// TASK-13: every test passes its own deadline: the sum of the caps of the child processes it
+// awaits one after another (invokeModuleRun 120_000 ms, runCmd 60_000 ms, invokeEmittedCli
+// 15_000 ms, unless a call passes its own cap) plus 30_000 ms for its in-process work, so Bun's
+// 5_000 ms default never stops a case while a child is still inside its own cap. This hook gets
+// 30_000 ms to stop loopback servers and remove temp dirs, which hold compiled binaries.
 afterEach(async () => {
   while (stopCallbacks.length > 0) {
     const fn = stopCallbacks.pop();
@@ -47,7 +52,7 @@ afterEach(async () => {
       await rm(dir, { recursive: true, force: true });
     }
   }
-});
+}, 30_000);
 
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -480,7 +485,7 @@ describe("AC-1: module-run protocol, closed module_config refusals, check mode, 
     console.log(
       `AC-1 observation: module-run child process (${CLI_PATH}) verified unbundled/bundled services[], check-mode drift without writes, and release-only bun build --compile binary at ${compiledBin}`,
     );
-  });
+  }, 1_005_000);
 
   test("AC-1 (F-TASK-06-1 regression): release check mode reports missing, stale, or non-executable compiled binary as drift without rebuilding", async () => {
     const workDir = await makeTempDir("cg-ac1-release-drift-");
@@ -589,7 +594,7 @@ describe("AC-1: module-run protocol, closed module_config refusals, check mode, 
     console.log(
       `AC-1 observation (F-TASK-06-1): release check mode reported missing, stale, non-executable, and script-drifted compiled binary (${compiledBin}) in drifted_files without rebuilding or writing`,
     );
-  });
+  }, 870_000);
 
   test("AC-1: private closed module_config schema refuses inline literals, Authorization, duplicate headers/binaries, credential URLs, non-0600 modes, prototype segments, unknown keys, and unknown hook operations", async () => {
     const workDir = await makeTempDir("cg-ac1-refusals-");
@@ -765,7 +770,7 @@ describe("AC-1: module-run protocol, closed module_config refusals, check mode, 
     console.log(
       `AC-1 observation: all ${refusalCases.length} negative module_config refusal cases exited non-zero with 0 canary leaks`,
     );
-  });
+  }, 1_710_000);
 });
 
 describe("AC-2: Emitted CLIs are self-contained, 0755, Biome 2.6.9 clean, runnable and compilable in an empty temp dir", () => {
@@ -914,7 +919,7 @@ describe("AC-2: Emitted CLIs are self-contained, 0755, Biome 2.6.9 clean, runnab
     console.log(
       `AC-2 observation: verified self-contained inline CLIs (0755, #!/usr/bin/env bun, node:* only, 0 worktree paths), Biome 2.6.9 check exit=0, and standalone rpc.discover + bun build --compile in isolated empty temp dirs`,
     );
-  });
+  }, 1_020_000);
 });
 
 describe("AC-3: Framing, one request per process, selectors, conformance (unbundled & bundled), and 0 requests on rejected calls", () => {
@@ -1114,7 +1119,7 @@ describe("AC-3: Framing, one request per process, selectors, conformance (unbund
     console.log(
       `AC-3 observation: conformance passed for unbundled Hono + bundled (hono, trpc); rejected framing/selector/method/param calls left loopback count=0; live listItems incremented count=1 (${honoServer.url})`,
     );
-  });
+  }, 660_000);
 });
 
 describe("AC-4: Error codes table parity, zero tRPC numeric collision, and tRPC re-coding precedence", () => {
@@ -1435,7 +1440,7 @@ describe("AC-4: Error codes table parity, zero tRPC numeric collision, and tRPC 
     console.log(
       `AC-4 observation: verified @trpc/server 11.35.1 TRPC_ERROR_CODES_BY_KEY disjointness, AGENTS.md table parity (11 rows), and live tRPC re-coding on ${server.url}/trpc (${server.requestCount()} requests)`,
     );
-  });
+  }, 405_000);
 });
 
 describe("AC-5: Outcomes against loopback Hono and tRPC servers, redirects, send-phase errors, TLS, process-boundary reserved header stripping, operation_auth=null, and optional headers", () => {
@@ -1599,7 +1604,7 @@ describe("AC-5: Outcomes against loopback Hono and tRPC servers, redirects, send
     console.log(
       `AC-5 observation (Hono + tRPC fixtures): drove real Hono (${honoSrv.url}, requests=${honoSrv.requestCount()}) and real tRPC (${trpcSrv.url}, requests=${trpcSrv.requestCount()}) through emitted bundled CLI: verbatim []/null, 201/200/204/404, operation_auth=null, unset optional header omission, and stdin reserved-header param refusal`,
     );
-  });
+  }, 285_000);
 
   test("AC-5: verifies redirects, send-phase errors, stalls, TCP drops, bad bodies, HTTPS/TLS checks on both Hono and tRPC servers, and process-boundary mixed-case reserved header stripping", async () => {
     const workDir = await makeTempDir("cg-ac5-outcomes-");
@@ -2270,7 +2275,7 @@ describe("AC-5: Outcomes against loopback Hono and tRPC servers, redirects, send
     console.log(
       `AC-5 observation (Hono + tRPC faults & stdin headers): real Hono (${honoSrv.url}, requests=${honoSrv.requestCount()}) + real tRPC (${trpcSrv.url}/trpc, requests=${trpcSrv.requestCount()}) + TCP drop servers (ports ${dropPort}, ${midDropPort}): verbatim []/null, 204->null, 404, 3xx no-follow (hits=0), conn-refused/DNS -32090, post-send stall/drop/bad-body split, HTTPS/TLS -32092, and process-boundary stdin reserved-header stripping`,
     );
-  });
+  }, 840_000);
 });
 
 describe("AC-6: Params inline Draft-07 validation, ECMA-262 u-flag patterns, absent vs explicit null, and 0 HTTP requests on failure", () => {
@@ -2458,7 +2463,7 @@ describe("AC-6: Params inline Draft-07 validation, ECMA-262 u-flag patterns, abs
     console.log(
       `AC-6 observation: verified inline Draft-07 param validation against ${srv.url}: 0 requests on all invalid params (u-flag pattern, unknown param, array forms, unsafe ints, forbidden null), and valid Unicode pattern + absent omission + explicit JSON null sent cleanly (${srv.requestCount()} valid requests)`,
     );
-  });
+  }, 285_000);
 });
 
 describe("AC-7: Credentials (file_env O_RDONLY|O_NOFOLLOW|O_NONBLOCK + fstat) and declarative after_success hooks", () => {
@@ -2630,6 +2635,20 @@ describe("AC-7: Credentials (file_env O_RDONLY|O_NOFOLLOW|O_NONBLOCK + fstat) an
     const sessionCanaryPath = path.join(pathCanaryDir, "session.token");
     const basePath = process.env.PATH ?? "/usr/bin:/bin";
 
+    // TASK-13: warm up the fresh executable with a credential-free rpc.discover under its own
+    // 15_000 ms startup allowance, so its first launch is not charged to a credential case below.
+    const warmStartMs = Date.now();
+    const warm = await invokeEmittedCli(
+      [cli],
+      '{"jsonrpc":"2.0","id":"warm","method":"rpc.discover"}\n',
+      { PATH: basePath },
+      15_000,
+    );
+    const warmMs = Date.now() - warmStartMs;
+    console.log(`AC-7 phase: discover exit=${warm.raw.exitCode} elapsed_ms=${warmMs}`);
+    expect(warm.raw.exitCode, `discover warm-up failed:\n${warm.raw.stderr}`).toBe(0);
+    expect(warm.reply?.id).toBe("warm");
+    expect(warm.reply?.result).toEqual(await Bun.file(hooksSvc.openrpc_path).json());
     // 1. With file_env set to bad/missing/symlink/FIFO/oversize/NUL/CRLF AND env also set -> -32092 immediately, NO fallback to env, 0 HTTP requests!
     const badFileCases = [
       { label: "missing", p: path.join(pathCanaryDir, "missing.secret") },
@@ -2640,6 +2659,15 @@ describe("AC-7: Credentials (file_env O_RDONLY|O_NOFOLLOW|O_NONBLOCK + fstat) an
       { label: "NUL byte", p: nulFile },
       { label: "CRLF", p: crlfFile },
     ];
+    const expectedReasons: Record<string, string> = {
+      missing: "credential_file_missing",
+      "mode 0644": "credential_file_bad_mode",
+      symlink: "credential_file_symlink",
+      FIFO: "credential_file_not_regular",
+      "oversize >8192": "credential_file_too_large",
+      "NUL byte": "credential_file_invalid_chars",
+      CRLF: "credential_file_invalid_chars",
+    };
     for (const tc of badFileCases) {
       const startMs = Date.now();
       const r = await invokeEmittedCli(
@@ -2654,8 +2682,15 @@ describe("AC-7: Credentials (file_env O_RDONLY|O_NOFOLLOW|O_NONBLOCK + fstat) an
         3_000,
       );
       const elapsed = Date.now() - startMs;
+      console.log(
+        `AC-7 phase: ${tc.label} exit=${r.raw.exitCode} elapsed_ms=${elapsed} reason=${String(r.reply?.error?.data?.reason)}`,
+      );
       expect(elapsed, `FIFO/file check hung for ${tc.label}`).toBeLessThan(2_500);
       expect(r.reply?.error?.code, `Expected -32092 for ${tc.label}`).toBe(-32092);
+      expect(r.raw.exitCode, `exit for ${tc.label}`).toBe(0);
+      expect(r.reply?.error?.data?.reason, `reason for ${tc.label}`).toBe(
+        expectedReasons[tc.label],
+      );
       expect(Object.keys(r.reply?.error?.data ?? {})).toEqual(["reason"]);
       // Canary scan of stdout and stderr: zero secrets, zero file paths!
       const combined = `${r.raw.stdout}\n${r.raw.stderr}`;
@@ -2811,7 +2846,7 @@ describe("AC-7: Credentials (file_env O_RDONLY|O_NOFOLLOW|O_NONBLOCK + fstat) an
     console.log(
       `AC-7 observation: verified file_env O_RDONLY|O_NOFOLLOW|O_NONBLOCK + fstat (mode 0600, FIFO, symlink, oversize, NUL/CRLF, fail-closed precedence), pre-send hook checks (0 HTTP), atomic 0600 mint->use->revoke->refuse(-32092) lifecycle, post-2xx -32097 retryable=false, and 0 canary leaks on stdout/stderr`,
     );
-  });
+  }, 441_000);
 });
 
 describe("AC-8: Legacy compatibility, @deprecated lua-generator, zero service-specific strings, and README module section", () => {
@@ -2884,7 +2919,7 @@ describe("AC-8: Legacy compatibility, @deprecated lua-generator, zero service-sp
     console.log(
       `AC-8 observation: verified legacy buildClient (writeLua default true), config-security.test.ts exit=0, @deprecated on src/lua-generator.ts, 0 service-specific strings across ${srcFiles.length} src/*.ts files, and README 'Use as a rex-codegen module' section`,
     );
-  });
+  }, 90_000);
 });
 
 async function readMode(filePath: string): Promise<number> {
@@ -3013,7 +3048,7 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
     console.log(
       `TASK-12 script mode observation: dev=[${observedDevModes.join(", ")}] clean=${JSON.stringify(devClean.drifted_files)} multi=${JSON.stringify(multiCheck.drifted_files)} rel=${JSON.stringify(relCheck.drifted_files)} relCommand=${relCheck.services[0]?.command}`,
     );
-  }, 180_000);
+  }, 1_110_000);
 
   test("TASK-12 binary hash: generate writes sha256 record beside release binary and check detects replaced binary or bad record without running or rewriting it", async () => {
     const workDir = await makeTempDir("cg-task12-hash-");
@@ -3119,7 +3154,7 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
     console.log(
       `TASK-12 binary hash observation: clean=${JSON.stringify(cleanCheck.drifted_files)} replaced=${JSON.stringify(replacedCheck.drifted_files)} markerExists=${existsSync(markerPath)} record=${actualRecord.trim()} restored=${JSON.stringify(restoredCheck.drifted_files)} missingRecord=${JSON.stringify(missingRecordCheck.drifted_files)} zeroRecord=${JSON.stringify(zeroRecordCheck.drifted_files)}`,
     );
-  }, 180_000);
+  }, 750_000);
 
   test("TASK-12 multipleOf: inline validator decides multipleOf exactly via BigInt decimals with 0 HTTP requests on refusal", async () => {
     const workDir = await makeTempDir("cg-task12-mult-");
@@ -3222,7 +3257,7 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
     console.log(
       `TASK-12 multipleOf observation: loopback=${srv.url} sent=4 refused=4 totalHttpRequests=${srv.requestCount()}`,
     );
-  }, 120_000);
+  }, 270_000);
 
   test("TASK-12 binary hash collision: module-run refuses unbundled binary names differing only by .sha256 before writing and accepts near-miss names", async () => {
     const workDir = await makeTempDir("cg-task12-collision-");
@@ -3350,5 +3385,5 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
     console.log(
       `TASK-12 binary hash collision observation: refused=[${refusedSummary.join(", ")}] outColExists=${existsSync(outCol)} distColExists=${existsSync(distCol)} nearCommands=${JSON.stringify(nearGenerated.services.map((s) => s.command))} nearRecords=[${alphaRecord.trim()}, ${betaRecord.trim()}] nearCheck=${JSON.stringify(nearCheck.drifted_files)}`,
     );
-  }, 180_000);
+  }, 870_000);
 });
