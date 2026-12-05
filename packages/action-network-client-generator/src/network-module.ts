@@ -74,6 +74,7 @@ export type ModuleServiceEntry = {
   readonly command: string;
   readonly argv_prefix: readonly string[];
   readonly env_ref_groups: readonly (readonly string[])[];
+  readonly method_env_ref_groups: Readonly<Record<string, readonly (readonly string[])[]>>;
   readonly watch_paths: readonly string[];
 };
 
@@ -197,6 +198,7 @@ const ModuleServiceEntrySchema = z.strictObject({
   command: SafeTokenSchema,
   argv_prefix: z.array(SafeTokenSchema),
   env_ref_groups: z.array(EnvRefGroupSchema),
+  method_env_ref_groups: z.record(z.string().min(1), z.array(EnvRefGroupSchema)),
   watch_paths: z.array(SafePathSchema),
 });
 
@@ -895,8 +897,11 @@ function envRefToGroup(ref: RuntimeEnvRef | null | undefined): readonly string[]
 function computeServiceEnvRefGroups(
   svc: NormalizedNetworkServiceConfig,
   doc: OpenRpcDocument,
-): readonly (readonly string[])[] {
-  if (doc.methods.length === 0) return [];
+): {
+  readonly service: readonly (readonly string[])[];
+  readonly methods: Record<string, readonly (readonly string[])[]>;
+} {
+  if (doc.methods.length === 0) return { service: [], methods: {} };
 
   const perOpGroups: Array<Map<string, readonly string[]>> = doc.methods.map((method) => {
     const groups = new Map<string, readonly string[]>();
@@ -936,7 +941,7 @@ function computeServiceEnvRefGroups(
   });
 
   const first = perOpGroups[0];
-  if (first === undefined) return [];
+  if (first === undefined) return { service: [], methods: {} };
 
   const result: (readonly string[])[] = [];
   for (const [key, group] of first.entries()) {
@@ -944,7 +949,15 @@ function computeServiceEnvRefGroups(
       result.push(group);
     }
   }
-  return result;
+  const shared = new Set(result.map((group) => JSON.stringify(group)));
+  const methods: Record<string, readonly (readonly string[])[]> = {};
+  doc.methods.forEach((method, i) => {
+    const own = [...(perOpGroups[i]?.entries() ?? [])]
+      .filter(([key]) => !shared.has(key))
+      .map(([, group]) => group);
+    if (own.length > 0) methods[method.name] = own;
+  });
+  return { service: result, methods };
 }
 
 function formatTsString(value: string): string {
@@ -1054,7 +1067,8 @@ async function compileCliBinary(
   compileTarget: string | undefined,
 ): Promise<void> {
   const controller = new AbortController();
-  const proc = Bun.spawn(resolveCompileArgs(entryPath, outfile, compileTarget), {
+  const [, ...compileArgs] = resolveCompileArgs(entryPath, outfile, compileTarget);
+  const proc = Bun.spawn([process.execPath, ...compileArgs], {
     stdout: "pipe",
     stderr: "pipe",
     signal: controller.signal,
@@ -1170,7 +1184,7 @@ export async function runNetworkModule(rawRequest: unknown): Promise<ModuleRespo
     readonly docJson: string;
     readonly openrpcPath: string;
     readonly sourcePath: string;
-    readonly envRefGroups: readonly (readonly string[])[];
+    readonly envRefGroups: ReturnType<typeof computeServiceEnvRefGroups>;
     readonly runtimeServiceSpec: JsonRpcServiceSpec;
   }> = [];
 
@@ -1394,7 +1408,8 @@ export async function runNetworkModule(rawRequest: unknown): Promise<ModuleRespo
     openrpc_path: entry.openrpcPath,
     command: commandByServiceId.get(entry.svc.service_id) ?? path.join(cliDir, "index.ts"),
     argv_prefix: config.packaging === "bundled" ? [entry.svc.service_id] : [],
-    env_ref_groups: entry.envRefGroups,
+    env_ref_groups: entry.envRefGroups.service,
+    method_env_ref_groups: entry.envRefGroups.methods,
     watch_paths: [entry.sourcePath],
   }));
 

@@ -237,6 +237,8 @@ export interface OpenRpcToModelOptions {
   readonly command: string;
   readonly argvPrefix?: readonly string[];
   readonly envRefGroups?: readonly EnvRefGroup[];
+  /** Groups a method needs beyond `envRefGroups`, by method name. */
+  readonly methodEnvRefGroups?: Readonly<Record<string, readonly EnvRefGroup[]>>;
   readonly commandStrategy?: CommandStrategy;
   readonly defaultTimeoutMs?: number;
 }
@@ -282,7 +284,12 @@ export function openRpcToCliModel(
       category,
       mutating: method["x-rex-mutating"],
       timeoutMs,
-      envRefGroups,
+      envRefGroups: [
+        ...envRefGroups,
+        ...((options.methodEnvRefGroups && Object.hasOwn(options.methodEnvRefGroups, method.name)
+          ? options.methodEnvRefGroups[method.name]
+          : undefined) ?? []),
+      ],
       params,
       resultSchema: method.result.schema,
       declaredErrorCodes: (method.errors ?? []).map((err) => err.code),

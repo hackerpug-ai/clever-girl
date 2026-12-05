@@ -21,14 +21,18 @@ export async function runGeneratorCli(
       config: { type: "string", short: "c", default: "rex-codegen.toml" },
       check: { type: "boolean" },
       watch: { type: "boolean" },
+      release: { type: "boolean" },
     },
   });
   if (values.check && values.watch) throw new Error("Use either --check or --watch");
+  if (values.release && values.watch)
+    throw new Error("Use --release with generate or --check, not --watch");
   const generator = createGenerator();
   if (!values.watch) {
     printSummary(
       await generator.generate(values.config, {
         check: values.check === true,
+        release: values.release === true,
         ...(onInput && { onInput }),
       }),
     );
