@@ -484,3 +484,22 @@ Source: TASK-04's cycle-2 blocked report (`cycle-2.blocked.json`, sha256 `cd4e18
 For TASK-07 (its file is not changed by this ask): its e2e.rex-codegen.toml must give the mise input an `include` list, or exclude these four commands; otherwise its generate exits 1 under this rule.
 
 Not changed: the objective; AC-2, AC-3, AC-5 and AC-6 and their text; every verify command; the test criteria table; the `reproduction` fixture; the Rex 1.0.1 pin; the dependency on TASK-03; the AGENT line; and every assertion 19a86fd proves. AC-1 and AC-4 keep their original sentences word for word and gain the text above. Added: two write paths, an agent instructions section, one out-of-scope line and two risks.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-04",
+  "commit_sha": "3013c94ab95be538960d0a5e70f27db297d3b82d",
+  "done": "The Python counter now returns -32602 with the original request ID for oversized integer arguments and -32600 for oversized numeric IDs. The Python timing and Usage metadata checks can run without Rex. All six acceptance checks and five workspace gates passed, with 158 tests and zero failures. The fresh checkout passed all 21 conformance probes twice and preserved the counter during the oversized-integer probes.",
+  "deviations": [
+    "The original acceptance RED receipts remain in place. The oversized-integer regression RED is in implementer-cycle-4/red/f-task-04-6.log."
+  ],
+  "concerns": [],
+  "findings": [
+    "The verified cycle-2 verdict recorded F-TASK-04-1, F-TASK-04-2, F-TASK-04-3 and F-TASK-04-4 as fixed and U-TASK-04-1 as resolved."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```

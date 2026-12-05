@@ -296,7 +296,7 @@
           ]
         },
         "TASK-03": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "e31fab9df7d3dfd730d6009b8fab6352607d5438",
           "triage": [
             {
@@ -388,8 +388,8 @@
           ]
         },
         "TASK-04": {
-          "status": "pending",
-          "merge_sha": null,
+          "status": "landed",
+          "merge_sha": "9fc3e0c6173a00cde114058178165bf7e43377fb",
           "triage": [
             {
               "at": "2026-12-03T20:47:05.742762Z",
@@ -404,6 +404,39 @@
               "reason": "revise ask ask-29 published at f6b6733e0fa049ea743b0c31109feb7a9eb4e81c",
               "by": "sprint_handoff publish-plan",
               "covers": []
+            },
+            {
+              "at": "2026-12-05T02:02:22.035931Z",
+              "route": "revised",
+              "reason": "revise ask ask-37 published at a9ddbdd245e352e78b77d72941f0d258160d5b85",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ],
+          "attempts": [
+            {
+              "at": "2026-12-05T01:23:26.069480Z",
+              "kind": "implementer",
+              "ref": "01a243cc-73d0-7163-a1a3-208b0773e648",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-05T01:43:07.288180Z",
+              "kind": "review_cycle",
+              "ref": "01a243cc-73d0-7163-a1a3-208b0773e648:cycle-1",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-05T02:02:33.222611Z",
+              "kind": "implementer",
+              "ref": "01a243f0-4565-7292-bd4f-dded866fc427",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-05T02:13:17.993776Z",
+              "kind": "review_cycle",
+              "ref": "01a243f0-4565-7292-bd4f-dded866fc427:cycle-2",
+              "by": "sprint_handoff record-review"
             }
           ]
         },
