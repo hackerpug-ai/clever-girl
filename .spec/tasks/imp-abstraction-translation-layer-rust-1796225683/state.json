@@ -297,7 +297,69 @@
         },
         "TASK-03": {
           "status": "pending",
-          "merge_sha": null
+          "merge_sha": null,
+          "triage": [
+            {
+              "at": "2026-12-04T21:58:13.573784Z",
+              "route": "revised",
+              "reason": "revise ask ask-28 published at b9994207966e389c1f448a3e16fe0cbf208a41e0",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-04T22:43:24.734190Z",
+              "route": "contract",
+              "reason": "AC-3 needs to define what the engine owns because AC-5 requires it to run user-supplied commands that can launch builds themselves. Preserve the no-build and no-binary guarantees for engine-owned behavior in ordinary generate and --check, and require a review of every reachable launch path plus operating-system exec traces with executable and arguments, filesystem checks, and failing controls for PATH, absolute-path, and Bun shell launches in both modes. Cycle 2 establishes AC-1, AC-4 through AC-6, and parts of AC-2 and AC-3, but it did not verify a standalone slice that can land with the shared generate and check entry points still accepting a bundle Rex rejects.",
+              "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-04T22:58:12.168587Z",
+              "route": "revised",
+              "reason": "revise ask ask-32 published at b5658f9ad6bf88cf24f4128ed0f15f6f242b317b",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-04T23:15:54.219762Z",
+              "route": "code",
+              "reason": "Cycle 2 checked duplicate names among built-in generated actions and deferred collisions with base_lua to Rex. Cycle 3 added a preflight for literal base names against the built-in name list, so engine.ts still lets both modes accept a bundle containing the same literal action name from a registered plugin. AC-2 requires both modes to reject that collision, and the emitted Lua exposes both names before any write, hook, or file comparison.",
+              "by": "kb-run-sprint driver",
+              "covers": []
+            }
+          ],
+          "attempts": [
+            {
+              "at": "2026-12-04T21:59:06.323325Z",
+              "kind": "implementer",
+              "ref": "01a24311-58b5-7131-a4ff-59775bc2b31d",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-04T22:25:55.924234Z",
+              "kind": "review_cycle",
+              "ref": "01a24311-58b5-7131-a4ff-59775bc2b31d:cycle-1",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-04T22:40:10.963132Z",
+              "kind": "review_cycle",
+              "ref": "01a24311-58b5-7131-a4ff-59775bc2b31d:cycle-2",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-04T22:59:00.970834Z",
+              "kind": "implementer",
+              "ref": "01a24348-3b8c-7de2-908b-638e7f97b682",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-04T23:14:07.346945Z",
+              "kind": "review_cycle",
+              "ref": "01a24348-3b8c-7de2-908b-638e7f97b682:cycle-3",
+              "by": "sprint_handoff record-review"
+            }
+          ]
         },
         "TASK-04": {
           "status": "pending",
@@ -307,6 +369,13 @@
               "at": "2026-12-03T20:47:05.742762Z",
               "route": "revised",
               "reason": "revise ask ask-8 published at da1ae928d051148e83eda332dc4c3a9a275e37ec",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-04T21:58:22.261064Z",
+              "route": "revised",
+              "reason": "revise ask ask-29 published at f6b6733e0fa049ea743b0c31109feb7a9eb4e81c",
               "by": "sprint_handoff publish-plan",
               "covers": []
             }
@@ -449,6 +518,12 @@
               "kind": "implementer",
               "ref": "e3b22081-bd63-4817-8757-55002fac29ba",
               "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-04T23:34:39.209418Z",
+              "kind": "review_cycle",
+              "ref": "e3b22081-bd63-4817-8757-55002fac29ba:cycle-4",
+              "by": "sprint_handoff record-review"
             }
           ],
           "triage": [
@@ -470,7 +545,16 @@
         },
         "TASK-07": {
           "status": "pending",
-          "merge_sha": null
+          "merge_sha": null,
+          "triage": [
+            {
+              "at": "2026-12-04T21:58:29.958017Z",
+              "route": "revised",
+              "reason": "revise ask ask-30 published at a1c4d9b054dc33fb63d9f2bf83d2c2a4e8e682d0",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ]
         },
         "TASK-08": {
           "status": "pending",
@@ -546,7 +630,7 @@
           ]
         },
         "TASK-12": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "182a26b35d3f77aa8b6e7ad03532584c18f6308f",
           "attempts": [
             {
@@ -573,6 +657,52 @@
               "at": "2026-12-04T06:03:53.312118Z",
               "route": "revised",
               "reason": "revise ask ask-25 published at ceb9140218bfc282f6de93b1deaf33571c5fb52b",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ]
+        },
+        "TASK-13": {
+          "status": "landed",
+          "merge_sha": "1452d927bb788047086c734dbdc16dab316048f2",
+          "attempts": [
+            {
+              "at": "2026-12-05T00:03:12.362684Z",
+              "kind": "implementer",
+              "ref": "01a24383-0188-7572-8def-e342fe613cc6",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-05T00:13:53.341655Z",
+              "kind": "implementer",
+              "ref": "01a2438c-ca63-7022-98c3-157c4603ba38",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-05T00:23:12.283320Z",
+              "kind": "review_cycle",
+              "ref": "01a2438c-ca63-7022-98c3-157c4603ba38:cycle-1",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-05T00:31:27.616069Z",
+              "kind": "implementer",
+              "ref": "01a2439c-e022-7120-a817-866f6283257b",
+              "by": "sprint_handoff register-implementer"
+            }
+          ],
+          "triage": [
+            {
+              "at": "2026-12-05T00:13:33.561375Z",
+              "route": "revised",
+              "reason": "revise ask ask-34 published at 7ba3b6ab4b64b392ac1548b9e7373ddb25146a17",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-05T00:31:08.889646Z",
+              "route": "revised",
+              "reason": "revise ask ask-35 published at 4f7d583498b2347b970bc7fd7ceef05aa9270b4a",
               "by": "sprint_handoff publish-plan",
               "covers": []
             }
@@ -1013,6 +1143,42 @@
               "exit 0 in both packagings, for every bundled service",
               "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports",
               "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies"
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-09",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-03",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-04T12:35:05-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": "2026-12-04T12:41:04-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-04T12:53:52-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "2",
+            "text_sha256": "4e83c18b20c86315f0280313d0675a787775ac0855d17fefae4ff155ac78e55f",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-09.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "Abstraction of the translation layer: one tool that reads any command-line program with a strongly typed interface and writes Rex Lua actions that match that interface and run the program through rex.exec.",
+            "gate_steps": [
+              "exit 0, its framing probes all passing, one report line per method.",
+              "0 errors and 0 warnings, and a second generate writing byte-identical Lua.",
+              "counter_get returns 4, and every refusal the doc shows reproduces with its exact code.",
+              "exit 0 in both packagings, for every bundled service.",
+              "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports.",
+              "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies."
             ],
             "no_gate_step_why": null
           },
