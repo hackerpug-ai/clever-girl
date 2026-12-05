@@ -96,8 +96,10 @@ const commandFields = z.strictObject({
   hide: bool.optional(),
   effect: effect.optional(),
   examples: z.array(example).optional(),
-  headings: z.array(z.unknown()).optional(),
-  mounts: z.array(z.unknown()).optional(),
+  headings: z.array(z.strictObject({ title: string, help: string })).optional(),
+  mounts: z
+    .array(z.strictObject({ run: string, synopsis: string.optional(), overrides_default: bool }))
+    .optional(),
   unknown_flags: string.nullish(),
   args_override_self: bool.optional(),
   args_conflicts_with_subcommands: bool.optional(),
@@ -133,42 +135,76 @@ const command: z.ZodType<UsageCommand> = commandFields.extend({
     z.lazy(() => command),
   ),
 });
+const configScalar = z.union([string, bool, z.number()]);
+const baseType = z.union([
+  z.enum(["bool", "string", "int", "uint", "float", "path", "url", "duration", "object"]),
+  z.strictObject({ custom: string }),
+]);
+type ConfigType =
+  | { kind: "base"; of: z.infer<typeof baseType> }
+  | { kind: "list" | "set" | "option"; of: ConfigType }
+  | { kind: "map"; of: [z.infer<typeof baseType>, ConfigType] }
+  | { kind: "union"; of: ConfigType[] };
+const configType: z.ZodType<ConfigType> = z.lazy(() =>
+  z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("base"), of: baseType }),
+    z.strictObject({ kind: z.enum(["list", "set", "option"]), of: configType }),
+    z.strictObject({ kind: z.literal("map"), of: z.tuple([baseType, configType]) }),
+    z.strictObject({ kind: z.literal("union"), of: z.array(configType) }),
+  ]),
+);
 const property = z.strictObject({
-  bindings: z.record(string, z.unknown()),
-  choices: z.unknown(),
-  cli: z.unknown(),
-  data_type: z.unknown(),
-  default: z.unknown(),
-  default_list: z.unknown(),
-  default_note: z.unknown(),
-  deprecated: z.unknown(),
-  deprecated_remove_at: z.unknown(),
-  deprecated_warn_at: z.unknown(),
-  env: z.unknown(),
-  envs: z.unknown(),
-  examples: z.unknown(),
-  extensions: z.unknown(),
-  help: z.unknown(),
-  help_heading: z.unknown(),
-  hide: z.unknown(),
-  long_help: z.unknown(),
-  merge: z.unknown(),
-  optional: z.unknown(),
-  parse: z.unknown(),
-  renamed_to: z.unknown(),
-  scope: z.unknown(),
-  since: z.unknown(),
-  value_type: z.strictObject({ kind: string, of: z.unknown().optional() }),
-  writes_to: z.unknown(),
+  optional: bool.optional(),
+  aliases: strings.optional(),
+  default: configScalar.nullable(),
+  default_note: string.nullable(),
+  data_type: z.enum(["null", "string", "integer", "float", "boolean"]),
+  value_type: configType.nullable(),
+  env: string.nullable(),
+  envs: strings,
+  deprecated_envs: strings.optional(),
+  cli: strings,
+  bindings: z.record(string, strings),
+  help: string.nullable(),
+  long_help: string.nullable(),
+  help_heading: string.nullable(),
+  choices: z.array(z.strictObject({ value: configScalar, help: string.nullable() })),
+  merge: z.enum(["replace", "union", "deep"]),
+  scope: z.enum(["any", "global", "env"]),
+  deprecated: string.nullable(),
+  deprecated_remove_at: string.nullable(),
+  deprecated_warn_at: string.nullable(),
+  renamed_to: string.nullable(),
+  hide: bool,
+  since: string.nullable(),
+  parse: string.nullable(),
+  writes_to: string.nullable(),
+  examples: strings,
+  default_list: z.array(configScalar),
+  extensions: z.array(z.tuple([string, configScalar])),
 });
 const usageDocument = z.strictObject({
   name: string,
   bin: string,
   cmd: command,
   config: z.strictObject({
-    files: z.array(z.unknown()),
+    files: z.array(
+      z.strictObject({
+        path: string,
+        findup: bool,
+        scope: z.enum(["project", "global", "system"]),
+        format: string.nullable(),
+      }),
+    ),
     props: z.record(string, property),
-    sources: z.record(string, z.unknown()),
+    sources: z.record(
+      string,
+      z.strictObject({
+        name: string.nullable(),
+        doc_hint: string.nullable(),
+        set_hint: string.nullable(),
+      }),
+    ),
   }),
   complete: completions,
   usage: string,
@@ -184,6 +220,33 @@ const usageDocument = z.strictObject({
   unknown_flags: string.nullish(),
 });
 
+function dumpIssues(issue: z.ZodError["issues"][number], parent: PropertyKey[] = []): string[] {
+  const path = [...parent, ...issue.path];
+  if (issue.code === "unrecognized_keys") {
+    return issue.keys.map((key) => `${[...path, key].join(".")}: unknown field`);
+  }
+  if (issue.code === "invalid_union") {
+    const named = issue.errors
+      .flatMap((branch) =>
+        branch.flatMap((child) =>
+          child.code === "invalid_type" && child.path.length === 0 ? [] : dumpIssues(child, path),
+        ),
+      )
+      .filter((message) => message.endsWith(": unknown field"));
+    if (named.length) return [...new Set(named)];
+  }
+  if (
+    issue.code === "invalid_type" &&
+    issue.input &&
+    typeof issue.input === "object" &&
+    !Array.isArray(issue.input) &&
+    Object.keys(issue.input).length
+  ) {
+    return Object.keys(issue.input).map((key) => `${[...path, key].join(".")}: unknown field`);
+  }
+  return [`${path.join(".")}: ${issue.message}`];
+}
+
 export function parseDump<T>(schema: z.ZodType<T>, stdout: string, label: string): T {
   let data: unknown;
   try {
@@ -191,14 +254,11 @@ export function parseDump<T>(schema: z.ZodType<T>, stdout: string, label: string
   } catch {
     throw new Error(`${label}: invalid JSON specification`);
   }
-  const result = schema.safeParse(data);
+  const result = schema.safeParse(data, { reportInput: true });
   if (result.success) return result.data;
-  const issues = result.error.issues.flatMap((issue) =>
-    issue.code === "unrecognized_keys"
-      ? issue.keys.map((key) => `${[...issue.path, key].join(".")}: unknown field`)
-      : [`${issue.path.join(".")}: ${issue.message}`],
+  throw new Error(
+    `${label}: ${result.error.issues.flatMap((issue) => dumpIssues(issue)).join("; ")}`,
   );
-  throw new Error(`${label}: ${issues.join("; ")}`);
 }
 
 export function parseUsageDump(stdout: string) {
@@ -388,7 +448,17 @@ function usageActions(
   const requiresSeparator = args.some((arg) => arg.double_dash === "Required");
   // The Rex argv protocol supports a separator before the entire positional
   // section. A command with parameters on both sides needs a different model.
-  if (requiresSeparator && args.some((arg) => arg.double_dash !== "Required")) return children;
+  if (requiresSeparator && args.some((arg) => arg.double_dash !== "Required")) {
+    const selected = config.selection?.include?.some((pattern) =>
+      new Bun.Glob(pattern).match(name),
+    );
+    const excluded = config.selection?.exclude?.some((pattern) =>
+      new Bun.Glob(pattern).match(name),
+    );
+    if (selected && !excluded)
+      throw new Error(`${name} requires positional arguments on both sides of --`);
+    return children;
+  }
   const positionals: ArgvPositionalSpec[] = args.map((a) => ({
     name: a.name,
     ...(a.help && { description: a.help }),

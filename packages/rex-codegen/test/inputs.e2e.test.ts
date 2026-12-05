@@ -132,6 +132,62 @@ options.usage_command = ${json(usage)}
   30000,
 );
 
+test.skipIf(luaToolSkip(REX_BIN) || luaToolSkip(mise))(
+  "AC-1 F-TASK-04-1 explicitly selected mixed-position command reports the separator limitation",
+  async () => {
+    const usagePath = await runCmd([mise ?? "mise", "where", "usage@7.5.0"]);
+    const usage = Bun.which("usage") ?? join(usagePath.stdout.trim(), "usage");
+    const p = await project(`[inputs.mise]
+loader = "usage"
+command = ${json(mise)}
+selection.include = ["exec"]
+options.usage_command = ${json(usage)}
+`);
+    const native = await runCmd(
+      [mise ?? "mise", "exec", "usage@7.5.0", "--", "/usr/bin/printf", "%s\n", "--literal"],
+      { cwd: p.dir },
+    );
+    expect(native.exitCode, native.stderr).toBe(0);
+    expect(native.stdout).toBe("--literal\n");
+    console.log("Native mise exec accepted usage@7.5.0 before -- and passed --literal to printf");
+    const result = await p.generate();
+    expect(result.stderr).toContain("exec requires positional arguments on both sides of --");
+    expect(result.exitCode).toBe(1);
+    expect(await Bun.file(p.lua).exists()).toBe(false);
+    console.log(result.stderr.trim());
+  },
+);
+
+test.skipIf(luaToolSkip(REX_BIN) || luaToolSkip(mise))(
+  "AC-1 F-TASK-04-2 identifies unknown fields inside Usage config metadata",
+  async () => {
+    const usagePath = await runCmd([mise ?? "mise", "where", "usage@7.5.0"]);
+    const usage = Bun.which("usage") ?? join(usagePath.stdout.trim(), "usage");
+    const dump = parseUsageDump(
+      await readTool([usage, "generate", "json", "-f", "-"], REPO_ROOT, 10_000, [
+        mise ?? "mise",
+        "usage",
+      ]),
+    );
+    const props = dump.config.props;
+    expect(props.offline).toBeDefined();
+    const invalid = {
+      ...dump,
+      config: {
+        ...dump.config,
+        props: {
+          ...props,
+          offline: { ...props.offline, cli: ["--check", { review_unknown_field: true }] },
+        },
+      },
+    };
+    expect(() => parseUsageDump(json(invalid))).toThrow(
+      "config.props.offline.cli.1.review_unknown_field",
+    );
+    console.log("Usage 7.5.0 dump rejected config.props.offline.cli.1.review_unknown_field");
+  },
+);
+
 test.skipIf(luaToolSkip(REX_BIN) || luaToolSkip(just))(
   "AC-2 preserves just exit status and timeout and refuses option-like positionals",
   async () => {
@@ -162,6 +218,27 @@ timeout_ms = 500
     expect(() =>
       parseJustDump(json({ ...parsed, settings: { ...parsed.settings, unexpected: true } })),
     ).toThrow("settings.unexpected: unknown field");
+    const show = parsed.recipes.show;
+    if (!show) throw new Error("Expected the real Just show recipe");
+    expect(show.attributes).toContainEqual({ group: "proof" });
+    expect(show.attributes).toContainEqual(
+      expect.objectContaining({ arg: expect.objectContaining({ pattern: [".+"] }) }),
+    );
+    const attributePath = `recipes.show.attributes.${show.attributes.length}.review_unknown_attribute`;
+    const invalid = {
+      ...parsed,
+      recipes: {
+        ...parsed.recipes,
+        show: {
+          ...show,
+          attributes: [...show.attributes, { review_unknown_attribute: true }],
+        },
+      },
+    };
+    expect(() => parseJustDump(json(invalid))).toThrow(attributePath);
+    console.log(
+      `Just 1.59.0 dump loaded real group and arg attributes and rejected ${attributePath}`,
+    );
     const rex = await isolated(p);
     try {
       const failed = parseLuaActionError((await rex.doAction("just_fail")).stderr);
@@ -413,6 +490,10 @@ test("AC-4 checks generated Python CLI conformance, drift, and persistent state"
     ["counter_get", false],
     ["counter_add", true],
   ]);
+  for (const method of doc.methods) {
+    expect(method.errors?.map(({ code }) => code)).toEqual([-32092]);
+  }
+  console.log("Generated Python methods each advertise -32092 as their application error");
   expect(doc.methods[1]?.params[0]?.schema).toEqual({ type: "integer", minimum: 1, maximum: 1000 });
   expect((await lstat(bin)).mode & 0o777).toBe(0o755);
   const clean = await generate("check");

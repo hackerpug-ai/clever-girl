@@ -22,7 +22,6 @@ def method(name, summary, description, mutating, params):
         "params": params,
         "errors": [
             {"code": -32092, "message": "Configuration refused"},
-            {"code": -32603, "message": "Internal error"},
         ],
         "result": {
             "name": "count",

@@ -7,6 +7,8 @@ slow:
     @touch started
     @exec sleep 3
 
-# Return the supplied argument.
+[doc("Return the supplied argument.")]
+[group("proof")]
+[arg("message", pattern=".+")]
 show message:
     @printf '%s\n' {{quote(message)}}

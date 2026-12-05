@@ -14,9 +14,79 @@ const integer = z.number().int().nonnegative();
 const nullableString = string.nullable();
 const token = string.regex(/^[\p{L}_][\p{L}\p{N}_-]*$/u);
 
-// Just serializes expressions as scalar literals or positional expression trees.
-const expression = z.union([string, z.array(z.unknown())]);
-const attributes = z.array(z.union([string, z.record(string, z.unknown())]));
+// Just 1.59.0 serializes expressions as strings or tagged positional arrays.
+type Expression = string | [string, ...(Expression | null)[]];
+const expression: z.ZodType<Expression> = z.lazy(() => {
+  const binary = z.enum(["and", "or", "==", "!=", "=~", "!~", "concatenate", "list-concatenate"]);
+  return z.union([
+    string,
+    z.tuple([binary, expression, expression]),
+    z.tuple([z.literal("assert"), expression, expression.nullable()]),
+    z.tuple([z.enum(["evaluate", "variable"]), string]),
+    z.tuple([z.literal("call"), string]).rest(expression),
+    z.tuple([z.literal("if"), expression, expression, expression.nullable()]),
+    z.tuple([z.literal("format"), string]).rest(expression),
+    z.tuple([z.literal("join"), expression.nullable(), expression]),
+    z.tuple([z.literal("list")]).rest(expression),
+    z.tuple([z.literal("not"), expression]),
+  ]);
+});
+
+const interpreter = z.strictObject({ command: string, arguments: strings });
+const argumentAttribute = z.strictObject({
+  help: nullableString,
+  long: nullableString,
+  max: integer.nullable(),
+  min: integer.nullable(),
+  name: string,
+  pattern: strings.nullable(),
+  short: nullableString,
+  value: expression.nullable(),
+});
+const unitAttribute = z.enum([
+  "android",
+  "default",
+  "dragonfly",
+  "exit-message",
+  "freebsd",
+  "linux",
+  "macos",
+  "netbsd",
+  "no-cd",
+  "no-exit-message",
+  "no-quiet",
+  "openbsd",
+  "parallel",
+  "positional-arguments",
+  "private",
+  "shell",
+  "unix",
+  "windows",
+]);
+const valueAttribute = z
+  .strictObject({
+    arg: argumentAttribute.optional(),
+    cache: z
+      .strictObject({
+        environment: expression.nullable(),
+        extra: expression.nullable(),
+        inputs: expression.nullable(),
+        outputs: expression.nullable(),
+      })
+      .optional(),
+    confirm: expression.nullable().optional(),
+    continue: z.array(z.enum(["SIGHUP", "SIGINFO", "SIGINT", "SIGQUIT", "SIGTERM"])).optional(),
+    doc: expression.nullable().optional(),
+    env: z.tuple([expression, expression]).optional(),
+    extension: string.optional(),
+    group: string.optional(),
+    metadata: strings.optional(),
+    script: interpreter.nullable().optional(),
+    timestamp: expression.nullable().optional(),
+    "working-directory": expression.optional(),
+  })
+  .refine((item) => Object.keys(item).length === 1, "Expected exactly one attribute variant");
+const attributes = z.array(z.union([unitAttribute, valueAttribute]));
 const parameter = z.strictObject({
   default: expression.nullable(),
   export: bool,
@@ -28,7 +98,7 @@ const parameter = z.strictObject({
   min: integer.nullable(),
   multiple: bool,
   name: token,
-  pattern: nullableString,
+  pattern: strings.nullable(),
   short: nullableString,
   value: expression.nullable(),
 });
@@ -69,11 +139,11 @@ const settings = z.strictObject({
   no_exit_message: bool,
   positional_arguments: bool,
   quiet: bool,
-  shell: z.strictObject({ command: string, arguments: strings }).nullable(),
+  shell: interpreter.nullable(),
   tempdir: nullableString,
   unstable: bool,
   windows_powershell: bool,
-  windows_shell: z.strictObject({ command: string, arguments: strings }).nullable(),
+  windows_shell: interpreter.nullable(),
   working_directory: nullableString,
 });
 const dump = z.strictObject({
@@ -93,7 +163,7 @@ const dump = z.strictObject({
   settings,
   source: string,
   unexports: strings,
-  warnings: z.array(z.unknown()),
+  warnings: z.array(z.strictObject({ message: string })),
 });
 
 export function parseJustDump(stdout: string) {
@@ -101,7 +171,12 @@ export function parseJustDump(stdout: string) {
 }
 
 function parameterSchema(p: z.infer<typeof parameter>, multiple: boolean): JsonSchema {
-  const scalar = { type: "string" as const, ...(p.pattern !== null && { pattern: p.pattern }) };
+  const scalar: JsonSchema = {
+    type: "string",
+    ...(p.pattern?.length && {
+      anyOf: p.pattern.map((pattern) => ({ type: "string", pattern: `^(?:${pattern})$` })),
+    }),
+  };
   if (!multiple) return { ...scalar, ...(typeof p.default === "string" && { default: p.default }) };
   const minimum = p.min ?? (p.kind === "plus" ? 1 : 0);
   return {
