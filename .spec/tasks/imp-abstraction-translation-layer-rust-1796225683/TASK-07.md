@@ -522,3 +522,34 @@ No assertion that 3953bed proves is lowered. AC-4 keeps:
 - Biome 2.6.8 and the full Identity suite, which only gets a longer, still finite deadline;
 - lint, typecheck and fallow;
 - every Rex call, including the live bind and health.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-07",
+  "commit_sha": "1d369250011dabbed1c901202212a04ca0b99b5a",
+  "done": "AC-4 now asserts the Worker’s HTTP 204 close response alongside Rex null and credential-file cleanup. AC-5 scans for the actual badge and refresh token minted during conformance. All six focused checks and the full live workspace receipt passed. The receipt reads “168 pass”, “0 fail”, and “Ran 168 tests across 14 files. [1075.16s]”.",
+  "deviations": [
+    "The 200/null mutation ran only the live Identity portion in a disposable clone, and the clean AC-4 and workspace commands ran the entire Identity package suite.",
+    "The live workspace receipt also supplies current proof for the workspace test gate because its flags leave the same tests enabled with CI unset and the tools present."
+  ],
+  "concerns": [
+    "The historical parameter child exit and limiter reset timestamp were unavailable. The controlled experiments show how both assertions fail and the exact observations retained from the historical run are stated separately."
+  ],
+  "findings": [
+    "The plain serial trunk baseline at bf2b3a6 passed 161 tests, including both unchanged network cases.",
+    "A controlled launch hold on trunk reproduced the network failures with SIGKILL and exit 137 at 15004 ms against the 15000 ms cap and at 3004 ms against the 3000 ms cap.",
+    "The natural pinned Identity diagnostic recorded 429, 429, 429, while the crossed-window diagnostic observed 401 about 41 seconds after the first 429 and failed the original assertion.",
+    "Each report leak control failed at identity-report.json, and both controls checked combined stdout and stderr for the actual credential and found it absent."
+  ],
+  "scope_impact": [
+    {
+      "target": "TASK-07",
+      "found": "Home One AC-27 assumes the 429 assertions stay within one live 60-second bind-limiter window across an intervening D1 query. The controlled run observed the limiter reset and reproduced the upstream 401 and original failing assertion.",
+      "change": "Route any stabilization to Home One’s apps/identity/cli/client.test.ts:4125-4142 and retain TASK-07’s pinned full Identity suite."
+    }
+  ],
+  "feedback": []
+}
+```

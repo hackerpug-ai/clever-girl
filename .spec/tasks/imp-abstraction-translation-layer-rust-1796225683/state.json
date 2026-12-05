@@ -603,13 +603,27 @@
           ]
         },
         "TASK-07": {
-          "status": "pending",
-          "merge_sha": null,
+          "status": "landed",
+          "merge_sha": "d4e1b80efaa73ab18366aedabe19e88d07f810ee",
           "triage": [
             {
               "at": "2026-12-04T21:58:29.958017Z",
               "route": "revised",
               "reason": "revise ask ask-30 published at a1c4d9b054dc33fb63d9f2bf83d2c2a4e8e682d0",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-05T04:24:17.356201Z",
+              "route": "world",
+              "reason": "The AC-4 repeat counted its own verification shell as a surviving enrollment helper, so reliable proof under the existing contract needs a process-ownership fix in Home One. The clean pinned clone passed three focused SIGINT runs and all 57 tests in the enrollment file, so the baseline did not reproduce the intermittent failure. The 180-second and 480-second subprocess deadlines are a separate verification budget problem, with no evidence that the SIGINT assertion caused either timeout.",
+              "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-05T20:44:31.935444Z",
+              "route": "revised",
+              "reason": "revise ask ask-39 published at bf2b3a63ed9ea437827e50cac314ff4e6b431594",
               "by": "sprint_handoff publish-plan",
               "covers": []
             }
@@ -620,6 +634,24 @@
               "kind": "implementer",
               "ref": "01a24404-9cff-7b22-9110-8d148be67878",
               "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-05T03:42:43.794757Z",
+              "kind": "implementer",
+              "ref": "01a2444b-f532-7252-b07f-050908b53a1a",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-05T20:45:09.289255Z",
+              "kind": "implementer",
+              "ref": "01a247f4-09f6-74a1-9295-2bf4735c472a",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-05T22:36:20.283099Z",
+              "kind": "review_cycle",
+              "ref": "01a247f4-09f6-74a1-9295-2bf4735c472a:cycle-1",
+              "by": "sprint_handoff record-review"
             }
           ]
         },
@@ -776,7 +808,7 @@
           ]
         },
         "TASK-14": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "0a1fad030a8f565e6d48aba2b955aa47edb48f79",
           "attempts": [
             {
@@ -1286,6 +1318,99 @@
             "by": "owner-question-reader"
           },
           "holds": null,
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-11",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-07",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-04T21:25:25-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": "2026-12-04T21:26:50-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-04T22:06:58-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "0311b7f2ce3c5f3525e1c99aa2fc1ca9f1ec512fba773669522960da5d777a3d",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-11.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "The end-to-end proof through Rex, live Agent Content and Identity, and the receipt: A maintainer can describe a service once … and generate Rex Lua actions for it with the new rex-codegen package, run every generated action through an isolated Rex server against the pinned error table.",
+            "gate_steps": [
+              "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports.",
+              "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies."
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-12",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-07",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-04T23:02:19-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": "2026-12-04T23:03:31-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-05T06:50:52-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "baf59b304ac59ed98749a035ddd6dd25158592d5c4fab34c76a5ceac46dddfbd",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-12.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "End-to-end proof: network chain through Rex, live Agent Content and Identity in a temporary home-one copy, timing receipt: The end-to-end proof through Rex, live Agent Content and Identity, and the receipt",
+            "gate_steps": [],
+            "no_gate_step_why": "The packet says the live Identity test can proceed without this fix, and the plan calls for testing in a temporary Home One copy."
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-13",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-07",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-05T12:59:25-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": "2026-12-05T13:00:36-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-05T13:15:27-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "16b7afac09ee1e8c902a5a70019d003c61970417264642b34ddd0b4291da13b1",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-13.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "End-to-end proof: network chain through Rex, live Agent Content and Identity in a temporary home-one copy, timing receipt: The end-to-end proof through Rex, live Agent Content and Identity, and the receipt",
+            "gate_steps": [
+              "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports.",
+              "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies."
+            ],
+            "no_gate_step_why": null
+          },
           "delivered": "sent"
         }
       ]
