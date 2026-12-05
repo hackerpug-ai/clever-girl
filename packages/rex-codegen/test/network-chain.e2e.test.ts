@@ -429,6 +429,25 @@ test.skipIf(skipLiveWorkers || missingChainTool)(
           env: agent.env,
         });
         await compileNetworkModules(agent.config);
+        const rex = await startIsolatedRex({
+          configPath: agent.lua,
+          tempDir: join(dir, "agent-rex"),
+          env: agent.env,
+        });
+        try {
+          expect((await rex.doAction("agent_content_list_agents")).exitCode).toBe(0);
+          const missing = await rex.doAction("agent_content_get_agent", { name: "absent" });
+          expect(missing.exitCode).not.toBe(0);
+          expect(missing.stderr.includes(agent.token)).toBe(false);
+          expect(parseLuaActionError(missing.stderr)).toMatchObject({
+            error: "rpc_error",
+            rpc_code: 404,
+          });
+          captures.push(["Agent Content Rex error", missing.stderr]);
+        } finally {
+          await rex.stop();
+          captures.push(["Agent Content Rex server log", rex.getLogs()]);
+        }
       } finally {
         await agent.worker.stop();
       }
@@ -458,6 +477,9 @@ test.skipIf(skipLiveWorkers || missingChainTool)(
           expect((await rex.doAction("identity_close")).exitCode).toBe(0);
           const refused = await rex.doAction("identity_refresh");
           expect(refused.exitCode).not.toBe(0);
+          expect(
+            [live.secret, ...identitySecrets].some((secret) => refused.stderr.includes(secret)),
+          ).toBe(false);
           expect(parseLuaActionError(refused.stderr)).toMatchObject({
             error: "config_refused",
             rpc_code: -32092,
@@ -532,6 +554,7 @@ preset = "bundle"
       try {
         const reply = await rex.doAction("stderr_drive_readonly", params);
         expect(reply.exitCode).not.toBe(0);
+        expect(reply.stderr.includes(stderrCanary)).toBe(false);
         expect(parseLuaActionError(reply.stderr)).toMatchObject({
           error: "service_unavailable",
           exit_code: 7,
@@ -565,6 +588,7 @@ preset = "bundle"
       ] as const;
       const paths = [
         identity.config,
+        join(identity.cwd, ".fallowrc.json"),
         agent.config,
         fixtureConfig,
         join(dir, "agent-content-report.json"),
