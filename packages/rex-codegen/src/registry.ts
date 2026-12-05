@@ -1,3 +1,5 @@
+import { openRpcLoader } from "./loaders/openrpc.ts";
+import { openRpcDiscoverLoader } from "./loaders/openrpc-discover.ts";
 import type { CliModel } from "./model.ts";
 import { rexLuaPlugin } from "./plugins/rex-lua/index.ts";
 
@@ -16,6 +18,7 @@ export type PluginOutput = {
   readonly prepend?: string;
   readonly content: string;
   readonly append?: string;
+  readonly actions?: readonly string[];
 };
 
 export type PluginContext = {
@@ -31,7 +34,7 @@ export type OutputPlugin<TOptions = Readonly<Record<string, unknown>>> = {
 };
 
 export type CodegenRegistry = {
-  registerLoader(loader: SpecLoader): void;
+  registerLoader<TConfig>(loader: SpecLoader<TConfig>): void;
   getLoader(kind: string): SpecLoader | undefined;
   listLoaders(): readonly string[];
   registerPlugin<TOptions = Readonly<Record<string, unknown>>>(
@@ -72,11 +75,11 @@ export function createRegistry(): CodegenRegistry {
   const plugins = new Map<string, OutputPlugin<unknown>>();
 
   return {
-    registerLoader(loader: SpecLoader): void {
+    registerLoader<TConfig>(loader: SpecLoader<TConfig>): void {
       if (loaders.has(loader.kind)) {
         throw new Error(`Loader "${loader.kind}" is already registered`);
       }
-      loaders.set(loader.kind, loader);
+      loaders.set(loader.kind, loader as SpecLoader);
     },
     getLoader(kind: string): SpecLoader | undefined {
       return loaders.get(kind);
@@ -102,10 +105,12 @@ export function createRegistry(): CodegenRegistry {
 }
 
 /**
- * Creates a registry pre-populated with built-in plugins (`rex-lua`).
+ * Creates a registry pre-populated with the OpenRPC loaders and `rex-lua`.
  */
 export function createDefaultRegistry(): CodegenRegistry {
   const registry = createRegistry();
+  registry.registerLoader(openRpcLoader);
+  registry.registerLoader(openRpcDiscoverLoader);
   registry.registerPlugin(rexLuaPlugin);
   return registry;
 }
