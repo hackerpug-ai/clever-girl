@@ -449,13 +449,12 @@ function usageActions(
   // The Rex argv protocol supports a separator before the entire positional
   // section. A command with parameters on both sides needs a different model.
   if (requiresSeparator && args.some((arg) => arg.double_dash !== "Required")) {
-    const selected = config.selection?.include?.some((pattern) =>
-      new Bun.Glob(pattern).match(name),
-    );
+    const included =
+      config.selection?.include?.some((pattern) => new Bun.Glob(pattern).match(name)) ?? true;
     const excluded = config.selection?.exclude?.some((pattern) =>
       new Bun.Glob(pattern).match(name),
     );
-    if (selected && !excluded)
+    if (included && !excluded)
       throw new Error(`${name} requires positional arguments on both sides of --`);
     return children;
   }

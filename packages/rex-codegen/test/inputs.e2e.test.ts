@@ -159,6 +159,56 @@ options.usage_command = ${json(usage)}
 );
 
 test.skipIf(luaToolSkip(REX_BIN) || luaToolSkip(mise))(
+  "AC-1 refuses selected mixed-position commands in generate and check mode",
+  async () => {
+    const input = `[inputs.mise]
+loader = "usage"
+command = ${json(mise)}
+`;
+    const mixed = ["exec", "bootstrap.repos.exec", "tasks.add", "tasks.set"];
+    for (const name of [...mixed, undefined]) {
+      const p = await project(input + (name ? `selection.include = ${json([name])}\n` : ""));
+      for (const args of [[], ["--check"]]) {
+        const result = await p.generate(args);
+        expect(result.exitCode, result.stderr).toBe(1);
+        const diagnostics = (name ? [name] : mixed).map(
+          (action) => `input mise: ${action} requires positional arguments on both sides of --`,
+        );
+        expect(diagnostics).toContain(result.stderr.trim());
+        expect(await Bun.file(p.lua).exists()).toBe(false);
+        console.log(`mise ${args[0] ?? "generate"} -> ${result.stderr.trim()}`);
+      }
+    }
+
+    const excluded = await project(`${input}selection.exclude = ${json(mixed)}\n`);
+    const generated = await excluded.generate();
+    expect(generated.exitCode, generated.stderr).toBe(0);
+    expect(generated.stderr).not.toContain("requires positional arguments on both sides of --");
+    const lua = await Bun.file(excluded.lua).text();
+    for (const name of mixed) expect(lua).not.toContain(`"mise_${name.replaceAll(".", "_")}"`);
+
+    const config = (await readGeneratorConfig(excluded.config)).inputs.mise;
+    if (!config) throw new Error("Expected a real mise input");
+    const loaded = await usageLoader.load(config, {
+      configDir: excluded.dir,
+      cwd: excluded.dir,
+      inputId: "mise",
+    });
+    if (!("actions" in loaded)) throw new Error("Expected one mise model");
+    const actions = new Map(loaded.actions.map((action) => [action.name, action.protocol]));
+    for (const name of mixed) expect(actions.has(name)).toBe(false);
+    for (const name of ["oci.run", "dotfiles.capture", "generate.git-pre-commit"]) {
+      expect(actions.get(name)).toMatchObject({ doubleDash: true });
+    }
+    for (const name of ["ssh", "watch", "install"]) {
+      expect(actions.get(name)).toMatchObject({ doubleDash: false });
+    }
+    console.log(`mise generate wrote ${excluded.lua} after excluding ${mixed.join(", ")}`);
+  },
+  30000,
+);
+
+test.skipIf(luaToolSkip(REX_BIN) || luaToolSkip(mise))(
   "AC-1 F-TASK-04-2 identifies unknown fields inside Usage config metadata",
   async () => {
     const usagePath = await runCmd([mise ?? "mise", "where", "usage@7.5.0"]);
@@ -459,6 +509,35 @@ test("AC-6 wires the example through config without linking concrete modules", a
     `grep over ${PACKAGE_ROOT}/src and package.json returned no matches; config produced ${p.lua}`,
   );
 }, 30000);
+
+test("AC-4 checks committed Python module outputs without writing them", async () => {
+  const configDir = join(REPO_ROOT, "examples/python-module");
+  const snapshot = async (name: string) => {
+    const path = join(configDir, name);
+    const stat = await lstat(path, { bigint: true });
+    return {
+      bytes: await Bun.file(path).bytes(),
+      mode: stat.mode & 0o777n,
+      mtime: stat.mtimeNs,
+    };
+  };
+  const outputs = ["counter.openrpc.json", "counter_cli.py"];
+  const before = await Promise.all(outputs.map(snapshot));
+  expect(before.map(({ mode }) => mode)).toEqual([0o644n, 0o755n]);
+  const checked = await runCmd(["python3", moduleScript], {
+    stdinText: `${json({
+      protocol: "clever-girl-module/v1",
+      mode: "check",
+      input_id: "counter",
+      config_dir: configDir,
+      module_config: {},
+    })}\n`,
+  });
+  expect(checked.exitCode, checked.stderr).toBe(0);
+  expect(JSON.parse(checked.stdout).drifted_files).toEqual([]);
+  expect(await Promise.all(outputs.map(snapshot))).toEqual(before);
+  console.log("Python module check reported drifted_files: [] with bytes, modes and mtimes intact");
+});
 
 test("AC-4 checks generated Python CLI conformance, drift, and persistent state", async () => {
   const dir = await makeShortTempDir("cg-counter-");
