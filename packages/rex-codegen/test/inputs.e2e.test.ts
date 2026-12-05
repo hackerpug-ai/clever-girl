@@ -208,7 +208,7 @@ command = ${json(mise)}
   30000,
 );
 
-test.skipIf(luaToolSkip(REX_BIN) || luaToolSkip(mise))(
+test.skipIf(luaToolSkip(mise))(
   "AC-1 F-TASK-04-2 identifies unknown fields inside Usage config metadata",
   async () => {
     const usagePath = await runCmd([mise ?? "mise", "where", "usage@7.5.0"]);
@@ -441,18 +441,24 @@ module_config.auth.env = "COUNTER_FILE"
 `;
 }
 
+test("AC-5 reports timings for Python module generate and check", async () => {
+  const p = await project(counterInput());
+  for (const args of [[], ["--check"]]) {
+    const result = await p.generate(args);
+    expect(result.exitCode, result.stderr).toBe(0);
+    const summary = JSON.parse(result.stdout);
+    expect(summary.elapsed_ms).toBeGreaterThan(0);
+    console.log(`TIMING ${args[0] ?? "generate"} ${summary.elapsed_ms} ms`);
+  }
+}, 30000);
+
 test.skipIf(luaToolSkip(REX_BIN))(
   "AC-5 exercises the configured Python module through an isolated Rex server",
   async () => {
     await requireToolVersion(requireRexBin(), ["version"], "rex 1.0.1");
     const p = await project(counterInput());
-    for (const args of [[], ["--check"]]) {
-      const result = await p.generate(args);
-      expect(result.exitCode, result.stderr).toBe(0);
-      const summary = JSON.parse(result.stdout);
-      expect(summary.elapsed_ms).toBeGreaterThan(0);
-      console.log(`TIMING ${args[0] ?? "generate"} ${summary.elapsed_ms} ms`);
-    }
+    const generated = await p.generate();
+    expect(generated.exitCode, generated.stderr).toBe(0);
     const counterPath = join(p.dir, "count");
     const rex = await isolated(p, { COUNTER_FILE: counterPath });
     try {
@@ -612,11 +618,23 @@ test("AC-4 checks generated Python CLI conformance, drift, and persistent state"
   const add = (id: number | null | undefined, params: unknown) =>
     `${json({ jsonrpc: "2.0", id, method: "counter_add", params })}\n`;
   const valid = add(1, { by: 2 });
+  const oversized = "9".repeat(5000);
   expect(await call(add(undefined, { by: 2 }))).toEqual({ exitCode: 2, stdout: "", stderr: "" });
   for (const [request, code, issues] of [
     [valid + valid, -32600, undefined],
     [add(null, { by: 2 }), -32600, undefined],
     [add(1, { by: 0 }), -32602, [{ field: "by", code: "range_or_type" }]],
+    [
+      valid.replace('"by":2', `"by":${oversized}`),
+      -32602,
+      [{ field: "by", code: "range_or_type" }],
+    ],
+    [
+      valid.replace('"by":2', `"by":-${oversized}`),
+      -32602,
+      [{ field: "by", code: "range_or_type" }],
+    ],
+    [valid.replace('"id":1', `"id":${oversized}`), -32600, undefined],
     [add(1, [2]), -32602, [{ field: "by", code: "by_name_required" }]],
   ] as const) {
     const reply = await call(request);

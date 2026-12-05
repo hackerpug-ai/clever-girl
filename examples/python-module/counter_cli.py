@@ -11,6 +11,7 @@ import tempfile
 
 MAX_FRAME = 1024 * 1024
 MAX_INTEGER = 2 ** 53 - 1
+MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
 DOCUMENT = Path(__file__).with_name("counter.openrpc.json")
 
 
@@ -30,6 +31,14 @@ def integer(value):
     if type(value) is int:
         return -MAX_INTEGER <= value <= MAX_INTEGER
     return type(value) is float and value.is_integer() and -MAX_INTEGER <= value <= MAX_INTEGER
+
+
+def parse_integer(token):
+    # Long integer tokens are valid JSON. Keep an out-of-range value so the
+    # request or parameter validator can reject it without converting it.
+    if len(token.removeprefix("-")) > MAX_INTEGER_DIGITS:
+        return MAX_INTEGER + 1
+    return int(token)
 
 
 def reject_constant(_):
@@ -93,7 +102,9 @@ def main():
     if len(raw) > MAX_FRAME or b"\n" in frame or b"\r" in frame:
         return fail(None, -32600, "Invalid request")
     try:
-        request = json.loads(frame.decode("utf-8"), parse_constant=reject_constant)
+        request = json.loads(
+            frame.decode("utf-8"), parse_int=parse_integer, parse_constant=reject_constant
+        )
     except (UnicodeError, ValueError, RecursionError):
         return fail(None, -32700, "Parse error")
     if (
