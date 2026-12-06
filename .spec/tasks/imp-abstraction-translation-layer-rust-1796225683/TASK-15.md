@@ -268,3 +268,21 @@ Probed 2026-12-05 on this Mac with Bun 1.4.2 and git 2.50.1, on trunk 36cccb8 (h
   - Changed: agent instruction 1 says where a later attempt starts; 4 names the diff check's base after a trunk merge; 6 and 7 run the GREEN and the root run last, on the commit sent to review.
   - Unchanged: AC-1's text and verify command, the controls, the probe, the scoped greps, the diff check's assertion (1 insertion and 1 deletion in helpers.ts), the run-alone rule, the write path, the dependency and the AGENT line. No assertion is lowered.
   - Re-probed 2026-12-06 in the TASK-15 worktree at e6bc327 (clean): `git diff --stat 9e8e80d e6bc327` names only packages/rex-codegen/test/helpers.ts, 1 insertion and 1 deletion; `git diff --quiet 70a71ff e6bc327 -- packages/` exits 0, since the merge brought only TASK-15.md; the retained GREEN, `implementer-cycle-1/green/ac-1.log`, records HEAD 70a71ff5648c965cd306ca6ecbc3aeda9d9bf1c4 on line 3.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-15",
+  "commit_sha": "728d8f7cc9ea3840e1b4591dbeec7079b2ef6f4b",
+  "done": "The clean review candidate pins Home One Identity to e36fc5d24ba52e500e6c9ac17d1a642366bb8d42 with a one-line change in helpers.ts. Fresh cycle-4 verification passed on that candidate. Focused AC-4 used one pinned copy, the workspace suite used four pinned copies and passed 168 tests with zero failures, and all four remaining root gates passed on the same commit.",
+  "deviations": [],
+  "concerns": [],
+  "findings": [
+    "implementer-cycle-4/green/ac-1.log:57 records zero active Workers at launch, and implementer-cycle-4/green/host-observation.log:33 records a separate Wrangler process that appeared after launch.",
+    "implementer-cycle-4/green/ac-1.log:6 records that the local Home One source HEAD had advanced to e3969aba5b0edf37e97e94f116f0b53a36a10375, while every live Identity copy in the focused and workspace runs still used e36fc5d24."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
