@@ -654,4 +654,126 @@ describe("rex-module characterization", () => {
       message: "Module bundle retained external package import(s): fs",
     });
   });
+
+  test("forwardEnv refusals identify the entry by position through the API and the CLI, and write nothing", async () => {
+    const tmp = await makeTempDir("cg-rex-char-forward-");
+    const srcDir = path.join(tmp, "src");
+    await mkdir(srcDir, { recursive: true });
+    await writeSingleOpRouter(srcDir);
+    const source = makeSimpleSource(srcDir);
+    const cases: ReadonlyArray<readonly [readonly string[], string]> = [
+      [
+        ["PATH"],
+        "--forward-env[1] is reserved: it changes how Bun, Node, the loader, TLS or proxying behave",
+      ],
+      [["lower"], "--forward-env[1] must match ^[A-Z][A-Z0-9_]*$"],
+      [["SVC_TOKEN", "SVC_TOKEN"], "--forward-env[2] repeats --forward-env[1]"],
+      [
+        ["NOT_REFERENCED"],
+        "--forward-env[1] is not read by any generated action's url, headers or auth",
+      ],
+    ];
+    for (const [forwardEnv, message] of cases) {
+      const outDir = path.join(tmp, `api-${forwardEnv.join("-")}`);
+      const res = await buildRexModule({
+        name: "fx",
+        sources: [source],
+        outDir,
+        forwardEnv,
+        write: true,
+      });
+      expect(res).toEqual({ ok: false, error: "invalid_forward_env", message });
+      expect(existsSync(outDir)).toBe(false);
+    }
+
+    const cliDir = path.join(tmp, "cli");
+    await mkdir(cliDir, { recursive: true });
+    await writeSingleOpRouter(cliDir);
+    const configPath = path.join(cliDir, "config.ts");
+    await Bun.write(
+      configPath,
+      `export default ${JSON.stringify(
+        {
+          mode: "bundled",
+          url: "https://example.com/trpc",
+          services: [
+            { uuid: makeUuidV4(), name: "svc", module: "./router.ts", exportName: "router" },
+          ],
+        },
+        null,
+        2,
+      )};\n`,
+    );
+    const cliOut = path.join(tmp, "cli-out");
+    const cli = await runCmd([
+      "bun",
+      CLI_PATH,
+      "module",
+      "--name",
+      "fx",
+      "--config",
+      configPath,
+      "--out-dir",
+      cliOut,
+      "--forward-env",
+      "bad-name",
+    ]);
+    expect(cli.exitCode).toBe(1);
+    expect(cli.stdout).toBe("");
+    expect(JSON.parse(cli.stderr)).toEqual({
+      ok: false,
+      error: "invalid_forward_env",
+      message: "--forward-env[1] must match ^[A-Z][A-Z0-9_]*$",
+    });
+    expect(cli.stderr).not.toContain("bad-name");
+    expect(existsSync(cliOut)).toBe(false);
+  });
+
+  test("forwardEnv does not count a ref that only an excluded operation reads", async () => {
+    const tmp = await makeTempDir("cg-rex-char-excluded-ref-");
+    const srcDir = path.join(tmp, "src");
+    await mkdir(srcDir, { recursive: true });
+    await writeManyOpsRouter(srcDir, 2);
+    // op_1 is the only operation that reads SVC_TOKEN (through its operationAuth override).
+    const source: BuildRexModuleInput["sources"][number] = {
+      baseDir: srcDir,
+      config: {
+        mode: "bundled",
+        url: "https://example.com/trpc",
+        services: [
+          {
+            uuid: makeUuidV4(),
+            name: "svc",
+            module: "./router.ts",
+            exportName: "router",
+            operationAuth: { op_1: { ref: "SVC_TOKEN" } },
+          },
+        ],
+      },
+    };
+
+    const excluded = await buildRexModule({
+      name: "fx",
+      sources: [source],
+      outDir: path.join(tmp, "excluded"),
+      exclude: ["svc_op_1"],
+      forwardEnv: ["SVC_TOKEN"],
+      write: false,
+    });
+    expect(excluded).toEqual({
+      ok: false,
+      error: "invalid_forward_env",
+      message: "--forward-env[1] is not read by any generated action's url, headers or auth",
+    });
+
+    // Control: with op_1 kept, the same forwarded name is read and the build succeeds.
+    const kept = await buildRexModule({
+      name: "fx",
+      sources: [source],
+      outDir: path.join(tmp, "kept"),
+      forwardEnv: ["SVC_TOKEN"],
+      write: false,
+    });
+    expect(kept.ok).toBe(true);
+  });
 });

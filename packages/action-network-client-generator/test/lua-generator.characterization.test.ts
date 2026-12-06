@@ -507,3 +507,162 @@ describe("generateLua characterization: refusals", () => {
     });
   });
 });
+
+describe("generateLua characterization: forward-env", () => {
+  const ALPHA_UUID = "11111111-1111-4111-8111-111111111111";
+  const MODULE = { bunPath: "/usr/local/libexec/kamino-bun/bun", bundleFile: "fx.js" };
+
+  function forwardTargets(): readonly LuaActionTarget[] {
+    const validated = validateConfig({
+      mode: "bundled",
+      url: "https://api.example.com/trpc",
+      services: [
+        {
+          uuid: ALPHA_UUID,
+          name: "alpha",
+          url: { ref: "ALPHA_URL" },
+          auth: { ref: "ALPHA_TOKEN" },
+          headers: { "X-Tenant": { ref: "TENANT", optional: true } },
+        },
+        {
+          uuid: "22222222-2222-4222-8222-222222222222",
+          name: "beta",
+          url: "https://beta.example.com/trpc",
+          operationAuth: { health: { ref: "BETA_HEALTH" } },
+        },
+      ],
+    });
+    if (!validated.ok) {
+      throw new Error(`Expected valid forward-env fixture: ${JSON.stringify(validated.issues)}`);
+    }
+    const [alpha, beta] = validated.config.services;
+    if (alpha === undefined || beta === undefined) throw new Error("Expected two services");
+    const alphaRouter = t.router({
+      ping: t.procedure
+        .meta({ title: "Ping", description: "Ping", keywords: "ping" })
+        .input(z.object({}))
+        .query(() => "ok"),
+    });
+    const betaRouter = t.router({
+      health: t.procedure
+        .meta({ title: "Health", description: "Health", keywords: "health" })
+        .input(z.object({}))
+        .query(() => "ok"),
+      other: t.procedure
+        .meta({ title: "Other", description: "Other", keywords: "other" })
+        .input(z.object({}))
+        .query(() => "ok"),
+    });
+    return [
+      { service: alpha, contract: inspectTrpcRouter(alphaRouter), command: ["/bin/client"] },
+      { service: beta, contract: inspectTrpcRouter(betaRouter), command: ["/bin/client"] },
+    ];
+  }
+
+  test("pins the call-time env function, the forwarding helper and the action call for one target", () => {
+    const lua = generateLua([forwardTargets()[0] as LuaActionTarget], {
+      module: { ...MODULE, forwardEnv: ["ALPHA_TOKEN", "ALPHA_URL", "TENANT"] },
+    });
+    expect(lua).toContain(
+      [
+        "local TIMEOUT_1 = 10",
+        "local function FORWARD_ENV_1()",
+        "  return {",
+        '    BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0",',
+        '    ["ALPHA_TOKEN"] = os.getenv("ALPHA_TOKEN"),',
+        '    ["ALPHA_URL"] = os.getenv("ALPHA_URL"),',
+        '    ["TENANT"] = os.getenv("TENANT"),',
+        "  }",
+        "end",
+        "",
+        "local function run_action(cmd, uuid, op, args, timeout_sec, uncertain_on_lost_output, env)",
+      ].join("\n"),
+    );
+    expect(lua).toContain(
+      '  local r = rex.exec(argv, { stdin = payload, timeout = timeout_sec, cwd = "/", clear_env = true, env = env })',
+    );
+    expect(lua).toContain(
+      `    return run_action(MODULE_CMD, "${ALPHA_UUID}", "ping", args, TIMEOUT_1, false, FORWARD_ENV_1())`,
+    );
+    expect(lua).not.toContain('os.getenv("BETA_HEALTH")');
+  });
+
+  test("forwards each name only to the target whose own config references it", () => {
+    const lua = generateLua(forwardTargets(), {
+      module: { ...MODULE, forwardEnv: ["ALPHA_TOKEN", "ALPHA_URL", "TENANT", "BETA_HEALTH"] },
+    });
+    const forwarded: Record<string, string[]> = {};
+    for (const match of lua.matchAll(/local function FORWARD_ENV_(\d+)\(\)\n([\s\S]*?)\nend/g)) {
+      forwarded[match[1] ?? ""] = [
+        ...(match[2] ?? "").matchAll(/\["([A-Z0-9_]+)"\] = os\.getenv/g),
+      ].map((entry) => entry[1] ?? "");
+    }
+    expect(forwarded).toEqual({
+      "1": ["ALPHA_TOKEN", "ALPHA_URL", "TENANT"],
+      "2": ["BETA_HEALTH"],
+    });
+  });
+
+  test("leaves module Lua byte-identical when no variable is forwarded", () => {
+    const targets = forwardTargets();
+    const absent = generateLua(targets, { module: MODULE });
+    const empty = generateLua(targets, { module: { ...MODULE, forwardEnv: [] } });
+    expect(empty).toBe(absent);
+    expect(absent).not.toContain("FORWARD_ENV");
+    expect(absent).toContain(
+      '  local r = rex.exec(argv, { stdin = payload, timeout = timeout_sec, cwd = "/", clear_env = true, env = { BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0" } })',
+    );
+  });
+
+  const refuseForward = (forwardEnv: string[]) =>
+    captureErrorMessage(() => generateLua(forwardTargets(), { module: { ...MODULE, forwardEnv } }));
+
+  test.each([
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "BUN_CONFIG_DIR",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+  ])("refuses reserved name %s by position, never echoing the name", (name) => {
+    const message = refuseForward([name]);
+    expect(message).toBe(
+      "--forward-env[1] is reserved: it changes how Bun, Node, the loader, TLS or proxying behave",
+    );
+    expect(message).not.toContain(name);
+  });
+
+  test("refuses malformed, duplicate and unreferenced forwarded names by position", () => {
+    expect({
+      lowercase: refuseForward(["alpha_token"]),
+      dash: refuseForward(["ALPHA-SECRET"]),
+      secondMalformed: refuseForward(["ALPHA_TOKEN", "sk-live-123"]),
+      duplicate: refuseForward(["ALPHA_TOKEN", "ALPHA_TOKEN"]),
+      duplicateThird: refuseForward(["ALPHA_URL", "ALPHA_TOKEN", "ALPHA_URL"]),
+      unreferenced: refuseForward(["ALPHA_TOKEN", "NOT_REFERENCED"]),
+    }).toEqual({
+      lowercase: "--forward-env[1] must match ^[A-Z][A-Z0-9_]*$",
+      dash: "--forward-env[1] must match ^[A-Z][A-Z0-9_]*$",
+      secondMalformed: "--forward-env[2] must match ^[A-Z][A-Z0-9_]*$",
+      duplicate: "--forward-env[2] repeats --forward-env[1]",
+      duplicateThird: "--forward-env[3] repeats --forward-env[1]",
+      unreferenced: "--forward-env[2] is not read by any generated action's url, headers or auth",
+    });
+  });
+
+  test("never echoes a value that looks like a credential (P-1), even when it passes the name pattern", () => {
+    const token = "SK_LIVE_TOKEN_9F3A7C21";
+    const message = refuseForward([token]);
+    expect(message).toBe(
+      "--forward-env[1] is not read by any generated action's url, headers or auth",
+    );
+    expect(message).not.toContain(token);
+  });
+});
