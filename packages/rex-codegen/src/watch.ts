@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { type FSWatcher, watch } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { inputWatchPaths, readGeneratorConfig } from "./config.ts";
 import type { GenerationSummary, Generator } from "./engine.ts";
@@ -10,8 +12,31 @@ export async function watchGenerator(
   reportError: (error: unknown) => void,
   signal: AbortSignal,
 ): Promise<void> {
+  const POLL_INTERVAL_MS = 500;
+  type Identity = { stamp: string; hash: string };
+  async function fileIdentity(path: string, hashContent = true): Promise<Identity> {
+    try {
+      const info = await stat(path, { bigint: true });
+      const stamp = `${info.isFile() ? "f" : "o"}:${info.size}:${info.mtimeNs}`;
+      if (!hashContent || !info.isFile()) return { stamp, hash: "" };
+      return {
+        stamp,
+        hash: createHash("sha256")
+          .update(await readFile(path))
+          .digest("hex"),
+      };
+    } catch {
+      return { stamp: "missing", hash: "" };
+    }
+  }
+  function sameIdentity(a: Identity | undefined, b: Identity): boolean {
+    return a !== undefined && a.stamp === b.stamp && a.hash === b.hash;
+  }
+
   configPath = resolve(configPath);
   const dir = dirname(configPath);
+  const identities = new Map<string, Identity>();
+  identities.set(configPath, await fileIdentity(configPath));
   let config = await readGeneratorConfig(configPath);
   let current: Awaited<ReturnType<Generator["run"]>> | undefined;
   const watchers = new Map<string, FSWatcher>();
@@ -19,7 +44,9 @@ export async function watchGenerator(
   let dependencies = new Map<string, Set<string> | null>();
   let ready = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> | undefined;
+  let polling: Promise<void> | undefined;
 
   function track(fullPaths: readonly string[], id: string | null, next: typeof dependencies) {
     for (const path of fullPaths) {
@@ -31,7 +58,7 @@ export async function watchGenerator(
       }
     }
   }
-  function syncWatchers() {
+  async function syncWatchers() {
     const next = new Map<string, Set<string> | null>([[configPath, null]]);
     track(
       config.watch.paths.map((path) => resolve(dir, path)),
@@ -42,6 +69,12 @@ export async function watchGenerator(
     for (const [id, input] of Object.entries(config.inputs)) {
       track(inputWatchPaths(configPath, input), id, next);
       track(current?.loaded.get(id)?.watchPaths ?? [], id, next);
+    }
+    for (const path of identities.keys()) {
+      if (!next.has(path)) identities.delete(path);
+    }
+    for (const path of next.keys()) {
+      if (!identities.has(path)) identities.set(path, await fileIdentity(path));
     }
     const dirs = new Set([...next.keys()].map(dirname));
     for (const parent of dirs) {
@@ -76,33 +109,73 @@ export async function watchGenerator(
         });
     }, config.watch.debounce_ms);
   }
+  // ponytail: ceiling is one stat per watched path every 500 ms; a change that
+  // keeps size and mtime after startup is seen only through an event or the startup check.
+  function schedulePoll() {
+    if (signal.aborted) return;
+    pollTimer = setTimeout(() => {
+      polling = pollStamps()
+        .catch(reportError)
+        .finally(() => {
+          polling = undefined;
+          schedulePoll();
+        });
+    }, POLL_INTERVAL_MS);
+  }
+  async function pollStamps() {
+    if (!ready || running || signal.aborted) return;
+    let queued = false;
+    for (const path of [...dependencies.keys()]) {
+      if (running || signal.aborted) return;
+      if (pending.has(path)) continue;
+      const { stamp } = await fileIdentity(path, false);
+      const stored = identities.get(path);
+      if (stored && stamp !== stored.stamp) {
+        pending.add(path);
+        queued = true;
+      }
+    }
+    if (queued) schedule();
+  }
   async function processChanges() {
     const paths = [...pending];
     pending.clear();
-    const reload = paths.includes(configPath);
-    const all = paths.some((path) => dependencies.get(path) === null);
+    const changed: string[] = [];
+    for (const path of paths) {
+      if (!dependencies.has(path)) continue;
+      const identity = await fileIdentity(path);
+      if (sameIdentity(identities.get(path), identity)) continue;
+      identities.set(path, identity);
+      changed.push(path);
+    }
+    if (!changed.length) return;
+    const reload = changed.includes(configPath);
+    const all = changed.some((path) => dependencies.get(path) === null);
     if (reload) {
+      identities.set(configPath, await fileIdentity(configPath));
       config = await readGeneratorConfig(configPath);
       current = undefined;
-      syncWatchers();
+      await syncWatchers();
     }
-    const affected = new Set(paths.flatMap((path) => [...(dependencies.get(path) ?? [])]));
+    const affected = new Set(changed.flatMap((path) => [...(dependencies.get(path) ?? [])]));
     current = await generator.run(
       configPath,
       config,
       all || !current ? {} : { affected, cache: current.loaded },
     );
-    syncWatchers();
+    await syncWatchers();
     report(current.summary);
   }
 
   try {
-    syncWatchers();
+    await syncWatchers();
     current = await generator.run(configPath, config);
-    syncWatchers();
+    await syncWatchers();
     report(current.summary);
     ready = true;
+    for (const path of dependencies.keys()) pending.add(path);
     schedule();
+    schedulePoll();
     if (!signal.aborted) {
       await new Promise<void>((done) =>
         signal.addEventListener("abort", () => done(), { once: true }),
@@ -110,7 +183,9 @@ export async function watchGenerator(
     }
   } finally {
     clearTimeout(timer);
+    clearTimeout(pollTimer);
     await running;
+    await polling;
     for (const watcher of watchers.values()) watcher.close();
   }
 }

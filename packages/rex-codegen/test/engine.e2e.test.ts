@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, lstat, mkdir, readdir, symlink } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readdir, symlink, utimes } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createGenerator } from "../src/engine.ts";
 import { openRpcToCliModel, parseOpenRpcJson } from "../src/index.ts";
@@ -986,8 +986,10 @@ preset = "bundle"
   60000,
 );
 
+const EVENT_DEADLINE_MS = 15_000;
+
 async function waitForEvents(events: readonly unknown[], count: number) {
-  const deadline = performance.now() + 3000;
+  const deadline = performance.now() + EVENT_DEADLINE_MS;
   while (events.length < count && performance.now() < deadline) await Bun.sleep(20);
   expect(events).toHaveLength(count);
 }
@@ -1000,13 +1002,14 @@ test("AC-4 watches only affected inputs under one PID and exits on either signal
     '[generates."actions.lua"]\npreset = "bundle"\n';
   await Bun.write(p.config, config);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    await Bun.write(join(p.dir, "fixture-env.json"), "{}");
     await using child = Bun.spawn(
       [process.execPath, cli, "generate", "--config", p.config, "--watch"],
       {
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 8000,
-        signal: AbortSignal.timeout(8000),
+        timeout: 60_000,
+        signal: AbortSignal.timeout(60_000),
       },
     );
     const events: { inputs: { id: string }[]; pid: number }[] = [];
@@ -1025,8 +1028,11 @@ test("AC-4 watches only affected inputs under one PID and exits on either signal
     await waitForEvents(events, 2);
     expect(events[1]?.inputs.map(({ id }) => id)).toEqual(["file"]);
     expect(await Bun.file(p.discover).text()).toBe(before);
+    await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: 4 }));
+    const reloadStarted = performance.now();
     await Bun.write(p.config, `${config}# reload\n`);
     await waitForEvents(events, 3);
+    expect(performance.now() - reloadStarted).toBeGreaterThanOrEqual(4000);
     expect(events[2]?.inputs.map(({ id }) => id)).toEqual(["file", "live"]);
     const discovered = (await Bun.file(p.discover).text()).trim().split("\n");
     expect(discovered).toHaveLength(before.trim().split("\n").length + 1);
@@ -1041,7 +1047,68 @@ test("AC-4 watches only affected inputs under one PID and exits on either signal
       `RECEIPT filesystem watch PID=${child.pid} edits=${JSON.stringify(events.slice(1).map(({ inputs }) => inputs.map(({ id }) => id)))} fixture-cli=${discovered.at(-1)} ${signal} exit 0`,
     );
   }
-}, 20000);
+}, 130_000);
+
+test("AC-4 reloads only for watched files whose size, mtime or content changed since they were loaded", async () => {
+  const p = await project();
+  const config =
+    input("file") +
+    input("live", "openrpc-discover").replace('path = "client/doc.json"', "") +
+    '[generates."actions.lua"]\npreset = "bundle"\n';
+  await Bun.write(p.config, config);
+  await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: 2 }));
+  const loaded = await Bun.file(p.document).text();
+  const stamp = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  await utimes(p.config, stamp, stamp);
+  await utimes(p.document, stamp, stamp);
+  const elsewhere = await makeShortTempDir("cg-engine-link-");
+  dirs.push(elsewhere);
+  const alias = join(elsewhere, "doc.json");
+  await link(p.document, alias);
+  await using child = Bun.spawn(
+    [process.execPath, cli, "generate", "--config", p.config, "--watch"],
+    { stdout: "pipe", stderr: "pipe", timeout: 80_000, signal: AbortSignal.timeout(80_000) },
+  );
+  const events: { inputs: { id: string }[]; pid: number }[] = [];
+  const reading = (async () => {
+    let pending = "";
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) events.push(JSON.parse(line));
+    }
+  })();
+  const stderr = child.stderr.text();
+  const deadline = performance.now() + EVENT_DEADLINE_MS;
+  while (!(await Bun.file(p.discover).exists()) && performance.now() < deadline)
+    await Bun.sleep(20);
+  expect(await Bun.file(p.discover).exists()).toBe(true);
+  expect(events).toHaveLength(0);
+  await Bun.write(p.config, config);
+  await utimes(p.config, stamp, stamp);
+  const contentOnly = `${loaded.slice(0, -1)} `;
+  expect(contentOnly).toHaveLength(loaded.length);
+  await Bun.write(p.document, contentOnly);
+  await utimes(p.document, stamp, stamp);
+  await waitForEvents(events, 1);
+  expect(events[0]?.inputs.map(({ id }) => id)).toEqual(["file", "live"]);
+  await waitForEvents(events, 2);
+  expect(events[1]?.inputs.map(({ id }) => id)).toEqual(["file"]);
+  expect((await lstat(alias)).ino).toBe((await lstat(p.document)).ino);
+  await Bun.write(alias, `${contentOnly}\n`);
+  await waitForEvents(events, 3);
+  expect(events[2]?.inputs.map(({ id }) => id)).toEqual(["file"]);
+  await Bun.sleep(3000);
+  expect(events).toHaveLength(3);
+  expect(events.map(({ pid }) => pid)).toEqual([child.pid, child.pid, child.pid]);
+  child.kill("SIGTERM");
+  expect(await child.exited).toBe(0);
+  await reading;
+  expect(await stderr).toBe("");
+  console.log(
+    `RECEIPT watch identity PID=${child.pid} events=${q(events.map(({ inputs }) => inputs.map(({ id }) => id)))} SIGTERM exit 0`,
+  );
+}, 90_000);
 
 test("AC-5 composes custom plugins and runs ordered argv hooks on written paths", async () => {
   const p = await project();
