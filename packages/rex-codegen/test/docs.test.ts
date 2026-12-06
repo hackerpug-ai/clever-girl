@@ -195,13 +195,29 @@ test("AC-3 keeps both published contract tables aligned with the reader and runn
 });
 
 test("AC-4 publishes the guides, package entry points, and root commands", async () => {
-  const [architecture, contributing, agents, readme, packageReadme] = await Promise.all([
-    read("docs/how-it-works.md"),
-    read("CONTRIBUTING.md"),
-    read("AGENTS.md"),
-    read("README.md"),
-    read("packages/rex-codegen/README.md"),
-  ]);
+  const [architecture, contributing, agents, readme, packageReadme, packageJson] =
+    await Promise.all([
+      read("docs/how-it-works.md"),
+      read("CONTRIBUTING.md"),
+      read("AGENTS.md"),
+      read("README.md"),
+      read("packages/rex-codegen/README.md"),
+      read("package.json"),
+    ]);
+  const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
+  const section = (doc: string, heading: string) =>
+    doc
+      .split(/^## /m)
+      .find((part) => part.startsWith(`${heading}\n`))
+      ?.slice(heading.length) ?? "";
+  const commands = [
+    "bun install --frozen-lockfile",
+    "bun run typecheck",
+    "bun run lint",
+    "bun run test",
+    "bash scripts/check-workflows.sh",
+    "REQUIRE_REX=1 REQUIRE_HOME_ONE=1 bun test",
+  ];
   for (const heading of [
     "Two call styles",
     "Configuration and run modes",
@@ -211,21 +227,92 @@ test("AC-4 publishes the guides, package entry points, and root commands", async
   ]) {
     expect(architecture).toContain(`## ${heading}\n`);
   }
+  const overview = architecture.match(/^# [^\n]+\n([\s\S]*?)(?=^## )/m)?.[1] ?? "";
+  expect(normalize(overview)).toContain("Rex runs Lua actions");
+  expect(normalize(overview)).toContain("rex.exec(argv, opts)");
+  const packaging = normalize(section(architecture, "Packaging and presets"));
+  for (const term of ["Bundled", "Unbundled", "`near-source`", "`bundle`"]) {
+    expect(packaging).toContain(term);
+  }
+  const runtimeSafety = normalize(section(architecture, "Runtime safety"));
+  expect(runtimeSafety).toMatch(/\]\(building-modules\.md#pinned-error-code-table\)/);
+  expect(runtimeSafety).toContain("structured, allowlisted error data");
+  expect(runtimeSafety).toContain("`unknown_outcome` and is unsafe to retry automatically");
+
+  expect(contributing).not.toMatch(/cargo/i);
+  const manifest = JSON.parse(packageJson) as {
+    workspaces: string[];
+    devDependencies: Record<string, string>;
+  };
+  expect(manifest.workspaces).toHaveLength(2);
+  for (const workspace of manifest.workspaces) {
+    expect(normalize(contributing)).toContain(`\`${workspace}\``);
+  }
+  for (const heading of [
+    "Repository layout",
+    "Toolchain and prerequisites",
+    "Verification gates",
+    "Extend the generator",
+    "Security and repository invariants",
+  ]) {
+    expect(contributing).toContain(`## ${heading}\n`);
+  }
+  const toolchain = normalize(section(contributing, "Toolchain and prerequisites"));
+  for (const tool of [
+    "Bun 1.4.2",
+    `Biome ${manifest.devDependencies["@biomejs/biome"]}`,
+    `OpenRPC Linter ${manifest.devDependencies["@open-rpc/openrpc-linter"]}`,
+    "TypeScript 7.0.2",
+  ]) {
+    expect(toolchain).toContain(tool);
+  }
+  expect(normalize(contributing)).toContain(
+    "`bun run test` runs each package's suite, including OpenRPC validation and linting, the emitted-CLI conformance checks",
+  );
+
+  const security = normalize(section(agents, "Security scope"));
+  for (const claim of [
+    "Treat source contract metadata and generated contracts as public.",
+    "Prohibit credentials in titles, summaries, descriptions, defaults, examples, extensions, and URLs.",
+    "Keep resolved runtime config out of published documents",
+    "The closed, zero-literal configuration guarantee applies to the OpenRPC generator (`rex-codegen`) and the network `module-run` path.",
+    "Legacy `buildClient` and `validateConfig` retain their compatibility settings, including `allowInlineAuthValues` and literal custom headers.",
+  ]) {
+    expect(security).toContain(claim);
+  }
+  for (const recipes of [
+    section(contributing, "Extend the generator"),
+    section(agents, "Extension recipes"),
+  ]) {
+    expect(normalize(recipes)).toContain("`SpecLoader`");
+    expect(normalize(recipes)).toContain("`OutputPlugin`");
+    expect(normalize(recipes)).toMatch(/\bmodule\b/i);
+  }
+
   for (const doc of [contributing, agents]) {
-    for (const command of [
-      "bun install --frozen-lockfile",
-      "bun run typecheck",
-      "bun run lint",
-      "bun run test",
-      "bash scripts/check-workflows.sh",
-      "REQUIRE_REX=1 REQUIRE_HOME_ONE=1 bun test",
-    ]) {
+    for (const command of commands) {
       expect(doc).toContain(command);
     }
+    const gateSection = section(doc, "Verification gates");
+    const listedCommands = Array.from(
+      gateSection.matchAll(/^\x60{3}sh\n[\s\S]*?^\x60{3}$/gm),
+      ([block]) => block.split("\n").slice(1, -1),
+    ).flat();
+    expect(listedCommands.sort()).toEqual(commands.toSorted());
   }
   expect(readme).toContain("(packages/rex-codegen)");
   expect(readme).toContain("(packages/action-network-client-generator)");
   expect(packageReadme).toContain("../../docs/how-it-works.md");
   expect(packageReadme).toContain("../../docs/building-modules.md");
-  console.log("Read both guides and checked package links and repository gate commands");
+  const packageRows = section(readme, "Packages")
+    .split("\n")
+    .filter((line) => line.startsWith("|"));
+  for (const workspace of manifest.workspaces) {
+    expect(packageRows.some((row) => row.includes(`](${workspace})`))).toBe(true);
+  }
+  expect(packageReadme).toContain("](../../docs/how-it-works.md)");
+  expect(packageReadme).toContain("](../../docs/building-modules.md)");
+  console.log(
+    "Read docs/how-it-works.md, CONTRIBUTING.md, AGENTS.md, both READMEs, and package.json to check documentation, package links, and all six gate commands",
+  );
 });

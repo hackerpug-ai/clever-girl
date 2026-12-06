@@ -55,8 +55,10 @@ binary, arrange its location with an install prefix or an explicit command strat
 
 Generated Lua uses decimal byte escapes (`\ddd`) for non-ASCII, validates before
 execution, and preserves raw JSON result fields, including null and empty arrays.
-It reports structured, allowlisted error data. A lost or untrustworthy result from
-a mutating call can be `unknown_outcome` and is unsafe to retry automatically.
+It reports structured, allowlisted error data according to the
+[pinned error code table](building-modules.md#pinned-error-code-table).
+A lost or untrustworthy result from a mutating call can be `unknown_outcome`
+and is unsafe to retry automatically.
 Configuration carries credential reference names. Credential values resolve in
 the emitted runtime at call time.
 

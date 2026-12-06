@@ -123,7 +123,7 @@ outside explicitly allowed loopback HTTP, refuse URL userinfo and redirects,
 and reserve the Authorization header and module-managed credential headers.
 
 The closed, zero-literal configuration guarantee applies to the OpenRPC generator
-(`rex-cli-gen` in the plan) and the network `module-run` path. Legacy `buildClient`
+(`rex-codegen`) and the network `module-run` path. Legacy `buildClient`
 and `validateConfig` retain their compatibility settings, including
 `allowInlineAuthValues` and literal custom headers. Apply the new path's constraints
 to new generated modules.
