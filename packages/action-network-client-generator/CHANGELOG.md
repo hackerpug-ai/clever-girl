@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- `--forward-env <NAME>` (repeatable) on the `module` command, and a `forwardEnv` option on
+  `buildRexModule` and `GenerateLuaModuleOptions`. Each listed Rex environment variable reaches a
+  target's helper only when that target's own configuration references it (a service's `url`,
+  `auth` or `headers`, or an `operationAuth` entry for a kept operation). The value is read with
+  `os.getenv` when an action runs. An unset variable is left out of the helper's environment, so the
+  action answers `config_refused` as it does without the flag. `clear_env = true` and
+  `BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"` stay in place.
+- Refusal `invalid_forward_env` for a name that does not match `^[A-Z][A-Z0-9_]*$`, a name listed
+  twice, the reserved names `PATH`, `HOME`, `TMPDIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+  `NO_PROXY`, `SSL_CERT_FILE` and `SSL_CERT_DIR` (they change proxying, trust or temporary
+  files), names starting with `BUN_`, `NODE_`, `LD_` or `DYLD_`, and a name that no generated
+  action's `url`, `headers` or `auth` reads (for example one whose only reader was excluded).
+  Each message identifies the entry by its position (`--forward-env[2]`) and never echoes the
+  value, so a mistyped credential cannot appear in a refusal.
+- Internal: `resolveServiceAuthSource` in `config.ts` is exported so the generator applies the
+  client's own per-operation auth rule. It is not part of the public `index.ts` API.
+
+### Unchanged
+
+- Without `--forward-env` the module's `<name>.lua`, `<name>.js` and `manifest.json`, and the
+  `generate` command's Lua, stay byte-identical to 0.2.0 output.
+
 ## 0.2.0
 
 ### Added

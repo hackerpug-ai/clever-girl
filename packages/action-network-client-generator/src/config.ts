@@ -1079,7 +1079,8 @@ export function assertConfigSafeForBuild(
   return issues.length === 0 ? { ok: true } : { ok: false, issues };
 }
 
-function resolveServiceAuthSource(
+/** The auth source the client applies to one operation (its override, else the service's). */
+export function resolveServiceAuthSource(
   service: ResolvedServiceConfig,
   operation: string | undefined,
 ): ResolvedValueSource | undefined {
