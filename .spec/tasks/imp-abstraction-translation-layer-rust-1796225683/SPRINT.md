@@ -29,6 +29,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 | TASK-13 | [Give every child-process test in network-module.test.ts its own deadline, and warm up AC-7's CLI before its credential stopwatch](TASK-13.md) | bun-implementer | P1 |
 | TASK-14 | [Carry each method's credential groups into its own Rex action, and add generate --release](TASK-14.md) | bun-implementer | P1 |
 | TASK-15 | [Move the live Identity pin to Home One e36fc5d24 and rerun TASK-07's AC-4 and full receipt on it](TASK-15.md) | bun-implementer | P1 |
+| TASK-16 | [Merge local main into the sprint branch, keep both sides in cli.ts, index.ts and lua-generator.ts, and prove the merge with the full live receipt](TASK-16.md) | bun-implementer | P1 |
 
 ## Dependencies
 
@@ -47,6 +48,7 @@ base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstr
 - TASK-13 depends on: TASK-06 (needs its landed network-module.test.ts harness, whose deadlines and AC-7 credential cases this task repairs), TASK-12 (needs its four landed TASK-12 tests in that file, whose deadlines this task sets)
 - TASK-14 depends on: TASK-03 (needs its landed engine.ts and cli.ts generate and --check entry points, which this task changes), TASK-06 (needs its landed network-module.ts module-run, env ref groups and release compile, which this task changes), TASK-12 (needs its landed check-mode comparison of each release binary with its SHA-256 record, which `--check --release` runs)
 - TASK-15 depends on: TASK-07 (needs its landed HOME_ONE_IDENTITY_PIN constant and cloneHomeOne pin checks in helpers.ts, and its AC-4 test and receipt run, which this task reruns on the new pin)
+- TASK-16 depends on: none (every earlier task has landed except TASK-08, whose files do not overlap; every gate step now runs on top of this task's merge)
 
 ## Human Testing Gate
 
@@ -74,7 +76,7 @@ Pre-steps (one-time, before step 1):
 
 ## Where each bound criterion went
 
-The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; each chunk is one task here, carrying its sub-criteria verbatim as AC-1..AC-n. Gate step N observes chunk N's deliverable. Since ask-13, T5 spans two tasks: TASK-05 and its split remainder, TASK-09. Since ask-14, T2 spans two tasks: TASK-02 and its split remainder, TASK-10. Since ask-19, T2 also spans TASK-11, the remainder of a second TASK-02 split. Since ask-23, T6 spans two tasks: TASK-06 and its split remainder, TASK-12. Since ask-33, T6 also spans TASK-13, a repair of TASK-06's test harness. Since ask-38, T7 also spans TASK-14, which closes the production gaps TASK-07's end-to-end proof found; TASK-07 runs after TASK-14 lands. Since ask-41, T7 also spans TASK-15, which moves TASK-07's live Identity pin to Home One e36fc5d24, the commit that fixes Home One's flaky AC-27 test (the owner's answer to q-01-14), and reruns TASK-07's AC-4 and full receipt on it; TASK-08's final AC-4 run follows TASK-15. The bound text is kept word for word in the binding scope and in ~/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.proposal.md.
+The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; each chunk is one task here, carrying its sub-criteria verbatim as AC-1..AC-n. Gate step N observes chunk N's deliverable. Since ask-13, T5 spans two tasks: TASK-05 and its split remainder, TASK-09. Since ask-14, T2 spans two tasks: TASK-02 and its split remainder, TASK-10. Since ask-19, T2 also spans TASK-11, the remainder of a second TASK-02 split. Since ask-23, T6 spans two tasks: TASK-06 and its split remainder, TASK-12. Since ask-33, T6 also spans TASK-13, a repair of TASK-06's test harness. Since ask-38, T7 also spans TASK-14, which closes the production gaps TASK-07's end-to-end proof found; TASK-07 runs after TASK-14 lands. Since ask-41, T7 also spans TASK-15, which moves TASK-07's live Identity pin to Home One e36fc5d24, the commit that fixes Home One's flaky AC-27 test (the owner's answer to q-01-14), and reruns TASK-07's AC-4 and full receipt on it; TASK-08's final AC-4 run follows TASK-15. Since ask-44, every gate step also runs on top of TASK-16, an integration task the owner approved under q-01-15. It merges local main (61 commits the sprint branch lacked: the end of the previous sprint, imp-clever-girl-action-generator-1796058640, and its cleanup) into the sprint branch. It keeps both sides in the three files that conflicted, and reruns the root gates and the full live receipt on the merged branch, so that the end-of-sprint cleanup, the adversarial review and the human test check what main will hold. TASK-16 binds no chunk of its own and changes no gate step. The bound text is kept word for word in the binding scope and in ~/.config/brain/improvements/imp-abstraction-translation-layer-rust-1796225683.proposal.md.
 
 | Bound chunk | What it covers | Task |
 |---|---|---|
@@ -93,6 +95,7 @@ The owner bound the scope as eight chunks (T1-T8) with per-chunk sub-criteria; e
 | T7 (production gaps, ask-38) | Each method's own credential groups checked in Lua before exec, and `generate --release` sending release to modules, with the network module compiling under its own Bun | TASK-14 |
 | T7 (Identity pin move, ask-41) | Every live Identity copy checked out at Home One e36fc5d24, which carries Home One's fix for its flaky AC-27 test, with TASK-07's AC-4 and full receipt rerun on it | TASK-15 |
 | T8 | The four docs, the README rows and the docs test that keeps them true | TASK-08 |
+| All chunks (main merge, ask-44) | Local main merged into the sprint branch, with both sides kept in packages/action-network-client-generator/src/cli.ts, index.ts and lua-generator.ts and main's builder characterization test extended by this sprint's two compile flags; the root gates and the full live receipt rerun on the merged branch, which every gate step now runs on | TASK-16 |
 
 ## Notes
 
