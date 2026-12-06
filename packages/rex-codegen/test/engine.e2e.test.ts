@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, link, lstat, mkdir, readdir, symlink, utimes } from "node:fs/promises";
+import { watch } from "node:fs";
+import { chmod, lstat, mkdir, readdir, rename, symlink, utimes } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createGenerator } from "../src/engine.ts";
 import { openRpcToCliModel, parseOpenRpcJson } from "../src/index.ts";
@@ -1051,20 +1052,40 @@ test("AC-4 watches only affected inputs under one PID and exits on either signal
 
 test("AC-4 reloads only for watched files whose size, mtime or content changed since they were loaded", async () => {
   const p = await project();
+  const elsewhere = await makeShortTempDir("cg-engine-link-");
+  dirs.push(elsewhere);
+  const target = join(elsewhere, "doc.json");
+  const loaded = await Bun.file(p.document).text();
+  const stamp = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  await Bun.write(target, loaded);
+  await utimes(target, stamp, stamp);
+  const linkedDir = join(p.dir, "linked");
+  await mkdir(linkedDir);
+  const watchedDoc = join(linkedDir, "doc.json");
+  const drained = new Promise<void>((done) => {
+    const settle = setTimeout(() => {
+      watcher.close();
+      done();
+    }, 5000);
+    const watcher = watch(linkedDir, (_event, name) => {
+      if (name === null || name === "doc.json") {
+        clearTimeout(settle);
+        watcher.close();
+        done();
+      }
+    });
+  });
+  await symlink(target, watchedDoc);
+  await drained;
+  await Bun.sleep(100);
+  expect((await lstat(watchedDoc)).isSymbolicLink()).toBe(true);
   const config =
-    input("file") +
+    input("file").replace('path = "client/doc.json"', 'path = "linked/doc.json"') +
     input("live", "openrpc-discover").replace('path = "client/doc.json"', "") +
     '[generates."actions.lua"]\npreset = "bundle"\n';
   await Bun.write(p.config, config);
   await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: 2 }));
-  const loaded = await Bun.file(p.document).text();
-  const stamp = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
   await utimes(p.config, stamp, stamp);
-  await utimes(p.document, stamp, stamp);
-  const elsewhere = await makeShortTempDir("cg-engine-link-");
-  dirs.push(elsewhere);
-  const alias = join(elsewhere, "doc.json");
-  await link(p.document, alias);
   await using child = Bun.spawn(
     [process.execPath, cli, "generate", "--config", p.config, "--watch"],
     { stdout: "pipe", stderr: "pipe", timeout: 80_000, signal: AbortSignal.timeout(80_000) },
@@ -1088,14 +1109,15 @@ test("AC-4 reloads only for watched files whose size, mtime or content changed s
   await utimes(p.config, stamp, stamp);
   const contentOnly = `${loaded.slice(0, -1)} `;
   expect(contentOnly).toHaveLength(loaded.length);
-  await Bun.write(p.document, contentOnly);
-  await utimes(p.document, stamp, stamp);
+  await Bun.write(target, contentOnly);
+  await utimes(target, stamp, stamp);
   await waitForEvents(events, 1);
   expect(events[0]?.inputs.map(({ id }) => id)).toEqual(["file", "live"]);
   await waitForEvents(events, 2);
   expect(events[1]?.inputs.map(({ id }) => id)).toEqual(["file"]);
-  expect((await lstat(alias)).ino).toBe((await lstat(p.document)).ino);
-  await Bun.write(alias, `${contentOnly}\n`);
+  const nextTarget = join(elsewhere, "doc.next.json");
+  await Bun.write(nextTarget, `${contentOnly}\n`);
+  await rename(nextTarget, target);
   await waitForEvents(events, 3);
   expect(events[2]?.inputs.map(({ id }) => id)).toEqual(["file"]);
   await Bun.sleep(3000);
@@ -1109,6 +1131,71 @@ test("AC-4 reloads only for watched files whose size, mtime or content changed s
     `RECEIPT watch identity PID=${child.pid} events=${q(events.map(({ inputs }) => inputs.map(({ id }) => id)))} SIGTERM exit 0`,
   );
 }, 90_000);
+
+test("AC-4 reloads watched base Lua edited during startup", async () => {
+  const p = await project();
+  const baseDir = join(p.dir, "base");
+  await mkdir(baseDir);
+  const baseLua = join(baseDir, "source.lua");
+  const marker = join(p.dir, "edited.marker");
+  const hook = join(p.dir, "edit-base.ts");
+  await Bun.write(
+    baseLua,
+    'return { actions = {{ name = "base_health", title = "Base health", run = function() return "before-hook" end }} }\n',
+  );
+  await Bun.write(
+    hook,
+    `import { rename } from "node:fs/promises";
+if (!(await Bun.file(${q(marker)}).exists())) {
+  const next = ${q(join(baseDir, "replacement.lua"))};
+  await Bun.write(next, 'return { actions = {{ name = "base_health", title = "Base health", run = function() return "after-hook" end }} }\\n');
+  await rename(next, ${q(baseLua)});
+  await Bun.write(${q(marker)}, "done\\n");
+}
+`,
+  );
+  await Bun.write(
+    p.config,
+    `${input("file")}[generates."actions.lua"]
+preset = "bundle"
+preset_config = { base_lua = "base/source.lua" }
+[hooks]
+after_all_write = ${q([process.execPath, hook])}
+`,
+  );
+  await using child = Bun.spawn(
+    [process.execPath, cli, "generate", "--config", p.config, "--watch"],
+    { stdout: "pipe", stderr: "pipe", timeout: 60_000, signal: AbortSignal.timeout(60_000) },
+  );
+  const events: { inputs: { id: string }[]; pid: number }[] = [];
+  const reading = (async () => {
+    let pending = "";
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) events.push(JSON.parse(line));
+    }
+  })();
+  const stderr = child.stderr.text();
+  await waitForEvents(events, 1);
+  expect(await Bun.file(marker).exists()).toBe(true);
+  expect(await Bun.file(baseLua).text()).toContain("after-hook");
+  await waitForEvents(events, 2);
+  expect(events[1]?.inputs.map(({ id }) => id)).toEqual(["file"]);
+  const bundle = await Bun.file(join(p.dir, "actions.lua")).text();
+  expect(bundle).toContain("after-hook");
+  expect(bundle).not.toContain("before-hook");
+  await Bun.sleep(1500);
+  expect(events).toHaveLength(2);
+  expect(events.map(({ pid }) => pid)).toEqual([child.pid, child.pid]);
+  child.kill("SIGTERM");
+  expect(await child.exited).toBe(0);
+  await reading;
+  expect(await stderr).toBe("");
+  console.log(
+    `RECEIPT watch base_lua PID=${child.pid} events=${q(events.map(({ inputs }) => inputs.map(({ id }) => id)))} after-hook=true SIGTERM exit 0`,
+  );
+}, 70_000);
 
 test("AC-5 composes custom plugins and runs ordered argv hooks on written paths", async () => {
   const p = await project();

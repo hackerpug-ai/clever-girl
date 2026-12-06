@@ -58,23 +58,63 @@ export async function watchGenerator(
       }
     }
   }
-  async function syncWatchers() {
+  function configBasePaths(): string[] {
+    const paths: string[] = [];
+    for (const spec of Object.values(config.generates)) {
+      if (
+        spec.preset !== "near-source" &&
+        spec.preset !== "per-input" &&
+        spec.preset !== "per-group" &&
+        spec.preset_config?.base_lua
+      ) {
+        paths.push(resolve(dir, spec.preset_config.base_lua));
+      }
+    }
+    return paths;
+  }
+  async function capturePreRunIdentities(): Promise<Map<string, Identity>> {
+    const snapshot = new Map<string, Identity>();
+    for (const input of Object.values(config.inputs)) {
+      const sources = [
+        input.source?.path,
+        input.module_config?.source?.path,
+        ...Object.values(input.module_config?.services ?? {}).map(
+          (service) => service.source?.path,
+        ),
+      ];
+      for (const source of sources) {
+        if (!source) continue;
+        const full = resolve(dir, source);
+        if (!identities.has(full) && !snapshot.has(full)) {
+          snapshot.set(full, await fileIdentity(full));
+        }
+      }
+    }
+    return snapshot;
+  }
+  async function syncWatchers(preRun?: ReadonlyMap<string, Identity>) {
     const next = new Map<string, Set<string> | null>([[configPath, null]]);
     track(
       config.watch.paths.map((path) => resolve(dir, path)),
       null,
       next,
     );
+    track(configBasePaths(), null, next);
     track(current?.basePaths ?? [], null, next);
     for (const [id, input] of Object.entries(config.inputs)) {
       track(inputWatchPaths(configPath, input), id, next);
+      if (input.loader === "just" && !input.path) track([resolve(dir, "justfile")], id, next);
       track(current?.loaded.get(id)?.watchPaths ?? [], id, next);
     }
     for (const path of identities.keys()) {
       if (!next.has(path)) identities.delete(path);
     }
     for (const path of next.keys()) {
-      if (!identities.has(path)) identities.set(path, await fileIdentity(path));
+      if (!identities.has(path)) {
+        const prior = preRun?.get(path);
+        identities.set(path, prior ?? (await fileIdentity(path)));
+        if (prior) pending.add(path);
+      }
     }
     const dirs = new Set([...next.keys()].map(dirname));
     for (const parent of dirs) {
@@ -158,19 +198,21 @@ export async function watchGenerator(
       await syncWatchers();
     }
     const affected = new Set(changed.flatMap((path) => [...(dependencies.get(path) ?? [])]));
+    const preRun = await capturePreRunIdentities();
     current = await generator.run(
       configPath,
       config,
       all || !current ? {} : { affected, cache: current.loaded },
     );
-    await syncWatchers();
+    await syncWatchers(preRun);
     report(current.summary);
   }
 
   try {
     await syncWatchers();
+    const preRun = await capturePreRunIdentities();
     current = await generator.run(configPath, config);
-    await syncWatchers();
+    await syncWatchers(preRun);
     report(current.summary);
     ready = true;
     for (const path of dependencies.keys()) pending.add(path);
