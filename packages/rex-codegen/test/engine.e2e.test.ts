@@ -1062,22 +1062,26 @@ test("AC-4 reloads only for watched files whose size, mtime or content changed s
   const linkedDir = join(p.dir, "linked");
   await mkdir(linkedDir);
   const watchedDoc = join(linkedDir, "doc.json");
-  const drained = new Promise<void>((done) => {
-    const settle = setTimeout(() => {
-      watcher.close();
-      done();
-    }, 5000);
-    const watcher = watch(linkedDir, (_event, name) => {
-      if (name === null || name === "doc.json") {
-        clearTimeout(settle);
-        watcher.close();
-        done();
-      }
-    });
-  });
   await symlink(target, watchedDoc);
-  await drained;
-  await Bun.sleep(100);
+  // Advance the folder's OS file-event cursor strictly past the symlink creation before spawning
+  // the CLI so no delayed setup event can wake the watcher during the missed-event edit.
+  const flushPath = join(linkedDir, ".flush");
+  let sawFlush = false;
+  const barrier = watch(linkedDir, (_event, name) => {
+    if (name === ".flush") sawFlush = true;
+  });
+  try {
+    const flushDeadline = performance.now() + EVENT_DEADLINE_MS;
+    let attempt = 0;
+    while (!sawFlush && performance.now() < flushDeadline) {
+      await Bun.write(flushPath, String(++attempt));
+      const next = Math.min(performance.now() + 300, flushDeadline);
+      while (!sawFlush && performance.now() < next) await Bun.sleep(20);
+    }
+  } finally {
+    barrier.close();
+  }
+  expect(sawFlush).toBe(true);
   expect((await lstat(watchedDoc)).isSymbolicLink()).toBe(true);
   const config =
     input("file").replace('path = "client/doc.json"', 'path = "linked/doc.json"') +
