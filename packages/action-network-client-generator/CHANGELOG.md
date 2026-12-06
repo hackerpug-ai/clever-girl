@@ -12,9 +12,12 @@
   action answers `config_refused` as it does without the flag. `clear_env = true` and
   `BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"` stay in place.
 - Refusal `invalid_forward_env` for a name that does not match `^[A-Z][A-Z0-9_]*$`, a name listed
-  twice, the reserved names `PATH` and `HOME`, names starting with `BUN_`, `NODE_`, `LD_` or
-  `DYLD_`, and a name that no generated action reads (for example one whose only reader was
-  excluded). Each message names the value.
+  twice, the reserved names `PATH`, `HOME`, `TMPDIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+  `NO_PROXY`, `SSL_CERT_FILE` and `SSL_CERT_DIR` (they change proxying, trust or temporary
+  files), names starting with `BUN_`, `NODE_`, `LD_` or `DYLD_`, and a name that no generated
+  action's `url`, `headers` or `auth` reads (for example one whose only reader was excluded).
+  Each message identifies the entry by its position (`--forward-env[2]`) and never echoes the
+  value, so a mistyped credential cannot appear in a refusal.
 - Internal: `resolveServiceAuthSource` in `config.ts` is exported so the generator applies the
   client's own per-operation auth rule. It is not part of the public `index.ts` API.
 

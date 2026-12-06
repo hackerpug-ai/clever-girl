@@ -614,34 +614,55 @@ describe("generateLua characterization: forward-env", () => {
     );
   });
 
-  test("refuses each unsafe, duplicate or unreferenced forwarded name with its exact message", () => {
-    const targets = forwardTargets();
-    const refuse = (forwardEnv: string[]) =>
-      captureErrorMessage(() => generateLua(targets, { module: { ...MODULE, forwardEnv } }));
-    const reserved = (name: string) =>
-      `Forwarded variable ${name} is reserved: it changes how Bun, Node or the loader run`;
+  const refuseForward = (forwardEnv: string[]) =>
+    captureErrorMessage(() => generateLua(forwardTargets(), { module: { ...MODULE, forwardEnv } }));
+
+  test.each([
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "BUN_CONFIG_DIR",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+  ])("refuses reserved name %s by position, never echoing the name", (name) => {
+    const message = refuseForward([name]);
+    expect(message).toBe(
+      "--forward-env[1] is reserved: it changes how Bun, Node, the loader, TLS or proxying behave",
+    );
+    expect(message).not.toContain(name);
+  });
+
+  test("refuses malformed, duplicate and unreferenced forwarded names by position", () => {
     expect({
-      lowercase: refuse(["alpha_token"]),
-      dash: refuse(["ALPHA-TOKEN"]),
-      path: refuse(["PATH"]),
-      home: refuse(["HOME"]),
-      bunPrefix: refuse(["BUN_CONFIG_DIR"]),
-      nodePrefix: refuse(["NODE_TLS_REJECT_UNAUTHORIZED"]),
-      ldPrefix: refuse(["LD_PRELOAD"]),
-      dyldPrefix: refuse(["DYLD_INSERT_LIBRARIES"]),
-      duplicate: refuse(["ALPHA_TOKEN", "ALPHA_TOKEN"]),
-      unreferenced: refuse(["NOT_REFERENCED"]),
+      lowercase: refuseForward(["alpha_token"]),
+      dash: refuseForward(["ALPHA-SECRET"]),
+      secondMalformed: refuseForward(["ALPHA_TOKEN", "sk-live-123"]),
+      duplicate: refuseForward(["ALPHA_TOKEN", "ALPHA_TOKEN"]),
+      duplicateThird: refuseForward(["ALPHA_URL", "ALPHA_TOKEN", "ALPHA_URL"]),
+      unreferenced: refuseForward(["ALPHA_TOKEN", "NOT_REFERENCED"]),
     }).toEqual({
-      lowercase: 'Forwarded variable "alpha_token" must match ^[A-Z][A-Z0-9_]*$',
-      dash: 'Forwarded variable "ALPHA-TOKEN" must match ^[A-Z][A-Z0-9_]*$',
-      path: reserved("PATH"),
-      home: reserved("HOME"),
-      bunPrefix: reserved("BUN_CONFIG_DIR"),
-      nodePrefix: reserved("NODE_TLS_REJECT_UNAUTHORIZED"),
-      ldPrefix: reserved("LD_PRELOAD"),
-      dyldPrefix: reserved("DYLD_INSERT_LIBRARIES"),
-      duplicate: "Forwarded variable ALPHA_TOKEN is listed more than once",
-      unreferenced: "Forwarded variable(s) not referenced by any generated action: NOT_REFERENCED",
+      lowercase: "--forward-env[1] must match ^[A-Z][A-Z0-9_]*$",
+      dash: "--forward-env[1] must match ^[A-Z][A-Z0-9_]*$",
+      secondMalformed: "--forward-env[2] must match ^[A-Z][A-Z0-9_]*$",
+      duplicate: "--forward-env[2] repeats --forward-env[1]",
+      duplicateThird: "--forward-env[3] repeats --forward-env[1]",
+      unreferenced: "--forward-env[2] is not read by any generated action's url, headers or auth",
     });
+  });
+
+  test("never echoes a value that looks like a credential (P-1), even when it passes the name pattern", () => {
+    const token = "SK_LIVE_TOKEN_9F3A7C21";
+    const message = refuseForward([token]);
+    expect(message).toBe(
+      "--forward-env[1] is not read by any generated action's url, headers or auth",
+    );
+    expect(message).not.toContain(token);
   });
 });

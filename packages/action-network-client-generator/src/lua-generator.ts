@@ -114,7 +114,19 @@ function timeoutSeconds(service: ResolvedServiceConfig): number {
 
 const FORWARD_ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 const FORWARD_ENV_RESERVED_PREFIXES = ["BUN_", "NODE_", "LD_", "DYLD_"] as const;
-const FORWARD_ENV_RESERVED_NAMES: ReadonlySet<string> = new Set(["PATH", "HOME"]);
+// Names that change how Bun's fetch, the loader or the trust store behave: the proxy variables
+// redirect requests, and the SSL and TMPDIR variables change what is trusted or where it is written.
+const FORWARD_ENV_RESERVED_NAMES: ReadonlySet<string> = new Set([
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+]);
 
 /**
  * The environment variable names one target's generated actions can read: its URL, every header,
@@ -136,36 +148,40 @@ export function forwardableEnvRefs(target: LuaActionTarget): ReadonlySet<string>
 }
 
 /**
- * Why a `--forward-env` list is refused, or `null` when every name is allowed. A name is an
- * upper-case variable name, listed once, that no generated action of the given targets can read
- * is refused (a typo, or a name whose only reader was excluded), and a name that would change how
- * Bun, Node or the loader start is refused (`BUN_`, `NODE_`, `LD_`, `DYLD_`, `PATH`, `HOME`).
+ * Why a `--forward-env` list is refused, or `null` when every name is allowed. A name must be an
+ * upper-case variable name, listed once, and must not change how Bun, Node, the loader, TLS or
+ * proxying behave (`BUN_`, `NODE_`, `LD_`, `DYLD_` prefixes and the reserved names above). A name
+ * that no generated action's url, headers or auth reads is refused too: a typo, or a name whose
+ * only reader was excluded.
+ *
+ * P-1: a refusal never carries the offending value. Each message identifies the entry by its
+ * 1-based position in the list (`--forward-env[2]`), so a mistyped token is never echoed.
  */
 export function forwardEnvRefusal(
   names: readonly string[],
   targets: readonly LuaActionTarget[],
 ): string | null {
-  const seen = new Set<string>();
-  for (const name of names) {
-    if (!FORWARD_ENV_NAME.test(name)) {
-      return `Forwarded variable ${JSON.stringify(name)} must match ${FORWARD_ENV_NAME.source}`;
-    }
+  const firstAt = new Map<string, number>();
+  for (const [index, name] of names.entries()) {
+    const entry = `--forward-env[${index + 1}]`;
+    if (!FORWARD_ENV_NAME.test(name)) return `${entry} must match ${FORWARD_ENV_NAME.source}`;
     if (
       FORWARD_ENV_RESERVED_NAMES.has(name) ||
       FORWARD_ENV_RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))
     ) {
-      return `Forwarded variable ${name} is reserved: it changes how Bun, Node or the loader run`;
+      return `${entry} is reserved: it changes how Bun, Node, the loader, TLS or proxying behave`;
     }
-    if (seen.has(name)) return `Forwarded variable ${name} is listed more than once`;
-    seen.add(name);
+    const first = firstAt.get(name);
+    if (first !== undefined) return `${entry} repeats --forward-env[${first + 1}]`;
+    firstAt.set(name, index);
   }
   const referenced = new Set<string>();
   for (const target of targets) {
     for (const ref of forwardableEnvRefs(target)) referenced.add(ref);
   }
-  const unreferenced = names.filter((name) => !referenced.has(name));
-  if (unreferenced.length > 0) {
-    return `Forwarded variable(s) not referenced by any generated action: ${unreferenced.join(", ")}`;
+  const unreferencedIndex = names.findIndex((name) => !referenced.has(name));
+  if (unreferencedIndex !== -1) {
+    return `--forward-env[${unreferencedIndex + 1}] is not read by any generated action's url, headers or auth`;
   }
   return null;
 }
