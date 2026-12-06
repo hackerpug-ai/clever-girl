@@ -13,7 +13,7 @@ import { buildRexModule, findExtraManagedModuleFiles, type RexModuleSource } fro
  *
  *   action-network-client-generator module --name <name> --config <file> [--config <file> ...]
  *        --out-dir <dir> [--bun <absolute path>] [--exclude <action> ...]
- *        [--reserve <action> ...] [--check]
+ *        [--reserve <action> ...] [--forward-env <NAME> ...] [--check]
  *
  * The config module default-exports `defineConfig({...})` (or exports `config`). Each
  * service names the module that holds its tRPC router or OpenAPI app.
@@ -37,6 +37,7 @@ type ModuleCliOptions = {
   readonly bunPath?: string;
   readonly exclude: readonly string[];
   readonly reserved: readonly string[];
+  readonly forwardEnv: readonly string[];
   readonly check: boolean;
 };
 
@@ -46,7 +47,8 @@ const USAGE = [
   "Usage: action-network-client-generator generate --config <file> [--out-dir <dir>]",
   "         [--target <bun-target>] [--check] [--lua <path>] [--command <path>]",
   "       action-network-client-generator module --name <name> --config <file> [--config <file> ...]",
-  "         --out-dir <dir> [--bun <absolute path>] [--exclude <action> ...] [--reserve <action> ...] [--check]",
+  "         --out-dir <dir> [--bun <absolute path>] [--exclude <action> ...] [--reserve <action> ...]",
+  "         [--forward-env <NAME> ...] [--check]",
 ].join("\n");
 
 class ModuleArgError extends Error {}
@@ -125,6 +127,7 @@ function parseModuleArgs(argv: readonly string[]): ModuleCliOptions {
   let bunPath: string | undefined;
   const exclude: string[] = [];
   const reserved: string[] = [];
+  const forwardEnv: string[] = [];
   let check = false;
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -154,6 +157,10 @@ function parseModuleArgs(argv: readonly string[]): ModuleCliOptions {
         reserved.push(readModuleFlagValue(argv, index, token));
         index += 1;
         break;
+      case "--forward-env":
+        forwardEnv.push(readModuleFlagValue(argv, index, token));
+        index += 1;
+        break;
       case "--check":
         check = true;
         break;
@@ -174,6 +181,7 @@ function parseModuleArgs(argv: readonly string[]): ModuleCliOptions {
     ...(bunPath !== undefined ? { bunPath } : {}),
     exclude,
     reserved,
+    forwardEnv,
     check,
   };
 }
@@ -300,6 +308,7 @@ async function runModule(options: ModuleCliOptions): Promise<number> {
     ...(options.bunPath !== undefined ? { bunPath: options.bunPath } : {}),
     exclude: options.exclude,
     reserved: options.reserved,
+    forwardEnv: options.forwardEnv,
     write: !options.check,
   });
   if (!built.ok) {

@@ -165,7 +165,11 @@ A build writes exactly three files into `--out-dir`:
 - `<name>.lua`: starts with `local MODULE_DIR = ...` and runs the bundled client through
   `rex.exec` using Kamino's Bun (`/usr/local/libexec/kamino-bun/bun` by default, overrideable with
   `--bun`), `--no-install`, `cwd = "/"`, `clear_env = true`, and
-  `BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"`.
+  `BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"`. The helper's environment is otherwise empty; pass
+  `--forward-env <NAME>` to forward one Rex variable that a target's config references, read when
+  an action runs. A forwarded value reaches every action of that target, so never forward a
+  per-agent badge (such as `AGENT_TOKEN`) from a shared server environment. See
+  [docs/configuration.md](docs/configuration.md#forwarding-environment-variables).
 - `<name>.js`: one self-contained minified Bun bundle serving every configured service (minus any
   `--exclude` operations), answering `--version` / `-v` with
   `{"name":"<name>","schemaVersion":1}`.

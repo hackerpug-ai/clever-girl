@@ -654,4 +654,74 @@ describe("rex-module characterization", () => {
       message: "Module bundle retained external package import(s): fs",
     });
   });
+
+  test("forwardEnv refusals name the bad value through the API and the CLI, and write nothing", async () => {
+    const tmp = await makeTempDir("cg-rex-char-forward-");
+    const srcDir = path.join(tmp, "src");
+    await mkdir(srcDir, { recursive: true });
+    await writeSingleOpRouter(srcDir);
+    const source = makeSimpleSource(srcDir);
+    const cases: ReadonlyArray<readonly [readonly string[], string]> = [
+      [["PATH"], "Forwarded variable PATH is reserved: it changes how Bun, Node or the loader run"],
+      [["lower"], 'Forwarded variable "lower" must match ^[A-Z][A-Z0-9_]*$'],
+      [["SVC_TOKEN", "SVC_TOKEN"], "Forwarded variable SVC_TOKEN is listed more than once"],
+      [
+        ["NOT_REFERENCED"],
+        "Forwarded variable(s) not referenced by any generated action: NOT_REFERENCED",
+      ],
+    ];
+    for (const [forwardEnv, message] of cases) {
+      const outDir = path.join(tmp, `api-${forwardEnv.join("-")}`);
+      const res = await buildRexModule({
+        name: "fx",
+        sources: [source],
+        outDir,
+        forwardEnv,
+        write: true,
+      });
+      expect(res).toEqual({ ok: false, error: "invalid_forward_env", message });
+      expect(existsSync(outDir)).toBe(false);
+    }
+
+    const cliDir = path.join(tmp, "cli");
+    await mkdir(cliDir, { recursive: true });
+    await writeSingleOpRouter(cliDir);
+    const configPath = path.join(cliDir, "config.ts");
+    await Bun.write(
+      configPath,
+      `export default ${JSON.stringify(
+        {
+          mode: "bundled",
+          url: "https://example.com/trpc",
+          services: [
+            { uuid: makeUuidV4(), name: "svc", module: "./router.ts", exportName: "router" },
+          ],
+        },
+        null,
+        2,
+      )};\n`,
+    );
+    const cliOut = path.join(tmp, "cli-out");
+    const cli = await runCmd([
+      "bun",
+      CLI_PATH,
+      "module",
+      "--name",
+      "fx",
+      "--config",
+      configPath,
+      "--out-dir",
+      cliOut,
+      "--forward-env",
+      "bad-name",
+    ]);
+    expect(cli.exitCode).toBe(1);
+    expect(cli.stdout).toBe("");
+    expect(JSON.parse(cli.stderr)).toEqual({
+      ok: false,
+      error: "invalid_forward_env",
+      message: 'Forwarded variable "bad-name" must match ^[A-Z][A-Z0-9_]*$',
+    });
+    expect(existsSync(cliOut)).toBe(false);
+  });
 });

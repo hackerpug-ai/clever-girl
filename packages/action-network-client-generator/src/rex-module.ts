@@ -15,7 +15,12 @@ import {
 } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
 import { hasAsciiControl } from "./destination-url.ts";
-import { generateLua, type LuaActionTarget, serviceActionPrefix } from "./lua-generator.ts";
+import {
+  forwardEnvRefusal,
+  generateLua,
+  type LuaActionTarget,
+  serviceActionPrefix,
+} from "./lua-generator.ts";
 import { isRexActionName, MAX_ACTION_SEGMENT_LENGTH } from "./rex-action-name.ts";
 import type { RuntimeProgramSpec, RuntimeServiceSpec } from "./runtime-cli.ts";
 
@@ -55,6 +60,8 @@ export type BuildRexModuleInput = {
   readonly bunPath?: string;
   readonly exclude?: readonly string[];
   readonly reserved?: readonly string[];
+  /** Rex environment variables the module's helper may read; see `GenerateLuaModuleOptions`. */
+  readonly forwardEnv?: readonly string[];
   readonly write?: boolean;
 };
 
@@ -534,8 +541,17 @@ export async function buildRexModule(input: BuildRexModuleInput): Promise<BuildR
         contract: entry.contract,
         command: [checkedInput.bunPath, "--no-install", checkedInput.bundleFile],
       }));
+    const forwardEnv = input.forwardEnv ?? [];
+    const forwardRefusal = forwardEnvRefusal(forwardEnv, luaTargets);
+    if (forwardRefusal !== null) {
+      return { ok: false, error: "invalid_forward_env", message: forwardRefusal };
+    }
     const luaText = generateLua(luaTargets, {
-      module: { bunPath: checkedInput.bunPath, bundleFile: checkedInput.bundleFile },
+      module: {
+        bunPath: checkedInput.bunPath,
+        bundleFile: checkedInput.bundleFile,
+        forwardEnv,
+      },
     });
     const luaBytes = encoder.encode(luaText);
 

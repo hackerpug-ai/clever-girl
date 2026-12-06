@@ -1783,4 +1783,170 @@ describe("Kamino Rex modules", () => {
       `AC-29 observation: equalSha256=${JSON.stringify(snapA)} cleanCheckExit=0 driftCases=6`,
     );
   }, 120_000);
+
+  test("Rex module forward-env: a forwarded name Rex holds reaches the helper, and a forwarded name Rex lacks answers config_refused", async () => {
+    if (luaToolSkip(REX_BIN)) return;
+    if (REX_BIN === null) throw new Error("rex binary required for forward-env");
+    const rexBin = REX_BIN;
+
+    // Rex holds the forwarded token: the helper gets it and the beta server sees its Bearer header.
+    const heldFixture = await createThreeConfigsFixture("cgm-fwd-held-");
+    const heldRoot = await makeTempDir("cgm-fwd-held-k-");
+    const heldInit = await buildForwardEnvRexFolder(heldFixture, heldRoot, ["CG_MODULE_TOKEN"]);
+    const token = makeRuntimeToken("cg-fwd");
+    await startIsolatedRex(rexBin, {
+      socketPath: path.join(heldRoot, "r.sock"),
+      stateDir: path.join(heldRoot, "st"),
+      configPath: heldInit,
+      env: { ...processEnvWithout(["CG_MODULE_TOKEN"]), CG_MODULE_TOKEN: token },
+    });
+    const reached = await rexDo(rexBin, path.join(heldRoot, "r.sock"), "beta_admin_list");
+    expect({ exitCode: reached.exitCode, stderr: reached.stderr }).toEqual({
+      exitCode: 0,
+      stderr: "",
+    });
+    expect(JSON.parse(JSON.parse(reached.stdout.trim()) as string)).toEqual({
+      service: "beta",
+      items: ["one", "two"],
+    });
+    expect(
+      heldFixture.servers.beta.requests.map((r) =>
+        r.authorization === null ? null : sha256Hex(r.authorization),
+      ),
+    ).toEqual([sha256Hex(`Bearer ${token}`)]);
+
+    // Rex lacks the forwarded token: the same action refuses and no server is contacted.
+    const lackingFixture = await createThreeConfigsFixture("cgm-fwd-lack-");
+    const lackingRoot = await makeTempDir("cgm-fwd-lack-k-");
+    const lackingInit = await buildForwardEnvRexFolder(lackingFixture, lackingRoot, [
+      "CG_MODULE_TOKEN",
+    ]);
+    await startIsolatedRex(rexBin, {
+      socketPath: path.join(lackingRoot, "r.sock"),
+      stateDir: path.join(lackingRoot, "st"),
+      configPath: lackingInit,
+      env: processEnvWithout(["CG_MODULE_TOKEN"]),
+    });
+    const refused = await rexDo(rexBin, path.join(lackingRoot, "r.sock"), "beta_admin_list");
+    expect(refused.exitCode).not.toBe(0);
+    expect(`${refused.stdout}\n${refused.stderr}`).toContain(
+      '{"ok":false,"error":"config_refused","issues":[{"code":"missing_env_var","field":"auth"}]}',
+    );
+    expect(lackingFixture.servers.beta.requests).toHaveLength(0);
+  }, 120_000);
+
+  test("Rex module forward-env: a name Rex holds but the module does not forward never reaches the helper", async () => {
+    if (luaToolSkip(REX_BIN)) return;
+    if (REX_BIN === null) throw new Error("rex binary required for forward-env");
+    const rexBin = REX_BIN;
+
+    const fixture = await createThreeConfigsFixture("cgm-fwd-iso-");
+    const root = await makeTempDir("cgm-fwd-iso-k-");
+    const currentInit = await buildForwardEnvRexFolder(fixture, root, ["CG_MODULE_TOKEN"]);
+    const sock = path.join(root, "r.sock");
+    const moduleToken = makeRuntimeToken("cg-fwd");
+    const otherToken = makeRuntimeToken("cg-fwd-other");
+    await startIsolatedRex(rexBin, {
+      socketPath: sock,
+      stateDir: path.join(root, "st"),
+      configPath: currentInit,
+      env: {
+        ...processEnvWithout(["CG_MODULE_TOKEN", "CG_ID_HEALTH_TOKEN"]),
+        CG_MODULE_TOKEN: moduleToken,
+        CG_ID_HEALTH_TOKEN: otherToken,
+      },
+    });
+
+    // Positive control on the same server: the forwarded name still reaches its helper.
+    const allowed = await rexDo(rexBin, sock, "beta_admin_list");
+    expect(allowed.exitCode).toBe(0);
+
+    // The identity module reads CG_ID_HEALTH_TOKEN, which is not forwarded: it is refused.
+    const notForwarded = await rexDo(rexBin, sock, "identity_health");
+    expect(notForwarded.exitCode).not.toBe(0);
+    expect(`${notForwarded.stdout}\n${notForwarded.stderr}`).toContain(
+      '{"ok":false,"error":"config_refused","issues":[{"code":"missing_env_var","field":"auth"}]}',
+    );
+    expect(fixture.servers.identity.requests).toHaveLength(0);
+  }, 120_000);
 });
+
+/** `process.env` without the named variables, for a Rex server's environment. */
+function processEnvWithout(names: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !names.includes(key)) out[key] = value;
+  }
+  return out;
+}
+
+/** `rex do <action>` against one isolated Rex server socket. */
+async function rexDo(rexBin: string, sock: string, action: string) {
+  return runCmd([rexBin, "--autostart=false", "-S", sock, "do", action, "--args", "{}"]);
+}
+
+/**
+ * Builds the three-config fixture's module with the given `--forward-env` names and lays it out
+ * the way Kamino does (`current` -> commit folder with the loader, the base folder and the
+ * module). Returns the `init.lua` a Rex server loads through `current`.
+ */
+async function buildForwardEnvRexFolder(
+  fixture: ThreeConfigsFixture,
+  root: string,
+  forwardEnv: readonly string[],
+): Promise<string> {
+  const c1Dir = path.join(root, "c1");
+  const modulesDir = path.join(c1Dir, "modules");
+  const modDir = path.join(modulesDir, "fixture-actions");
+  await mkdir(modulesDir, { recursive: true });
+
+  const buildRes = await runCmd([
+    "bun",
+    CLI_PATH,
+    "module",
+    "--name",
+    "fixture-actions",
+    "--config",
+    fixture.configPaths[0],
+    "--config",
+    fixture.configPaths[1],
+    "--config",
+    fixture.configPaths[2],
+    "--out-dir",
+    modDir,
+    "--bun",
+    process.execPath,
+    "--reserve",
+    "identity",
+    ...forwardEnv.flatMap((name) => ["--forward-env", name]),
+  ]);
+  expect({ exitCode: buildRes.exitCode, stderr: buildRes.stderr }).toEqual({
+    exitCode: 0,
+    stderr: "",
+  });
+
+  await Bun.write(path.join(c1Dir, "init.lua"), KAMINO_MODULE_LOADER_LUA);
+  await Bun.write(
+    path.join(c1Dir, "folder-init.lua"),
+    [
+      "rex.action({",
+      '  name = "identity",',
+      '  title = "Identity",',
+      '  description = "Base identity action",',
+      '  category = "Base",',
+      '  keywords = "identity base",',
+      "  args = {},",
+      "  run = function(_ctx, _args)",
+      '    return \'{"ok":true,"source":"base-identity"}\'',
+      "  end,",
+      "})",
+      "",
+    ].join("\n"),
+  );
+  await Bun.write(
+    path.join(modulesDir, "index.json"),
+    JSON.stringify({ version: 1, modules: ["fixture-actions"] }),
+  );
+  await symlink("c1", path.join(root, "current"));
+  return path.join(root, "current", "init.lua");
+}

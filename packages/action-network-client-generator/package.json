@@ -1,6 +1,6 @@
 {
   "name": "@hackerpug-ai/action-network-client-generator",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Generate deterministic Rex Lua 5.1 actions and UUID-routed Bun network clients from tRPC (fetch adapter) routers or Hono Zod OpenAPI apps.",
   "license": "MIT",
   "type": "module",
