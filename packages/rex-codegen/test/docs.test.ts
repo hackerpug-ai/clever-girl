@@ -15,6 +15,21 @@ import { makeShortTempDir, REPO_ROOT } from "./helpers.ts";
 
 const guidePath = "docs/building-modules.md";
 const examplePath = "examples/python-module/module.py";
+const WALKTHROUGH_COMMANDS = [
+  'cp "$CLEVER_GIRL_ROOT/examples/python-module/module.py" module.py\nln -s "$CLEVER_GIRL_ROOT/packages" packages\n',
+  'printf \'{"protocol":"clever-girl-module/v1","mode":"generate","input_id":"counter","config_dir":"%s","module_config":{"auth":{"env":"COUNTER_FILE"}}}\\n\' "$PWD" | python3 module.py\n',
+  'printf \'{"protocol":"clever-girl-module/v1","mode":"check","input_id":"counter","config_dir":"%s","module_config":{"auth":{"env":"COUNTER_FILE"}}}\\n\' "$PWD" | python3 module.py\n',
+  'cat > rex-codegen.toml <<\'TOML\'\n[inputs.counter]\nloader = "module"\ncommand = ["python3", "./module.py"]\nmodule_config.auth.env = "COUNTER_FILE"\n\n[generates."actions.lua"]\npreset = "bundle"\nTOML\nbun packages/rex-codegen/src/cli.ts generate >/dev/null\nls -1 "$PWD/actions.lua" "$PWD/counter.openrpc.json" "$PWD/counter_cli.py"\n',
+  "printf '%s\\n' '-- local change' >> actions.lua\nbun packages/rex-codegen/src/cli.ts --check 2>&1 >/dev/null\n",
+  'printf \'{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}\\n\' | python3 counter_cli.py\n',
+  'printf \'{"jsonrpc":"2.0","id":2,"method":"counter_add","params":{"by":3}}\\n\' | COUNTER_FILE="$PWD/count" python3 counter_cli.py\ncat count\n',
+  'printf \'{"jsonrpc":"2.0","method":"counter_add","params":{"by":3}}\\n\' | COUNTER_FILE="$PWD/count" python3 counter_cli.py\n',
+  "printf '[]\\n' | COUNTER_FILE=\"$PWD/count\" python3 counter_cli.py\n",
+  'printf \'%s\\n\' \'{"jsonrpc":"2.0","id":3,"method":"counter_add","params":{"by":3}}\' \'{"jsonrpc":"2.0","id":4,"method":"counter_add","params":{"by":3}}\' | COUNTER_FILE="$PWD/count" python3 counter_cli.py\n',
+  'printf \'{"jsonrpc":"2.0","id":5,"method":"counter_add","params":{"by":0}}\\n\' | COUNTER_FILE="$PWD/count" python3 counter_cli.py\n',
+  'printf \'{"jsonrpc":"2.0","id":6,"method":"counter_add","params":{"by":3}}\\n\' | env -u COUNTER_FILE python3 counter_cli.py\ncat count\n',
+  "bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py\n",
+];
 const read = (path: string) => Bun.file(join(REPO_ROOT, path)).text();
 // Latin-1 maps each byte to a single code unit, including UTF-8 BOM bytes.
 const byteString = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("latin1");
@@ -46,6 +61,10 @@ test("AC-2 runs every shell block against the Python example", async () => {
   expect(steps.at(-1)?.[1], "documented conformance command").toBe(
     "bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py\n",
   );
+  expect(
+    steps.map(([, script]) => script),
+    "pinned walkthrough invocations",
+  ).toEqual(WALKTHROUGH_COMMANDS);
 
   const temporary = await realpath(await makeShortTempDir("cg-docs-"));
   const temporaryBytes = Buffer.from(temporary).toString("latin1");
