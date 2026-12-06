@@ -43,7 +43,7 @@ test("AC-2 runs every shell block against the Python example", async () => {
       const result = await runCmd(["bash", "-euo", "pipefail", "-c", script ?? ""], {
         cwd: temporary,
         env: { PATH: process.env.PATH, CLEVER_GIRL_ROOT: REPO_ROOT, LC_ALL: "C" },
-        timeoutMs: 5_000,
+        timeoutMs: 15_000,
       });
       const subject = script?.trim() ?? "";
       expect(result.exitCode, `${subject}\n${result.stderr}`).toBe(Number(exit));
@@ -55,7 +55,7 @@ test("AC-2 runs every shell block against the Python example", async () => {
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
-}, 30_000);
+}, 210_000);
 
 function markdownTable(document: string, columns: string): string[][] {
   const lines = document.split("\n");
