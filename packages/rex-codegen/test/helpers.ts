@@ -549,7 +549,7 @@ export async function homeOneSource(): Promise<string> {
   return path.resolve(stdout.trim(), "..", "..", "home-one");
 }
 
-const HOME_ONE_IDENTITY_PIN = "e22e27ae066c02d6e7a5270aede898deccf260c6";
+const HOME_ONE_IDENTITY_PIN = "e36fc5d24ba52e500e6c9ac17d1a642366bb8d42";
 
 export async function cloneHomeOne(dir: string, identityPin = false): Promise<string> {
   const source = await homeOneSource();
