@@ -27,7 +27,7 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 ## Acceptance Criteria
 
 - [ ] AC-1: docs/building-modules.md contains, word for word, "A module is any executable that speaks the clever-girl-module/v1 protocol over stdin and stdout. Adding one never requires changing the generator." It also contains examples/python-module/module.py byte for byte. The docs test checks both.
-- [ ] AC-2: Runnable minimal module walkthrough, every block run by the docs test against the Python example with its real output compared byte for byte (after replacing the temp dir with a fixed placeholder): the exact clever-girl-module/v1 request and response JSON (generate and check modes, services[], env_ref_groups, watch_paths); the files it writes and their paths; --check's drift output; `printf '{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}\n' | python3 counter_cli.py`; a counter_add call and its reply; refusals with their replies (notification: no output, exit 2; batch -> -32600; second frame -> -32600; by 0 -> -32602; unset COUNTER_FILE -> -32092); and the conformance command `bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` with its output.
+- [ ] AC-2: Runnable minimal module walkthrough, every block run by the docs test against the Python example with its real output compared byte for byte (after replacing the temp dir with a fixed placeholder): the exact clever-girl-module/v1 request and response JSON (generate and check modes, services[], env_ref_groups, watch_paths); the files it writes and their paths; --check's drift output; `printf '{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}\n' | python3 counter_cli.py`; a counter_add call and its reply; refusals with their replies (notification: no output, exit 2; batch -> -32600; second frame -> -32600; by 0 -> -32602; unset COUNTER_FILE -> -32092); and the conformance command `bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` with its output. For every walkthrough block that runs a program (python3 running module.py or counter_cli.py, the rex-codegen CLI, or the conformance command), and for the setup block that copies examples/python-module/module.py and links the packages, the docs test pins the block's real invocation byte for byte, independently of the block's documented output, and checks every pin before it runs the first block. So replacing any one block with a canned reply that prints its documented output fails the test.
 - [ ] AC-3: building-modules.md and AGENTS.md also carry the following, and the docs test parses the two tables and compares them with the code: the framing rules exactly as T6 AC3; the pinned error table (code | name | when | executed | Lua error), equal to rex-codegen's Lua mapping constants, while T6 checks the network runtime's constants against the same table; an x- extension table (field | where | type | default | read by): x-rex-mutating, x-rex-keywords, x-rex-category, x-rex-timeout-ms, x-rex-auth, x-http, x-http-in; the supported schema keywords and the only $ref form (#/components/<kind>/<name>), with the hoisting rule; null and empty collections (Lua never sends null; [] for empty arrays; 204 and void tRPC results are a present null; a required param that admits null is refused at generation); hook failure outcomes (-32092 before send, -32097 after a successful call); tRPC re-coding by HTTP status; the param-count policy (rule id param-count-limit, ignored, with the reason).
 - [ ] AC-4: how-it-works.md, CONTRIBUTING.md (no Cargo, two packages, toolchain, gate commands including `bun run test` (which includes the linter and conformance gates) and the REQUIRE_REX=1 REQUIRE_HOME_ONE=1 receipt run), the completed root AGENTS.md (R3 Findings 4 and 5, extension recipes) and the README rows for both packages carry the sections listed under docs. Every gate command in CONTRIBUTING.md and AGENTS.md exits 0 when run from the repo root.
 
@@ -36,7 +36,7 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 | # | Boolean Statement | Maps To AC | Verify | Status |
 |---|-------------------|------------|--------|--------|
 | 1 | docs/building-modules.md contains, word for word, \"A module is any executable that speaks the clever-girl-module/v1 protocol over stdin and stdout. | AC-1 | `bun test packages/rex-codegen/test/docs.test.ts -t "AC-1"` | [ ] TRUE [ ] FALSE |
-| 2 | Runnable minimal module walkthrough, every block run by the docs test against the Python example with its real output compared byte for byte (after replacing the temp dir with a fixed placeholder): the exact clever-girl-module/v1 request an… | AC-2 | `bun test packages/rex-codegen/test/docs.test.ts -t "AC-2"` | [ ] TRUE [ ] FALSE |
+| 2 | Every walkthrough block runs against the Python example with its real output compared byte for byte, and the docs test pins each block's real invocation (every block that runs a program, and the setup block) independently of its documented output, so a canned reply in place of any one block fails. | AC-2 | `bun test packages/rex-codegen/test/docs.test.ts -t "AC-2"` | [ ] TRUE [ ] FALSE |
 | 3 | building-modules.md and AGENTS.md also carry the following, and the docs test parses the two tables and compares them with the code: the framing rules exactly as T6 AC3; the pinned error table (code | AC-3 | `bun test packages/rex-codegen/test/docs.test.ts -t "AC-3"` | [ ] TRUE [ ] FALSE |
 | 4 | how-it-works.md, CONTRIBUTING.md (no Cargo, two packages, toolchain, gate commands including `bun run test` (which includes the linter and conformance gates) and the REQUIRE_REX=1 REQUIRE_HOME_ONE=1 receipt run), the completed root AGENTS.m… | AC-4 | `bun install --frozen-lockfile && bun test packages/rex-codegen/test/docs.test.ts -t "AC-4" && bun run lint && bun run typecheck && ./node_modules/.bin/openrpc-linter validate openrpc/fixtures/trpc-router.openrpc.json && bun run test && bash scripts/check-workflows.sh && REQUIRE_REX=1 REQUIRE_HOME_ONE=1 bun test` | [ ] TRUE [ ] FALSE |
 
@@ -131,7 +131,8 @@ For full reproduction evidence, considered alternatives, challenger notes and th
      "would_fail_if": [
       "the fix is reverted (the defect reproduces on the reverted tree)",
       "the CLI under test is a stub that answers canned replies instead of running (mock/stub)",
-      "the named verification service is absent or disconnected (connection refused)"
+      "the named verification service is absent or disconnected (connection refused)",
+      "any one of the 13 walkthrough blocks (the setup block, or a block that runs python3, the rex-codegen CLI or the conformance command) is replaced by a canned reply (stub) that prints its documented output and exits with its documented status: the docs test fails at a pinned-invocation assertion before it runs any block"
      ]
     },
     "evidence": {
@@ -145,26 +146,30 @@ For full reproduction evidence, considered alternatives, challenger notes and th
       "start_ref": "reproduction",
       "action": {
        "steps": [
-        "write the criterion's failing check first and run it to watch it fail for this criterion's own reason",
-        "implement the criterion in the task's named files, then run `bun test packages/rex-codegen/test/docs.test.ts -t \"AC-2\"` against python3 + the Python example module + T2's conformance command",
-        "run the same command a second time and confirm the output is unchanged (deterministic)"
+        "on a throwaway copy of 4456ae1 that keeps its own docs.test.ts, replace the empty-batch block's command with `printf` of its documented `-32600` reply and run `bun test packages/rex-codegen/test/docs.test.ts -t \"AC-2\"`: it exits 0 (F-TASK-08-4 reproduces, 0 Python invocations for that block); write the pin first, and with the candidate docs.test.ts the same copy exits 1 at `pinned walkthrough invocations`",
+        "implement the criterion in the task's named files, then run `bun test packages/rex-codegen/test/docs.test.ts -t \"AC-2\"` once on the clean commit sent to review, against python3 + the Python example module + T2's conformance command",
+        "run the 13 canned-reply controls of agent instruction 4, one per walkthrough block on a throwaway copy of the candidate, each with the same verify: each exits 1 at a pinned-invocation assertion and runs no block"
        ]
       },
       "end_state": {
        "must_observe": [
         "Runnable minimal module walkthrough, every block run by the docs test against the Python example with its real output compared byte for byte (after replacing the temp dir with a fixed placeholder): the exact clever-girl-",
         "python3 counter_cli.py`; a counter_add call and its reply; refusals with their replies (notification: no output, exit 2; batch -> -32600; second frame -> -32600; by 0 -> -32602; unset COUNTER_FILE -> -32092); and the con",
+        "docs.test.ts holds the 13 walkthrough commands as its own literals (`WALKTHROUGH_COMMANDS`) and asserts, with message `pinned walkthrough invocations` and before it spawns the first block, that the guide's 13 `sh` blocks equal them byte for byte",
+        "13 control logs, one per walkthrough block, each exiting 1 at `pinned walkthrough invocations` (block 13: or at `documented conformance command`) with no `$ ` block line",
+        "the GREEN log records, before its command, `git rev-parse HEAD` equal to the commit sent to review and an empty `git status --porcelain`; a GREEN whose recorded HEAD is any other commit does not count",
         "`bun test packages/rex-codegen/test/docs.test.ts -t \"AC-2\"` exits 0 (written first as a failing check)"
        ],
        "must_not_observe": [
         "the start state is unchanged: the probe files of fixture reproduction still read as listed (nothing ran)",
-        "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)"
+        "a stub or canned reply from a fake CLI is accepted as the real service's answer (0 real invocations)",
+        "a canned-reply control that exits 0, or one whose log shows a walkthrough block ran (a `$ ` line) before the failure"
        ]
       }
      }
     ]
    },
-   "text": "Runnable minimal module walkthrough, every block run by the docs test against the Python example with its real output compared byte for byte (after replacing the temp dir with a fixed placeholder): the exact clever-girl-module/v1 request and response JSON (generate and check modes, services[], env_ref_groups, watch_paths); the files it writes and their paths; --check's drift output; `printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rpc.discover\"}\\n' | python3 counter_cli.py`; a counter_add call and its reply; refusals with their replies (notification: no output, exit 2; batch -> -32600; second frame -> -32600; by 0 -> -32602; unset COUNTER_FILE -> -32092); and the conformance command `bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` with its output."
+   "text": "Runnable minimal module walkthrough, every block run by the docs test against the Python example with its real output compared byte for byte (after replacing the temp dir with a fixed placeholder): the exact clever-girl-module/v1 request and response JSON (generate and check modes, services[], env_ref_groups, watch_paths); the files it writes and their paths; --check's drift output; `printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rpc.discover\"}\\n' | python3 counter_cli.py`; a counter_add call and its reply; refusals with their replies (notification: no output, exit 2; batch -> -32600; second frame -> -32600; by 0 -> -32602; unset COUNTER_FILE -> -32092); and the conformance command `bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py` with its output. For every walkthrough block that runs a program (python3 running module.py or counter_cli.py, the rex-codegen CLI, or the conformance command), and for the setup block that copies examples/python-module/module.py and links the packages, the docs test pins the block's real invocation byte for byte, independently of the block's documented output, and checks every pin before it runs the first block. So replacing any one block with a canned reply that prints its documented output fails the test."
   },
   {
    "id": "AC-3",
@@ -292,57 +297,84 @@ For full reproduction evidence, considered alternatives, challenger notes and th
 
 Per the Supreme Rule: this task is complete only when every AC is verified against the REAL service its row names — real child processes, a real isolated Rex server, real loopback servers, real linter binaries, real filesystem checks. A criterion whose proof is a stub, a skip, or a mocked service is not met. Attach one proof row per AC (command verbatim, exit code, RED and GREEN artifact paths, the line showing the real service was hit).
 
+**The GREEN runs on the exact commit sent to review.** The GREEN is one run of AC-1's, AC-2's and AC-3's verify and one run of the AC-4 chain, on the clean commit that goes to review, and on no other. Before its command, each log records `git rev-parse HEAD`, equal to that commit, and `git status --porcelain`, empty. After its command, it records `EXIT_CODE=<n>`. A GREEN from an earlier commit does not count, even when the two commits hold the same tree. If a merge or rebase changes the commit, run all four again on the new commit. AC-2's proof row also lists its RED and the 13 canned-reply control logs.
+
 ## Agent instructions
 
-1. Start from the cycle-1 candidate f16a1ba on branch `kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-08`. It already holds the four documents, both README entries and docs.test.ts, and its AC-1, AC-2 and AC-3 cases pass. Merge the trunk first if the driver has not, and keep that work. This cycle changes the AC-4 case of docs.test.ts and the two doc passages in instruction 4. It changes nothing else.
-2. Extend the AC-4 case in docs.test.ts (`test("AC-4 …")`, line 197 at f16a1ba) so it checks every item in AC-4's text. Keep all 21 of its current `expect` calls and add to them. Read the real files, including the root package.json, with `Bun.file(...).text()`. Before matching a phrase, collapse whitespace with `.replace(/\s+/g, " ")`, because the docs wrap lines. Take a section as the text between its `## ` heading and the next `## ` heading. The case must assert:
-   - **docs/how-it-works.md.** Overview text sits between the `# ` title and the first `## ` heading. There are `## ` headings for Two call styles, Configuration and run modes, Packaging and presets, Runtime safety and Worked examples. The packaging section names `Bundled`, `Unbundled`, `near-source` and `bundle`. The runtime safety section links the pinned error table (`building-modules.md#pinned-error-code-table`).
-   - **CONTRIBUTING.md.**
-     - No Cargo: `/cargo/i` does not match anywhere in the file.
-     - Two packages: root package.json `workspaces` has exactly two entries, and the file names each one in backticks.
-     - `## ` headings for Repository layout, Toolchain and prerequisites, Verification gates, Extend the generator and Security and repository invariants. The extend section names a loader (`SpecLoader`), a plugin (`OutputPlugin`) and a module.
-     - The toolchain section names Bun 1.4.2, Biome and OpenRPC Linter at the exact versions in root package.json `devDependencies`, and TypeScript 7.0.2.
-     - The file says that `bun run test` includes the OpenRPC linter and conformance gates.
-   - **AGENTS.md.**
-     - The security section carries R3 Finding 4: contract metadata and generated documents are public, credentials are prohibited in titles, summaries, descriptions, defaults, examples, extensions and URLs, and resolved config stays out of published documents.
-     - It also carries R3 Finding 5: the zero-literal guarantee covers only `rex-codegen` and the network module's `module-run` path, while legacy `buildClient` keeps `allowInlineAuthValues` and literal custom headers.
-     - `## Extension recipes` names `SpecLoader`, `OutputPlugin` and a module.
-   - **Gate commands.** In both CONTRIBUTING.md and AGENTS.md, take every line of every fenced `sh` block in `## Verification gates`. Sorted, the lines equal exactly these six: `bun install --frozen-lockfile`, `bun run lint`, `bun run typecheck`, `bun run test`, `bash scripts/check-workflows.sh` and `REQUIRE_REX=1 REQUIRE_HOME_ONE=1 bun test`. The AC-4 verify runs these six, so a doc that lists any other command fails here.
-   - **READMEs.** README.md has a row linking `(packages/rex-codegen)` and one linking `(packages/action-network-client-generator)`. packages/rex-codegen/README.md links both guides.
-3. Never run a gate command from inside the docs test. `bun run test` and `bun test` both run docs.test.ts, so the test would call itself without end. The AC-4 verify chain runs the gates, from the repo root, after the docs test passes.
-4. Fix the two gaps the planner's probe found in f16a1ba's docs:
-   - The `## Runtime safety` section of docs/how-it-works.md states the error contract and links `building-modules.md#pinned-error-code-table`.
-   - The Finding 5 sentence in the AGENTS.md security section names `rex-codegen`. f16a1ba names `rex-cli-gen`, the old Rust plan's name, which does not exist in this repo.
-   - After editing AGENTS.md, re-run AC-3's verify: it parses the AGENTS.md tables.
-5. Receipt-run wording. Docs and proof rows never state a Home One commit or a test count as a standing fact. The pin is `HOME_ONE_IDENTITY_PIN` in packages/rex-codegen/test/helpers.ts. It is TASK-07's, and the owner approved moving it to a Home One commit that fixes the flaky AC-27 test (q-01-14). Tie any receipt numbers the docs quote to the run that produced them, as how-it-works.md's "In the landed TASK-07 live receipt" does. No assertion in docs.test.ts checks a count or a commit.
-6. RED logs.
-   - AC-4: in a throwaway export of the task's start commit, add only the candidate docs.test.ts, run `bun install --frozen-lockfile`, then run the AC-4 verify. It exits 1 at the docs test with ENOENT for docs/how-it-works.md, and no gate command runs. That log is AC-4's RED, replacing implementer-cycle-1/red/ac-4.log, whose exit 0 is the reason for this amendment.
-   - Then run three mutation controls on throwaway copies of the candidate. Each makes `bun test packages/rex-codegen/test/docs.test.ts -t "AC-4"` exit 1: delete `## Extension recipes` from AGENTS.md; add the line `bun run lint:fix` to CONTRIBUTING.md's gate block; put `rex-cli-gen` back in the Finding 5 sentence.
-   - Never commit a mutation.
-   - AC-1 to AC-3 keep their cycle-1 RED logs.
-7. GREEN. On the clean commit under review, run each verify twice. For AC-4 that is the whole chain from the repo root, and both runs exit 0.
-   - The chain runs the live suites twice, through `bun run test` and the receipt run, so expect tens of minutes per run. TASK-07's receipt alone took 1075 s.
-   - If the only failure is in Home One's Identity AC-27 test (the 429 limiter-window flake TASK-07 reported), report it as that, with its log lines. Do not edit helpers.ts or the pin: TASK-07 owns that move, and helpers.ts is outside `> Files:`.
+1. Start from 4456ae1 on branch `kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-08`. It holds the four documents, both README entries, and docs.test.ts with the BOM fixes (F-TASK-08-1, F-TASK-08-2) and the conformance pin (F-TASK-08-3). At 4456ae1, review cycle 2 passed AC-1, AC-3 and AC-4 and saw all four verifies exit 0. AC-2 failed only on F-TASK-08-4. This attempt adds the walkthrough pin to the AC-2 case of docs.test.ts. It changes no document and no other case.
+   - TASK-16 (merge of local main into the trunk) is in flight and touches none of this task's files. If it lands first, the driver merges the trunk into this branch before review. Run the GREEN after that merge.
+2. **Pin every walkthrough invocation.** In docs.test.ts, add one module-level constant, `WALKTHROUGH_COMMANDS`: the 13 walkthrough commands as string literals, in guide order. Each entry is the exact text between a `` ```sh `` fence line and its closing fence, trailing newline included. At 4456ae1 they sit at docs/building-modules.md lines 43-44, 53, 63, 73-83, 95-96, 106, 116-117, 128, 137, 147, 157, 167-168 and 179:
+   1. Setup: `cp` of examples/python-module/module.py and `ln -s` of packages.
+   2. `python3 module.py`, generate request.
+   3. `python3 module.py`, check request.
+   4. The rex-codegen.toml heredoc, `bun packages/rex-codegen/src/cli.ts generate` and `ls -1`.
+   5. The appended Lua change and `bun packages/rex-codegen/src/cli.ts --check`.
+   6. `python3 counter_cli.py`, rpc.discover.
+   7. `counter_add` with `by` 3, then `cat count`.
+   8. The notification.
+   9. The empty batch `[]`.
+   10. Two frames.
+   11. `by` 0.
+   12. `COUNTER_FILE` unset, then `cat count`.
+   13. The conformance command.
+
+   In the AC-2 case, after the conformance assertion (`"documented conformance command"`) and before `makeShortTempDir`, add:
+
+   ```ts
+   expect(
+     steps.map(([, script]) => script),
+     "pinned walkthrough invocations",
+   ).toEqual(WALKTHROUGH_COMMANDS);
+   ```
+
+   `steps` holds latin1 byte strings and the commands are ASCII, so this compares raw bytes. Write each literal from its command. Never build one from a documented output, and never read the commands from the guide at run time.
+3. Keep every existing assertion, `toHaveLength(13)` and the conformance pin included. Keep the 15,000 ms block timeout and the 210,000 ms test timeout. Run `bun run lint`. If Biome reports only its quote style on the new literal, run `./node_modules/.bin/biome check --write packages/rex-codegen/test/docs.test.ts`, then confirm that `bun run lint` and `bun run typecheck` exit 0.
+4. **Canned-reply controls, one per block.** Take a throwaway copy of the candidate, a `git archive` export outside the repo and never this branch, and run `bun install --frozen-lockfile` in it once. Then, for each block N from 1 to 13:
+   - In the copy's docs/building-modules.md, replace block N's `sh` body with a canned reply. It prints the block's documented output, with `<WORK>` written as `$PWD`, then runs `exit <documented status>`. Blocks 1 and 8 print nothing.
+   - Leave docs.test.ts and every other block unchanged.
+   - Run `bun test packages/rex-codegen/test/docs.test.ts -t "AC-2"`. It exits 1 at `pinned walkthrough invocations`; block 13 may stop first at `documented conformance command`. The log holds no `$ ` block line, so no block ran.
+   - Save the log as `controls/canned-block-NN.log` (NN is 01 to 13) in this cycle's evidence folder, then restore the guide before the next block.
+   - Never commit a control.
+5. **RED for this amendment.** Run block 9's control (F-TASK-08-4's trigger) once more, with 4456ae1's own docs.test.ts in the copy. It exits 0, which is the defect. Save it as `red/canned-batch-4456ae1.log`. Its after is `controls/canned-block-09.log`. AC-1 to AC-3 keep their cycle-1 RED logs, and AC-4 keeps `implementer-cycle-2/red/ac-4-final.log`.
+6. **GREEN, last, on the commit sent to review.** After the driver's trunk merge, if any, run AC-1's, AC-2's and AC-3's verify once each and the AC-4 chain once, from the repo root, on the clean commit that goes to review. Follow `## Verification posture`: each log records that commit as `git rev-parse HEAD` and an empty `git status --porcelain` before its command, and `EXIT_CODE=<n>` after it. If the commit changes afterwards, by any merge or rebase, run all four again.
+   - The AC-4 chain runs the live suites twice, through `bun run test` and the receipt run. Expect tens of minutes.
+   - If the only failure is in Home One Identity's AC-27 test (the 429 limiter-window flake TASK-07 reported), report it as that, with its log lines. Do not edit helpers.ts or the pin: they are outside `> Files:`.
+7. Never run a gate command from inside the docs test. `bun run test` and `bun test` both run docs.test.ts, so the test would call itself without end.
 8. Do not edit any task file, SPRINT.md, or any file outside `> Files:`.
 
 ## Reading list
 
-1. This file's `## Amendments` (ask-40).
-2. `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-08/cycle-1.blocked.json` and `blocked-decision-c1.json` beside it. The cycle-1 logs are in `TASK-08/evidence/implementer-cycle-1/`: `red/ac-4.log` is the passing start-state run, and `green/live-receipt.log` and `green/workspace-test.log` are the last full receipt and package test runs.
-3. packages/rex-codegen/test/docs.test.ts at f16a1ba [PRIMARY PATTERN]: lines 1-18 (imports, `read`), the AC-1 to AC-3 cases, and lines 197-231 (the AC-4 case to extend).
-4. At f16a1ba: docs/how-it-works.md; CONTRIBUTING.md; AGENTS.md `## Security scope`, `## Extension recipes` and `## Verification gates`; README.md lines 20-25; packages/rex-codegen/README.md.
-5. Binding scope (`> Scope:`), `scope_state.options[3]` (challenger-alternative) `acceptance_criteria`, the item starting "Four documentation files": the section lists for how-it-works.md, CONTRIBUTING.md and AGENTS.md. The chosen option, owner-revised-ts, keeps them, minus Cargo. `scope_state.security_review.findings[3]` and `[4]` are R3 Findings 4 and 5.
-6. Read only: root package.json (`workspaces`, `devDependencies`, `scripts`); `.github/workflows/ci.yml` line 40 (`bun-version: 1.4.2`); packages/rex-codegen/test/helpers.ts line 552 (`HOME_ONE_IDENTITY_PIN`); packages/action-network-client-generator/src/config.ts lines 64 and 137 (`allowInlineAuthValues`).
+1. This file's `## Amendments`: ask-45, then ask-40.
+2. `.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-08/cycle-2.verdict.json`: F-TASK-08-4 and its evidence M4. The log is `TASK-08/evidence/reviewer-cycle-2-r0/canned-batch.log`.
+3. `TASK-08/triage-1.json`: why the contract, not the code, was at fault.
+4. `TASK-08/evidence/implementer-cycle-4/controls/canned-conformance.log`: a control that fails at a pin before any block runs.
+5. packages/rex-codegen/test/docs.test.ts at 4456ae1 [PRIMARY PATTERN]: lines 36-84, the AC-2 case. Lines 44-48 are the count and conformance pins that the new assertion follows.
+6. docs/building-modules.md at 4456ae1, lines 33-184: the walkthrough and its 13 blocks.
 
 ## Coding standards
 
-- The docs test reads the real files and the real root package.json. Use no copies of the docs, no mocked filesystem and no spawned gate commands.
-- Do not lower any existing assertion. AC-1 to AC-3 stay as they are. The AC-4 case only gains assertions.
-- Match phrases with whitespace collapsed, and select sections by heading. No line-number offsets.
-- Add no new dependency, helper module or test file. Biome 2.6.9 clean (`bun run lint`) and `bun run typecheck` clean.
-- Keep the diff minimal: the AC-4 case plus the two doc passages in instruction 4.
+- The docs test reads the real guide and runs its real blocks. The only guide text it holds is the 13 pinned commands. It holds no documented output, no copy of a doc, no mocked file system and no spawned gate command.
+- Lower no assertion. The AC-1, AC-3 and AC-4 cases do not change. The AC-2 case only gains the pin.
+- Compare bytes: the latin1 strings the test already builds, never decoded text.
+- Add no dependency, helper module or test file. Biome 2.6.9 clean (`bun run lint`) and `bun run typecheck` clean.
+- Keep the diff minimal: one constant and one assertion in docs.test.ts. The planner's probe diff was 20 lines.
 
 ## Planner probe
+
+### 2026-12-06 (ask-45)
+
+Probed on a `git archive` export of 4456ae1, after `bun install --frozen-lockfile` (exit 0), with Bun 1.4.2 and Python 3.15.0.
+
+- **ASCII.** The walkthrough section (guide lines 33-184) holds no byte outside printable ASCII, so the latin1 strings in `steps` equal the commands' bytes.
+- **The pin.** A throwaway docs.test.ts added a 13-entry `WALKTHROUGH_COMMANDS` constant (the 13 `sh` blocks, 1,871 bytes) and agent instruction 2's assertion, after the conformance pin. Its diff against 4456ae1's file was 20 lines. Biome asked for its quote style on the literal. After `biome check --write`, `bun run lint` and `bun run typecheck` exited 0.
+- **Real walkthrough.** `bun test packages/rex-codegen/test/docs.test.ts -t "AC-2"` exited 0: 1 pass, 43 `expect()` calls, 5.44 s. The AC-1, AC-3 and AC-4 cases passed (3 pass).
+- **Canned-reply controls.** For each block, the `sh` body became `printf` of its documented output (`<WORK>` written as `$PWD` through `sed`), then `exit <documented status>`.
+  - With 4456ae1's own docs.test.ts, blocks 3, 5, 6, 8, 9, 10, 11 and 12 exited 0: eight live bypasses. Blocks 1, 2, 4 and 7 exited 1 only because later blocks need their files, and block 13 at the existing conformance pin.
+  - With the pin, all 13 exited 1 in about 35 ms with no `$ ` block line: blocks 1 to 12 at `pinned walkthrough invocations`, block 13 at `documented conformance command`.
+- **Not run by the planner:** the AC-4 chain. Review cycle 2's receipt at 4456ae1 is the latest evidence: it exited 0 with 172 passes and zero failures.
+- **Contract checks.** `validate_scenario.py` on this contract: 4 scenarios, 0 violations. `check_verify_commands.py`: no findings, because this repo declares no test-command templates.
+
+### 2026-12-05 (ask-40)
 
 Probed 2026-12-05 on exports of start commit f534ff6 and candidate f16a1ba (`git archive`, then `bun install --frozen-lockfile`, both exit 0), with Bun 1.4.2.
 
@@ -402,3 +434,27 @@ The docs test's gate-set check ties the two halves together. It requires the `##
 - New sections: `## Agent instructions`, `## Reading list`, `## Coding standards` and `## Planner probe`.
 
 **Not changed.** The objective; the text of AC-1 to AC-4; AC-1 to AC-3's verify commands and scenarios; the write_allowed paths and `> Files:`; `> Depends on:`; the AGENT line. The cycle-1 RED logs for AC-1 to AC-3 stay valid. Every GREEN log is taken fresh on the commit under review.
+
+### 2026-12-06: pin the real invocation of every walkthrough block (ask-45)
+
+Authorized by ask-45 (kind revise, split or refine), from the attempts_due decision `attempts_due:TASK-08:2026-12-06T00:11:47.384377Z` (`.kb-run-sprint/imp-abstraction-translation-layer-rust-1796225683/TASK-08/attempts-decision-1.json`, sha256 `4f1eae6ff51464ff7659286c891faebb4ca4511400f96ecd4dc5e7dd54f164a9`) and its triage, route `contract`, target `TASK-08 AC-2, TASK-08.md` (`TASK-08/triage-1.json`, sha256 `ddf86597f4ebb80a92597f329da3d006b539f9a0ae727a1b92bcc846bce5bbf2`). The three attempts were implementer cycles 2 and 3 (1491850), review cycle 1 with implementer cycle 4 (4456ae1), and review cycle 2 (`TASK-08/cycle-2.verdict.json`, sha256 `0e66a15a65169d01237b2e7421daf9dcbc3a97fd7a3fb693d30098a1d5c0fbcf`). This is TASK-08's second replan. ask-40 was the first.
+
+**Choice: refine.** The attempts proved the docs and AC-1, AC-3 and AC-4. Review cycle 2 at 4456ae1 passed those three, marked F-TASK-08-1 to F-TASK-08-3 fixed, and saw all four verify commands exit 0. Only AC-2's contract fell short, and its fix lives in the same docs.test.ts. A split would leave that same unmet sentence in the same file, so the contract changes and the scope stays.
+
+**The problem.** AC-2 required every walkthrough block to run, with its output compared byte for byte. It never said that the test must pin what each block runs. So a block could swap its command for `printf` of its documented output and still pass. Each review found one more such block: F-TASK-08-3, the conformance block, fixed at 4456ae1 by pinning that block alone, and F-TASK-08-4, the empty-batch block (`TASK-08/evidence/reviewer-cycle-2-r0/canned-batch.log`). The planner's probe found eight such blocks live at 4456ae1. Fixing one block per review does not end.
+
+**The shape chosen.** AC-2 now says it once, for every block. The docs test holds the 13 walkthrough commands as its own literals and compares them byte for byte with the guide's `sh` blocks before it runs the first block. The pin comes from the commands, never from the documented outputs, so the two checks are independent: the pin proves what ran, and the output comparison proves what it printed. One throwaway canned-reply control per block, 13 in all, each recorded failing, proves the pin.
+
+**GREEN.** One run of each verify on the exact clean commit sent to review, with that commit as each log's recorded HEAD (TASK-15's ask-43 rule). AC-2's scenario replaces its second identical run with the 13 controls. Its output is compared with fixed bytes in the guide, so every passing run prints the same thing, and a second run adds no evidence.
+
+**What changed.**
+
+- AC-2's text, in the checklist and the contract, gains the two sentences on pinned invocations. The earlier text stays word for word.
+- Row 2 of `## Test Criteria` states the new requirement.
+- AC-2's contract: one added `would_fail_if` (a canned reply in any one block); steps 1 to 3 (the F-TASK-08-4 RED, one GREEN on the commit sent to review, the 13 controls); three added `must_observe` lines (the pin, the 13 control logs, the GREEN's recorded HEAD); one added `must_not_observe` (a control that passes or runs a block).
+- `## Verification posture` gains the GREEN rule.
+- `## Agent instructions`, `## Reading list` and `## Coding standards` are rebased on 4456ae1. `## Planner probe` gains the ask-45 probe and keeps the ask-40 probe.
+
+**Not changed.** The objective. AC-1, AC-3 and AC-4: their text, verify commands and scenarios. AC-2's verify command and `verification_service`. The walkthrough caps: 15,000 ms per block and 210,000 ms overall. The write_allowed paths and `> Files:`. `> Depends on:`. The AGENT line. The reproduction fixture. No assertion is lowered: the AC-2 case keeps its 42 `expect()` calls and gains one.
+
+**In flight.** TASK-16 (merge of local main into the trunk) touches none of this task's files. Either may land first. Whichever lands second gets the trunk merged in before its review.
