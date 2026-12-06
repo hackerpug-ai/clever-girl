@@ -11,23 +11,30 @@ import {
   parseOpenRpcDocument,
   parseOpenRpcJson,
 } from "../src/openrpc.ts";
-import { makeShortTempDir, REPO_ROOT, runCmd } from "./helpers.ts";
+import { makeShortTempDir, REPO_ROOT } from "./helpers.ts";
 
 const guidePath = "docs/building-modules.md";
 const examplePath = "examples/python-module/module.py";
 const read = (path: string) => Bun.file(join(REPO_ROOT, path)).text();
+// Latin-1 maps each byte to a single code unit, including UTF-8 BOM bytes.
+const byteString = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("latin1");
+const readBytes = async (path: string) =>
+  byteString(await Bun.file(join(REPO_ROOT, path)).arrayBuffer());
 
 test("AC-1 quotes the module boundary and embeds the real Python source", async () => {
-  const [guide, source] = await Promise.all([read(guidePath), read(examplePath)]);
+  const [guide, source] = await Promise.all([readBytes(guidePath), readBytes(examplePath)]);
   expect(guide).toContain(
     "A module is any executable that speaks the clever-girl-module/v1 protocol over stdin and stdout. Adding one never requires changing the generator.",
   );
-  expect(guide.match(/^\x60{3}python\n([\s\S]*?)^\x60{3}$/m)?.[1]).toBe(source);
-  console.log(`Compared ${guidePath} to ${examplePath} (${Buffer.byteLength(source)} bytes)`);
+  expect(
+    guide.match(/^\x60{3}python\n([\s\S]*?)^\x60{3}$/m)?.[1],
+    "embedded Python fence bytes",
+  ).toBe(source);
+  console.log(`Compared ${guidePath} to ${examplePath} (${source.length} bytes)`);
 });
 
 test("AC-2 runs every shell block against the Python example", async () => {
-  const guide = await read(guidePath);
+  const guide = await readBytes(guidePath);
   const walkthrough = guide.split("## Minimal module walkthrough\n")[1]?.split("\n## ")[0] ?? "";
   const steps = [
     ...walkthrough.matchAll(
@@ -36,21 +43,40 @@ test("AC-2 runs every shell block against the Python example", async () => {
   ];
   expect(steps).toHaveLength(walkthrough.match(/^\x60{3}sh$/gm)?.length ?? 0);
   expect(steps).toHaveLength(13);
+  expect(steps.at(-1)?.[1], "documented conformance command").toBe(
+    "bun packages/rex-codegen/src/conformance.ts --document counter.openrpc.json -- python3 counter_cli.py\n",
+  );
 
   const temporary = await realpath(await makeShortTempDir("cg-docs-"));
+  const temporaryBytes = Buffer.from(temporary).toString("latin1");
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   try {
-    for (const [, script, exit, expected] of steps) {
-      const result = await runCmd(["bash", "-euo", "pipefail", "-c", script ?? ""], {
+    for (const [, scriptBytes, exit, expected] of steps) {
+      const script = utf8.decode(Buffer.from(scriptBytes ?? "", "latin1"));
+      await using child = Bun.spawn(["bash", "-euo", "pipefail", "-c", script], {
         cwd: temporary,
         env: { PATH: process.env.PATH, CLEVER_GIRL_ROOT: REPO_ROOT, LC_ALL: "C" },
-        timeoutMs: 15_000,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        signal: new AbortController().signal,
+        timeout: 15_000,
+        killSignal: "SIGKILL",
       });
-      const subject = script?.trim() ?? "";
-      expect(result.exitCode, `${subject}\n${result.stderr}`).toBe(Number(exit));
-      expect(result.stderr, subject).toBe("");
-      const stdout = result.stdout.replaceAll(temporary, "<WORK>");
+      const [exitCode, output, errors] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).arrayBuffer(),
+        new Response(child.stderr).arrayBuffer(),
+      ]);
+      const subject = script.trim();
+      const stderr = byteString(errors);
+      expect(exitCode, `${subject}\n${stderr}`).toBe(Number(exit));
+      expect(stderr, subject).toBe("");
+      const stdout = byteString(output).replaceAll(temporaryBytes, "<WORK>");
       expect(stdout, subject).toBe(expected ?? "");
-      console.log(`$ ${subject}\n${stdout}exit ${result.exitCode}`);
+      console.log(
+        `$ ${subject}\n${Buffer.from(stdout, "latin1").toString("utf8")}exit ${exitCode}`,
+      );
     }
   } finally {
     await rm(temporary, { recursive: true, force: true });
