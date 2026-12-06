@@ -87,6 +87,7 @@ export {
 } from "./jsonrpc-cli.ts";
 export {
   actionArgsJsonSchema,
+  type GenerateLuaModuleOptions,
   type GenerateLuaOptions,
   generateLua,
   generateServiceLua,
@@ -128,6 +129,20 @@ export {
   OpenRpcTranslationError,
   sanitizeSourceExcerpt,
 } from "./openrpc-emitter.ts";
+export {
+  type BuildRexModuleInput,
+  type BuildRexModuleResult,
+  type BuiltRexModuleFile,
+  buildRexModule,
+  DEFAULT_KAMINO_BUN_PATH,
+  REX_FILE_MAX_BYTES,
+  REX_FOLDER_MAX_BYTES,
+  REX_MODULE_ENTRY,
+  REX_MODULE_MANIFEST,
+  REX_MODULE_MAX_ACTIONS,
+  REX_MODULE_NAME,
+  type RexModuleSource,
+} from "./rex-module.ts";
 export {
   createRuntimeRegistry,
   type RuntimeFailureJson,

@@ -1,5 +1,5 @@
-import { z } from "zod";
 import { type ClientRegistry, callServiceOperation, createClientRegistry } from "./client.ts";
+import { readBoundedStream } from "./client-transport.ts";
 import type { ResolvedServiceConfig } from "./config.ts";
 import type {
   NormalizedOperation,
@@ -7,6 +7,7 @@ import type {
   NormalizedServiceContract,
 } from "./contract.ts";
 import type { JsonSchemaLike } from "./from-lua.ts";
+import { fromProgramJsonSchema } from "./json-schema.ts";
 
 /**
  * Runtime entry for a compiled client program.
@@ -47,18 +48,9 @@ export type RuntimeFailureJson = {
 
 const MAX_STDIN_BYTES = 16 * 1024 * 1024;
 
-function toZodSchema(schema: JsonSchemaLike | undefined): z.ZodType {
-  if (schema === undefined) return z.unknown();
-  try {
-    return z.fromJSONSchema(schema as never);
-  } catch {
-    return z.unknown();
-  }
-}
-
 function toOperation(spec: RuntimeOperationSpec): NormalizedOperation {
   const outputSchema =
-    spec.outputJsonSchema === undefined ? undefined : toZodSchema(spec.outputJsonSchema);
+    spec.outputJsonSchema === undefined ? undefined : fromProgramJsonSchema(spec.outputJsonSchema);
   return {
     name: spec.name,
     actionName: spec.actionName,
@@ -67,7 +59,7 @@ function toOperation(spec: RuntimeOperationSpec): NormalizedOperation {
     keywords: spec.name,
     mutating: spec.mutating,
     transport: spec.transport,
-    inputSchema: toZodSchema(spec.inputJsonSchema),
+    inputSchema: fromProgramJsonSchema(spec.inputJsonSchema),
     ...(outputSchema !== undefined ? { outputSchema } : {}),
   };
 }
@@ -95,20 +87,12 @@ function writeError(error: RuntimeFailureJson): void {
 async function readStdinText(): Promise<
   { readonly ok: true; readonly text: string } | { readonly ok: false }
 > {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for await (const chunk of Bun.stdin.stream()) {
-    total += chunk.length;
-    if (total > MAX_STDIN_BYTES) return { ok: false };
-    chunks.push(chunk);
+  const read = await readBoundedStream(Bun.stdin.stream(), MAX_STDIN_BYTES);
+  if (!read.ok) {
+    if (read.reason === "read_failed") throw read.error;
+    return { ok: false };
   }
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return { ok: true, text: new TextDecoder().decode(combined) };
+  return { ok: true, text: new TextDecoder().decode(read.bytes) };
 }
 
 function parseInput(
@@ -125,7 +109,7 @@ function parseInput(
 
 /**
  * Runs one call. `argv` defaults to `Bun.argv`; the recognized shape is
- * `[runtime, "call", uuid, operation]` (the `call` word is optional).
+ * `[runtime, entry, "call", uuid, operation]` (the `call` word is optional).
  */
 export async function runRuntimeProgram(
   spec: RuntimeProgramSpec,

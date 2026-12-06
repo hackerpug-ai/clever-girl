@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import crypto from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
-import os from "node:os";
+import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -17,173 +15,31 @@ import {
   resolveCompileArgs,
   validateConfig,
 } from "../src/index.ts";
+import {
+  luaToolSkip,
+  makeRuntimeToken,
+  makeTempDir,
+  makeUuidV4,
+  removeTempDirs,
+  runCmd,
+  sha256Hex,
+  startIsolatedRex,
+  stopManagedProcs,
+} from "./e2e-helpers.ts";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const LUAC_BIN = Bun.which("luac5.1") ?? Bun.which("luac");
 const REX_BIN = Bun.which("rex");
 
-type ManagedProc = {
-  readonly proc: Bun.Subprocess;
-  readonly controller: AbortController;
-  readonly output: () => string;
-};
-
-const tempDirs: string[] = [];
 const activeServers: Bun.Server<undefined>[] = [];
-const activeProcs: ManagedProc[] = [];
 
 afterEach(async () => {
-  while (activeProcs.length > 0) {
-    const managed = activeProcs.pop();
-    if (!managed) continue;
-    try {
-      managed.proc.kill("SIGTERM");
-    } catch {
-      // already exited
-    }
-    const exited = await Promise.race([
-      managed.proc.exited.then(() => true),
-      Bun.sleep(3_000).then(() => false),
-    ]);
-    if (!exited) {
-      managed.controller.abort();
-      try {
-        managed.proc.kill("SIGKILL");
-      } catch {
-        // already exited
-      }
-      await managed.proc.exited.catch(() => {});
-    }
-  }
+  await stopManagedProcs();
   while (activeServers.length > 0) {
     activeServers.pop()?.stop(true);
   }
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir !== undefined) {
-      await rm(dir, { recursive: true, force: true });
-    }
-  }
+  await removeTempDirs();
 });
-
-function makeUuidV4(): string {
-  return crypto.randomUUID().toLowerCase();
-}
-
-function makeRuntimeToken(prefix: string): string {
-  return `${prefix}-${crypto.randomBytes(16).toString("hex")}`;
-}
-
-function sha256Hex(content: string): string {
-  return crypto.createHash("sha256").update(content, "utf8").digest("hex");
-}
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-async function runCmd(
-  cmd: string[],
-  options: {
-    readonly cwd?: string;
-    readonly env?: Record<string, string>;
-    readonly stdinText?: string;
-    readonly timeoutMs?: number;
-  } = {},
-): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const controller = new AbortController();
-  const proc = Bun.spawn(cmd, {
-    cwd: options.cwd ?? PACKAGE_ROOT,
-    env: options.env ?? (process.env as Record<string, string>),
-    stdin: options.stdinText !== undefined ? new TextEncoder().encode(options.stdinText) : "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    signal: controller.signal,
-    timeout: options.timeoutMs ?? 120_000,
-  });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  return { exitCode, stdout, stderr };
-}
-
-function spawnManaged(
-  cmd: string[],
-  options: { readonly cwd: string; readonly env?: Record<string, string> },
-): ManagedProc {
-  const controller = new AbortController();
-  const proc = Bun.spawn(cmd, {
-    cwd: options.cwd,
-    env: options.env ?? (process.env as Record<string, string>),
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    signal: controller.signal,
-    timeout: 60_000,
-    killSignal: "SIGKILL",
-  });
-  let combined = "";
-  const drain = async (stream: ReadableStream<Uint8Array> | number | null | undefined) => {
-    if (!(stream instanceof ReadableStream)) return;
-    const reader = stream.getReader();
-    const dec = new TextDecoder();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) combined += dec.decode(value, { stream: true });
-      }
-    } catch {
-      // closed on teardown
-    }
-  };
-  void drain(proc.stdout);
-  void drain(proc.stderr);
-  const managed: ManagedProc = { proc, controller, output: () => combined };
-  activeProcs.push(managed);
-  return managed;
-}
-
-async function startIsolatedRex(
-  rexBin: string,
-  options: {
-    readonly socketPath: string;
-    readonly stateDir: string;
-    readonly configPath: string;
-    readonly env: Record<string, string>;
-  },
-): Promise<ManagedProc> {
-  await mkdir(options.stateDir, { recursive: true, mode: 0o700 });
-  const managed = spawnManaged(
-    [
-      rexBin,
-      "server",
-      "run",
-      "--listen",
-      `unix://${options.socketPath}`,
-      "--state-dir",
-      options.stateDir,
-      "--restore=false",
-      "--config",
-      options.configPath,
-    ],
-    { cwd: path.dirname(options.configPath), env: options.env },
-  );
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    const probe = await runCmd(
-      [rexBin, "--autostart=false", "-S", options.socketPath, "api", "call", "server.status"],
-      { timeoutMs: 5_000 },
-    );
-    if (probe.exitCode === 0) return managed;
-    await Bun.sleep(150);
-  }
-  throw new Error(`isolated rex server never started: ${managed.output()}`);
-}
 
 type RecordedTrpcRequest = {
   readonly method: string;
@@ -311,10 +167,6 @@ async function startTrpcFixtureServer(
   }
   activeServers.push(server);
   return { server, port, requests };
-}
-
-function luaToolSkip(tool: string | null): boolean {
-  return tool === null && process.env.CI === "true" && process.env.REQUIRE_REX !== "1";
 }
 
 /**

@@ -1,6 +1,8 @@
 // Pure JSON Schema walker that repairs Lua JSON encoding artifacts (`{}` where an
 // array is expected) across `properties`, `items`, and `anyOf`/`oneOf`.
 
+import { isPlainObject } from "./shared.ts";
+
 export type JsonSchemaLike = {
   type?: string | readonly string[];
   properties?: Record<string, JsonSchemaLike | undefined>;
@@ -15,10 +17,6 @@ export type JsonSchemaLike = {
   $defs?: Record<string, JsonSchemaLike | undefined>;
   definitions?: Record<string, JsonSchemaLike | undefined>;
 };
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function resolveSchemaRef(
   schema: JsonSchemaLike,
