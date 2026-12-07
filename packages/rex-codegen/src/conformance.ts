@@ -309,8 +309,9 @@ function normalizeComponentSchemas(
 /**
  * Recursively walks a JSON value looking for any own `"$ref"` member whose string value
  * holds `'%'` (including data under `const`, `enum`, `default`, and `examples`, failing closed).
- * T1's reader resolves `$ref` literally without percent-decoding, whereas Ajv percent-decodes
- * URI fragments per RFC 6901 §6, so any `'%'` ref must be refused before Ajv ever sees it.
+ * The OpenRPC reader (openrpc.ts) resolves `$ref` literally without percent-decoding, whereas Ajv
+ * percent-decodes URI fragments per RFC 6901 §6, so any `'%'` ref must be refused before Ajv ever
+ * sees it.
  */
 function findPercentRef(value: unknown, visited = new Set<object>()): string | undefined {
   if (typeof value !== "object" || value === null) {
