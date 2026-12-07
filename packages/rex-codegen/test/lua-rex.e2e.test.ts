@@ -438,6 +438,15 @@ function buildRichFixtureOpenRpcDoc(): Record<string, unknown> {
               not: { type: "string", pattern: "^forbidden$" },
             },
           },
+          {
+            name: "propNamesObj",
+            description: "Object with propertyNames bounds enforced by Lua preflight.",
+            required: false,
+            schema: {
+              type: "object",
+              propertyNames: { type: "string", minLength: 2, maxLength: 8, pattern: "^[a-z]+$" },
+            },
+          },
         ],
         result: {
           name: "result",
@@ -1277,6 +1286,18 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
     const nestedNulKeyErr = parseLuaActionError(nestedNulKeyRes.stderr);
     expect(nestedNulKeyErr.error).toBe("invalid_args");
     expect(nestedNulKeyErr.issues?.some((i) => i.code === "nul_byte")).toBe(true);
+
+    // SN-7: Lua preflight enforces schema.propertyNames on object keys before exec (count stays 0).
+    // Note: Lua preflight omits ECMA-262 pattern checks by design (_has_pattern -> uncertain), so
+    // non-pattern Draft-07 propertyNames constraints (minLength/maxLength) are what Lua refuses pre-exec.
+    const propNamesShortRes = await rex.doAction("fx_preflight_check", {
+      reqStr: "hello",
+      propNamesObj: { x: 1 },
+    });
+    expect(propNamesShortRes.exitCode).not.toBe(0);
+    const propNamesShortErr = parseLuaActionError(propNamesShortRes.stderr);
+    expect(propNamesShortErr.error).toBe("invalid_args");
+    expect(propNamesShortErr.issues).toEqual([{ field: "propNamesObj.x", code: "min_length" }]);
     expect(await readCallCount(countFile)).toBe(0);
 
     // Part C: NaN, +Inf, -Inf, sparse array, string-keyed array via real Rex Lua invocation (`rex.invoke`).
@@ -1381,6 +1402,7 @@ describe("AC-5: Lua 5.1 preflight validation vs CLI-side pattern and deep recurs
       oneVal: 3,
       patVal: "abc-12",
       tree: { label: "r0", next: { label: "r1", next: { label: "r2" } } },
+      propNamesObj: { ok: 1 },
     });
     expect(validRes.exitCode).toBe(0);
     expect(await readCallCount(countFile)).toBe(1);

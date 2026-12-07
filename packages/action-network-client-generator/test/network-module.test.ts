@@ -11,6 +11,12 @@ import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { TRPC_ERROR_CODES_BY_KEY } from "@trpc/server/rpc";
 import { z } from "zod";
 import { buildClient, type OpenRpcDocument, resolveCompileArgs } from "../src/index.ts";
+import { handleJsonRpcRequest, type RuntimeCliSpec } from "../src/jsonrpc-cli.ts";
+import {
+  NetworkModuleError,
+  runNetworkModule,
+  validateNetworkModuleConfig,
+} from "../src/network-module.ts";
 import {
   HONO_SERVICE_INFO,
   startHonoLoopbackServer,
@@ -618,141 +624,173 @@ describe("AC-1: module-run protocol, closed module_config refusals, check mode, 
       info: HONO_SERVICE_INFO,
     };
 
-    const refusalCases: Array<{ readonly name: string; readonly config: Record<string, unknown> }> =
-      [
-        {
-          name: "unknown top-level key",
-          config: { ...baseValid, unknown_flag: true },
+    const refusalCases: Array<{
+      readonly name: string;
+      readonly config: Record<string, unknown>;
+      readonly expectedStderr: string;
+    }> = [
+      {
+        name: "unknown top-level key",
+        config: { ...baseValid, unknown_flag: true },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/unknown_flag: Unknown property "unknown_flag" is not allowed\n',
+      },
+      {
+        name: "inline auth string literal",
+        config: { ...baseValid, auth: secretCanary },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/auth: Value does not match any allowed reference form\n",
+      },
+      {
+        name: "inline auth { value } object",
+        config: { ...baseValid, auth: { value: secretCanary } },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/auth/value: Unknown property "value" is not allowed\n/module_config/auth: Credential reference must specify env, file_env, or both\n',
+      },
+      {
+        name: "inline header { value } object",
+        config: { ...baseValid, headers: { "X-Api-Key": { value: secretCanary } } },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/headers/X-Api-Key/value: Unknown property "value" is not allowed\n/module_config/headers/X-Api-Key: Header reference must specify env, file_env, or both\n',
+      },
+      {
+        name: "inline url { value } object",
+        config: { ...baseValid, url: { value: "https://api.example.com" } },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/url: Value does not match any allowed reference form\n",
+      },
+      {
+        name: "Authorization header (mixed case)",
+        config: { ...baseValid, headers: { AuThOrIzAtIoN: { env: "AUTH_VAR" } } },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/headers/authorization: Header "authorization" is forbidden in headers; configure bearer auth via auth\n',
+      },
+      {
+        name: "case-insensitive duplicate headers",
+        config: {
+          ...baseValid,
+          headers: {
+            "X-Tenant": { env: "TENANT_A" },
+            "x-tenant": { env: "TENANT_B" },
+          },
         },
-        {
-          name: "inline auth string literal",
-          config: { ...baseValid, auth: secretCanary },
-        },
-        {
-          name: "inline auth { value } object",
-          config: { ...baseValid, auth: { value: secretCanary } },
-        },
-        {
-          name: "inline header { value } object",
-          config: { ...baseValid, headers: { "X-Api-Key": { value: secretCanary } } },
-        },
-        {
-          name: "inline url { value } object",
-          config: { ...baseValid, url: { value: "https://api.example.com" } },
-        },
-        {
-          name: "Authorization header (mixed case)",
-          config: { ...baseValid, headers: { AuThOrIzAtIoN: { env: "AUTH_VAR" } } },
-        },
-        {
-          name: "case-insensitive duplicate headers",
-          config: {
-            ...baseValid,
-            headers: {
-              "X-Tenant": { env: "TENANT_A" },
-              "x-tenant": { env: "TENANT_B" },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/headers/x-tenant: Duplicate header name "x-tenant" differing only in letter case\n',
+      },
+      {
+        name: "case-insensitive duplicate binary names in unbundled multi-service",
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          url: "https://api.example.com",
+          services: {
+            svc_a: {
+              binary_name: "MyClient",
+              source: { kind: "openapi", path: honoModulePath, export: "honoApp" },
+              info: HONO_SERVICE_INFO,
+            },
+            svc_b: {
+              binary_name: "myclient",
+              source: { kind: "trpc", path: honoModulePath, export: "trpcRouter" },
+              info: TRPC_SERVICE_INFO,
             },
           },
         },
-        {
-          name: "case-insensitive duplicate binary names in unbundled multi-service",
-          config: {
-            packaging: "unbundled",
-            target: "out",
-            url: "https://api.example.com",
-            services: {
-              svc_a: {
-                binary_name: "MyClient",
-                source: { kind: "openapi", path: honoModulePath, export: "honoApp" },
-                info: HONO_SERVICE_INFO,
-              },
-              svc_b: {
-                binary_name: "myclient",
-                source: { kind: "trpc", path: honoModulePath, export: "trpcRouter" },
-                info: TRPC_SERVICE_INFO,
-              },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/services/svc_b/binary_name: Duplicate binary name "myclient" differing only in letter case\n',
+      },
+      {
+        name: "credential-bearing URL",
+        config: { ...baseValid, url: `https://user:${secretCanary}@api.example.com` },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/url: URL must not contain embedded username or password credentials\n",
+      },
+      {
+        name: "hook mode other than 0600 (0644)",
+        config: {
+          ...baseValid,
+          after_success: [
+            {
+              kind: "write_file_from_field",
+              operation: "createItem",
+              from_field: "id",
+              to_file_env: "OUT_FILE",
+              mode: "0644",
             },
-          },
+          ],
         },
-        {
-          name: "credential-bearing URL",
-          config: { ...baseValid, url: `https://user:${secretCanary}@api.example.com` },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/after_success/0/mode: Invalid enum or literal value\n",
+      },
+      {
+        name: "hook from_field with __proto__ segment",
+        config: {
+          ...baseValid,
+          after_success: [
+            {
+              kind: "write_file_from_field",
+              operation: "createItem",
+              from_field: "__proto__.polluted",
+              to_file_env: "OUT_FILE",
+              mode: "0600",
+            },
+          ],
         },
-        {
-          name: "hook mode other than 0600 (0644)",
-          config: {
-            ...baseValid,
-            after_success: [
-              {
-                kind: "write_file_from_field",
-                operation: "createItem",
-                from_field: "id",
-                to_file_env: "OUT_FILE",
-                mode: "0644",
-              },
-            ],
-          },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/after_success/0/from_field: from_field segment "__proto__" is forbidden\n',
+      },
+      {
+        name: "hook from_field with constructor segment",
+        config: {
+          ...baseValid,
+          after_success: [
+            {
+              kind: "write_file_from_field",
+              operation: "createItem",
+              from_field: "a.constructor.b",
+              to_file_env: "OUT_FILE",
+              mode: "0600",
+            },
+          ],
         },
-        {
-          name: "hook from_field with __proto__ segment",
-          config: {
-            ...baseValid,
-            after_success: [
-              {
-                kind: "write_file_from_field",
-                operation: "createItem",
-                from_field: "__proto__.polluted",
-                to_file_env: "OUT_FILE",
-                mode: "0600",
-              },
-            ],
-          },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/after_success/0/from_field: from_field segment "constructor" is forbidden\n',
+      },
+      {
+        name: "hook from_field with prototype segment",
+        config: {
+          ...baseValid,
+          after_success: [
+            {
+              kind: "write_file_from_field",
+              operation: "createItem",
+              from_field: "a.prototype",
+              to_file_env: "OUT_FILE",
+              mode: "0600",
+            },
+          ],
         },
-        {
-          name: "hook from_field with constructor segment",
-          config: {
-            ...baseValid,
-            after_success: [
-              {
-                kind: "write_file_from_field",
-                operation: "createItem",
-                from_field: "a.constructor.b",
-                to_file_env: "OUT_FILE",
-                mode: "0600",
-              },
-            ],
-          },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/after_success/0/from_field: from_field segment "prototype" is forbidden\n',
+      },
+      {
+        name: "hook referencing operation absent from contract",
+        config: {
+          ...baseValid,
+          after_success: [
+            {
+              kind: "remove_file",
+              operation: "nonexistentOperation",
+              file_env: "OUT_FILE",
+            },
+          ],
         },
-        {
-          name: "hook from_field with prototype segment",
-          config: {
-            ...baseValid,
-            after_success: [
-              {
-                kind: "write_file_from_field",
-                operation: "createItem",
-                from_field: "a.prototype",
-                to_file_env: "OUT_FILE",
-                mode: "0600",
-              },
-            ],
-          },
-        },
-        {
-          name: "hook referencing operation absent from contract",
-          config: {
-            ...baseValid,
-            after_success: [
-              {
-                kind: "remove_file",
-                operation: "nonexistentOperation",
-                file_env: "OUT_FILE",
-              },
-            ],
-          },
-        },
-      ];
+        expectedStderr:
+          'Contract mismatch in network module_config:\n/module_config/after_success/0/operation: Hook references operation "nonexistentOperation" which is not present in the service contract\n',
+      },
+    ];
 
+    const outDir = path.join(workDir, "out");
     for (const tc of refusalCases) {
       const { res } = await invokeModuleRun({
         protocol: "clever-girl-module/v1",
@@ -762,9 +800,13 @@ describe("AC-1: module-run protocol, closed module_config refusals, check mode, 
         release: false,
         module_config: tc.config,
       });
-      expect(res.exitCode, `Expected refusal for: ${tc.name}`).not.toBe(0);
+      expect(res.exitCode, `Expected refusal for: ${tc.name}`).toBe(1);
       expect(res.stdout, `Expected empty stdout on refusal for: ${tc.name}`).toBe("");
+      expect(res.stderr, `Expected exact stderr on refusal for: ${tc.name}`).toBe(
+        tc.expectedStderr,
+      );
       expect(res.stderr, `Secret leaked on refusal for: ${tc.name}`).not.toContain(secretCanary);
+      expect(existsSync(outDir), `Target must remain absent for: ${tc.name}`).toBe(false);
     }
 
     console.log(
@@ -3386,4 +3428,454 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
       `TASK-12 binary hash collision observation: refused=[${refusedSummary.join(", ")}] outColExists=${existsSync(outCol)} distColExists=${existsSync(distCol)} nearCommands=${JSON.stringify(nearGenerated.services.map((s) => s.command))} nearRecords=[${alphaRecord.trim()}, ${betaRecord.trim()}] nearCheck=${JSON.stringify(nearCheck.drifted_files)}`,
     );
   }, 870_000);
+});
+
+describe("Characterization pins (U5): module-run refusals, remove_file hooks, propertyNames, and defect observations", () => {
+  test("SN-5: module-run refuses case-colliding service_ids/openrpc_file, missing url/source, ambiguous source+services, invalid service_id, and unknown operation_auth with exact stderr and untouched target", async () => {
+    const workDir = await makeTempDir("cg-sn5-refusals-");
+    const honoModulePath = path.join(FIXTURES_DIR, "loopback-services.ts");
+    const outDir = path.join(workDir, "out");
+    const honoSource = { kind: "openapi", path: honoModulePath, export: "honoApp" };
+    const trpcSource = { kind: "trpc", path: honoModulePath, export: "trpcRouter" };
+
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly config: Record<string, unknown>;
+      readonly expectedStderr: string;
+    }> = [
+      {
+        name: "services a and A differing only in letter case",
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          url: "https://api.example.com",
+          services: {
+            a: { source: honoSource, info: HONO_SERVICE_INFO },
+            A: { source: trpcSource, info: TRPC_SERVICE_INFO },
+          },
+        },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/services/a: Duplicate service_id "a" differing only in letter case\n',
+      },
+      {
+        name: "openrpc_file X.json and x.json differing only in letter case",
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          url: "https://api.example.com",
+          services: {
+            svc_a: { openrpc_file: "X.json", source: honoSource, info: HONO_SERVICE_INFO },
+            svc_b: { openrpc_file: "x.json", source: trpcSource, info: TRPC_SERVICE_INFO },
+          },
+        },
+        expectedStderr:
+          'Invalid network module_config:\n/module_config/services/svc_b/openrpc_file: Duplicate openrpc_file "x.json" differing only in letter case\n',
+      },
+      {
+        name: "no url anywhere (services map)",
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          services: {
+            svc_a: { source: honoSource, info: HONO_SERVICE_INFO },
+          },
+        },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/services/svc_a/url: Service requires a url or top-level url\n",
+      },
+      {
+        name: "single-service shorthand with no source",
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          url: "https://api.example.com",
+          info: HONO_SERVICE_INFO,
+        },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/source: Single-service module_config requires source\n",
+      },
+      {
+        name: "neither source nor services",
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          url: "https://api.example.com",
+        },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/source: module_config must declare either source or services\n",
+      },
+      {
+        name: "both source and services",
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          url: "https://api.example.com",
+          source: honoSource,
+          info: HONO_SERVICE_INFO,
+          services: {
+            svc_a: { source: trpcSource, info: TRPC_SERVICE_INFO },
+          },
+        },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/services: Specify either top-level source shorthand or services map, not both\n",
+      },
+      {
+        name: 'service id "-bad"',
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          url: "https://api.example.com",
+          services: {
+            "-bad": { source: honoSource, info: HONO_SERVICE_INFO },
+          },
+        },
+        expectedStderr:
+          "Invalid network module_config:\n/module_config/services/-bad: Invalid service_id key\n",
+      },
+      {
+        name: "operation_auth referencing unknown operation nope",
+        config: {
+          packaging: "unbundled",
+          target: "out",
+          url: "https://api.example.com",
+          source: honoSource,
+          info: HONO_SERVICE_INFO,
+          operation_auth: { nope: null },
+        },
+        expectedStderr:
+          'Contract mismatch in network module_config:\n/module_config/operation_auth/nope: operation_auth references operation "nope" which is not present in the service contract\n',
+      },
+    ];
+
+    for (const tc of cases) {
+      const { res } = await invokeModuleRun({
+        protocol: "clever-girl-module/v1",
+        mode: "generate",
+        input_id: "sn5_test",
+        config_dir: workDir,
+        release: false,
+        module_config: tc.config,
+      });
+      expect(res.exitCode, tc.name).toBe(1);
+      expect(res.stdout, tc.name).toBe("");
+      expect(res.stderr, tc.name).toBe(tc.expectedStderr);
+      expect(existsSync(outDir), `${tc.name}: target must stay absent`).toBe(false);
+    }
+  }, 990_000);
+
+  test("SN-6: remove_file hook reports missing target (-32097), succeeds with ignore_missing, and refuses symlink/directory targets (-32092) before send", async () => {
+    const workDir = await makeTempDir("cg-sn6-remove-hook-");
+    const srv = await startCustomHttpServer((req) => {
+      if (req.method === "DELETE" && new URL(req.url).pathname === "/session") {
+        return new Response(null, { status: 204 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const makeSpec = (ignoreMissing?: boolean): RuntimeCliSpec => ({
+      packaging: "unbundled",
+      services: [
+        {
+          service_id: "revoke_svc",
+          url: srv.url,
+          allow_loopback_http: true,
+          timeout_ms: 5000,
+          max_response_bytes: 65536,
+          user_agent: "action-network-client/0.1.0",
+          auth: { env: "API_TOKEN" },
+          headers: {},
+          after_success: [
+            {
+              kind: "remove_file",
+              operation: "revoke",
+              file_env: "REVOKE_TARGET_FILE",
+              ...(ignoreMissing !== undefined ? { ignore_missing: ignoreMissing } : {}),
+            },
+          ],
+          document: {
+            openrpc: "1.4.1",
+            info: { title: "Revoke", description: "Session revoke fixture.", version: "1.0.0" },
+            methods: [
+              {
+                name: "revoke",
+                summary: "Revoke session",
+                description: "Deletes active session and removes target token file.",
+                paramStructure: "by-name",
+                "x-rex-mutating": true,
+                "x-http": { method: "DELETE", path: "/session", protocol: "rest" },
+                params: [],
+                result: {
+                  name: "result",
+                  description: "No content.",
+                  schema: { type: "null" },
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const frame = new TextEncoder().encode(
+      '{"jsonrpc":"2.0","id":1,"method":"revoke","params":{}}\n',
+    );
+
+    // 1. Missing target without ignore_missing -> HTTP call executes once, then -32097 hook_file_missing.
+    const missingFile = path.join(workDir, "already-gone.token");
+    const missingRes = await handleJsonRpcRequest(makeSpec(), [], frame, {
+      API_TOKEN: "valid-api-token",
+      REVOKE_TARGET_FILE: missingFile,
+    });
+    expect(missingRes.exitCode).toBe(0);
+    const missingReply = JSON.parse(missingRes.stdout.trim()) as JsonRpcReply;
+    expect(missingReply.error?.code).toBe(-32097);
+    expect(missingReply.error?.data).toEqual({
+      reason: "hook_file_missing",
+      retryable: false,
+    });
+    expect(srv.requestCount()).toBe(1);
+
+    // 2. Missing target with ignore_missing: true -> HTTP call executes once, result is null.
+    const ignoreRes = await handleJsonRpcRequest(makeSpec(true), [], frame, {
+      API_TOKEN: "valid-api-token",
+      REVOKE_TARGET_FILE: missingFile,
+    });
+    expect(ignoreRes.exitCode).toBe(0);
+    const ignoreReply = JSON.parse(ignoreRes.stdout.trim()) as JsonRpcReply;
+    expect(ignoreReply.error).toBeUndefined();
+    expect(ignoreReply.result).toBeNull();
+    expect(srv.requestCount()).toBe(2);
+
+    // 3. Symlink target -> -32092 before send, 0 new requests, symlink and target intact.
+    srv.resetCount();
+    const realTarget = path.join(workDir, "real-target.token");
+    writeCredFile(realTarget, "keep-secret-intact", 0o600);
+    const linkTarget = path.join(workDir, "symlink-target.token");
+    symlinkSync(realTarget, linkTarget);
+
+    const symlinkRes = await handleJsonRpcRequest(makeSpec(), [], frame, {
+      API_TOKEN: "valid-api-token",
+      REVOKE_TARGET_FILE: linkTarget,
+    });
+    expect(symlinkRes.exitCode).toBe(0);
+    const symlinkReply = JSON.parse(symlinkRes.stdout.trim()) as JsonRpcReply;
+    expect(symlinkReply.error?.code).toBe(-32092);
+    expect(symlinkReply.error?.data).toEqual({ reason: "hook_target_is_symlink" });
+    expect(srv.requestCount()).toBe(0);
+    expect(lstatSync(linkTarget).isSymbolicLink()).toBe(true);
+    expect(existsSync(realTarget)).toBe(true);
+    expect(await Bun.file(realTarget).text()).toBe("keep-secret-intact");
+
+    // 4. Directory target -> -32092 before send, 0 requests, directory intact.
+    const dirTarget = path.join(workDir, "dir-target");
+    await mkdir(dirTarget);
+
+    const dirRes = await handleJsonRpcRequest(makeSpec(), [], frame, {
+      API_TOKEN: "valid-api-token",
+      REVOKE_TARGET_FILE: dirTarget,
+    });
+    expect(dirRes.exitCode).toBe(0);
+    const dirReply = JSON.parse(dirRes.stdout.trim()) as JsonRpcReply;
+    expect(dirReply.error?.code).toBe(-32092);
+    expect(dirReply.error?.data).toEqual({ reason: "hook_target_not_regular" });
+    expect(srv.requestCount()).toBe(0);
+    expect(statSync(dirTarget).isDirectory()).toBe(true);
+  }, 30_000);
+
+  test("SN-7: network CLI enforces propertyNames before HTTP send (-32602 property_names) and forwards matching keys once", async () => {
+    const srv = await startCustomHttpServer(async (req) => {
+      if (req.method === "POST" && new URL(req.url).pathname === "/tags") {
+        const body = (await req.json()) as unknown;
+        return Response.json({ echoed: body });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const spec: RuntimeCliSpec = {
+      packaging: "unbundled",
+      services: [
+        {
+          service_id: "propnames_svc",
+          url: srv.url,
+          allow_loopback_http: true,
+          timeout_ms: 5000,
+          max_response_bytes: 65536,
+          user_agent: "action-network-client/0.1.0",
+          headers: {},
+          after_success: [],
+          document: {
+            openrpc: "1.4.1",
+            info: {
+              title: "PropertyNames",
+              description: "Draft-07 propertyNames fixture.",
+              version: "1.0.0",
+            },
+            methods: [
+              {
+                name: "setTags",
+                summary: "Set tags",
+                description: "Accepts an object whose property names match ^[a-z]+$.",
+                paramStructure: "by-name",
+                "x-rex-mutating": true,
+                "x-http": { method: "POST", path: "/tags", protocol: "rest" },
+                params: [
+                  {
+                    name: "tags",
+                    required: true,
+                    "x-http-in": "body",
+                    schema: {
+                      type: "object",
+                      propertyNames: { pattern: "^[a-z]+$" },
+                    },
+                  },
+                ],
+                result: {
+                  name: "result",
+                  description: "Echoed payload.",
+                  schema: { type: "object" },
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const badRes = await handleJsonRpcRequest(
+      spec,
+      [],
+      new TextEncoder().encode(
+        '{"jsonrpc":"2.0","id":1,"method":"setTags","params":{"tags":{"Bad":1}}}\n',
+      ),
+      {},
+    );
+    expect(badRes.exitCode).toBe(0);
+    const badReply = JSON.parse(badRes.stdout.trim()) as JsonRpcReply;
+    expect(badReply.error?.code).toBe(-32602);
+    expect(badReply.error?.data).toEqual({
+      issues: [{ field: "tags", code: "property_names" }],
+    });
+    expect(srv.requestCount()).toBe(0);
+
+    const goodRes = await handleJsonRpcRequest(
+      spec,
+      [],
+      new TextEncoder().encode(
+        '{"jsonrpc":"2.0","id":2,"method":"setTags","params":{"tags":{"ok":1}}}\n',
+      ),
+      {},
+    );
+    expect(goodRes.exitCode).toBe(0);
+    const goodReply = JSON.parse(goodRes.stdout.trim()) as JsonRpcReply;
+    expect(goodReply.error).toBeUndefined();
+    expect(goodReply.result).toEqual({ echoed: { tags: { ok: 1 } } });
+    expect(srv.requestCount()).toBe(1);
+  }, 30_000);
+
+  test("CO-1: single-service module_config with no url currently emits missing_url twice at /module_config/url", () => {
+    // Defect CO-1: P-1 expects a single missing_url refusal at /module_config/url instead of two duplicate entries.
+    let caught: unknown;
+    try {
+      validateNetworkModuleConfig(
+        { target: "out", source: { kind: "openapi", path: "x.json" } },
+        "svc",
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(NetworkModuleError);
+    const err = caught as NetworkModuleError;
+    expect(err.issues).toEqual([
+      {
+        pointer: "/module_config/url",
+        code: "missing_url",
+        message: "Service requires a url or top-level url",
+      },
+      {
+        pointer: "/module_config/url",
+        code: "missing_url",
+        message: "Service requires a url",
+      },
+    ]);
+  });
+
+  test("CO-2 (hook): services-map unknown_hook_operation currently reports shorthand pointer /module_config/after_success/0/operation", async () => {
+    // Defect CO-2: P-1 expects pointer "/module_config/services/a/after_success/0/operation" for a services-map config.
+    const workDir = await makeTempDir("cg-co2-hook-");
+    const honoModulePath = path.join(FIXTURES_DIR, "loopback-services.ts");
+
+    let caught: unknown;
+    try {
+      await runNetworkModule({
+        protocol: "clever-girl-module/v1",
+        mode: "check",
+        input_id: "co2_hook",
+        config_dir: workDir,
+        release: false,
+        module_config: {
+          target: "out",
+          services: {
+            a: {
+              source: { kind: "openapi", path: honoModulePath, export: "honoApp" },
+              info: HONO_SERVICE_INFO,
+              url: "https://api.example.com",
+              after_success: [{ kind: "remove_file", operation: "noSuchOp", file_env: "X_FILE" }],
+            },
+          },
+        },
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(NetworkModuleError);
+    const err = caught as NetworkModuleError;
+    expect(err.issues).toEqual([
+      {
+        pointer: "/module_config/after_success/0/operation",
+        code: "unknown_hook_operation",
+        message:
+          'Hook references operation "noSuchOp" which is not present in the service contract',
+      },
+    ]);
+  }, 30_000);
+
+  test("CO-2 (operation_auth): services-map unknown_operation_auth currently reports shorthand pointer /module_config/operation_auth/noSuchOp", async () => {
+    // Defect CO-2: P-1 expects pointer "/module_config/services/a/operation_auth/noSuchOp" for a services-map config.
+    const workDir = await makeTempDir("cg-co2-opauth-");
+    const honoModulePath = path.join(FIXTURES_DIR, "loopback-services.ts");
+
+    let caught: unknown;
+    try {
+      await runNetworkModule({
+        protocol: "clever-girl-module/v1",
+        mode: "check",
+        input_id: "co2_opauth",
+        config_dir: workDir,
+        release: false,
+        module_config: {
+          target: "out",
+          services: {
+            a: {
+              source: { kind: "openapi", path: honoModulePath, export: "honoApp" },
+              info: HONO_SERVICE_INFO,
+              url: "https://api.example.com",
+              operation_auth: { noSuchOp: null },
+            },
+          },
+        },
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(NetworkModuleError);
+    const err = caught as NetworkModuleError;
+    expect(err.issues).toEqual([
+      {
+        pointer: "/module_config/operation_auth/noSuchOp",
+        code: "unknown_operation_auth",
+        message:
+          'operation_auth references operation "noSuchOp" which is not present in the service contract',
+      },
+    ]);
+  }, 30_000);
 });

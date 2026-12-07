@@ -48,14 +48,19 @@ type CmdResult = {
   readonly stderr: string;
 };
 
-async function runCmd(cmd: readonly string[], cwd = REPO_ROOT): Promise<CmdResult> {
+async function runCmd(
+  cmd: readonly string[],
+  cwd = REPO_ROOT,
+  timeoutMs = 60_000,
+): Promise<CmdResult> {
   const controller = new AbortController();
   const proc = Bun.spawn([...cmd], {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
     signal: controller.signal,
-    timeout: 60_000,
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
   });
   const [exitCode, stdout, stderr] = await Promise.all([
     proc.exited,
@@ -385,6 +390,9 @@ describe("AC-1: Translation goldens and per-rule pinned goldens/refusals", () =>
         "--check",
       ]);
       expect(checkDrift.exitCode).toBe(1);
+      expect(await Bun.file(idOut).text()).toBe("{}\n");
+      expect(checkDrift.stderr).toBe(`OpenRPC drift detected: ${idOut}\n`);
+      expect(checkDrift.stdout).toBe("");
     });
 
     // All three regenerated goldens pass T1's strict reader and openrpc-linter validate + lint.
@@ -3778,4 +3786,351 @@ describe("TASK-09: Strip repeated reserved headers before duplicate-parameter ch
       `TASK-09 AC-3 observation: verified ${refusedCases.length} non-reserved duplicate-header cases (including inherited path query param forcing tRPC merge rewrite) refused with param_name_clash in both REST and trpcOpenApi modes (${refusedCases.length * 2}/${refusedCases.length * 2} real OpenAPI document refusals)`,
     );
   });
+});
+
+describe("Characterization pins (U5): OpenAPI emitter, tRPC router, and emit-openrpc --check refusals", () => {
+  test("SN-3: emitOpenRpc refuses duplicate method names, external $refs, missing/non-2xx responses, missing param/body schemas, and boolean exclusiveMinimum without minimum", () => {
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly expectedCode: string;
+      readonly expectedOperation: string;
+      readonly doc: Record<string, unknown>;
+    }> = [
+      {
+        label: "duplicate operationId",
+        expectedCode: "duplicate_method_name",
+        expectedOperation: "same",
+        doc: makeBaseOpenApiDoc({
+          "/first": {
+            get: {
+              operationId: "same",
+              summary: "First operation",
+              description: "First operation sharing operationId.",
+              responses: { "204": { description: "OK." } },
+            },
+          },
+          "/second": {
+            get: {
+              operationId: "same",
+              summary: "Second operation",
+              description: "Second operation sharing operationId.",
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      },
+      {
+        label: "external parameter $ref",
+        expectedCode: "unsupported_ref",
+        expectedOperation: "extParamOp",
+        doc: makeBaseOpenApiDoc({
+          "/ext": {
+            get: {
+              operationId: "extParamOp",
+              summary: "External parameter ref",
+              description: "Uses an external parameter $ref.",
+              parameters: [{ $ref: "https://x/y" }],
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      },
+      {
+        label: "operation with no responses",
+        expectedCode: "missing_responses",
+        expectedOperation: "noRespOp",
+        doc: makeBaseOpenApiDoc({
+          "/no-resp": {
+            get: {
+              operationId: "noRespOp",
+              summary: "No responses",
+              description: "Omits responses object entirely.",
+            },
+          },
+        }),
+      },
+      {
+        label: "operation with only a 404 response",
+        expectedCode: "missing_success_response",
+        expectedOperation: "only404Op",
+        doc: makeBaseOpenApiDoc({
+          "/only-404": {
+            get: {
+              operationId: "only404Op",
+              summary: "Only 404",
+              description: "Declares only a 404 error response.",
+              responses: { "404": { description: "Not found." } },
+            },
+          },
+        }),
+      },
+      {
+        label: "query parameter with no schema",
+        expectedCode: "missing_param_schema",
+        expectedOperation: "noParamSchemaOp",
+        doc: makeBaseOpenApiDoc({
+          "/no-param-schema": {
+            get: {
+              operationId: "noParamSchemaOp",
+              summary: "Missing param schema",
+              description: "Declares a query parameter with no schema.",
+              parameters: [{ name: "q", in: "query" }],
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      },
+      {
+        label: "JSON body with no schema",
+        expectedCode: "missing_body_schema",
+        expectedOperation: "noBodySchemaOp",
+        doc: makeBaseOpenApiDoc({
+          "/no-body-schema": {
+            post: {
+              operationId: "noBodySchemaOp",
+              summary: "Missing body schema",
+              description: "Declares a JSON requestBody with no schema.",
+              requestBody: {
+                required: true,
+                content: { "application/json": {} },
+              },
+              responses: { "204": { description: "OK." } },
+            },
+          },
+        }),
+      },
+      {
+        label: "boolean exclusiveMinimum without minimum",
+        expectedCode: "invalid_exclusive_bound",
+        expectedOperation: "badExclMinOp",
+        doc: makeBaseOpenApiDoc(
+          {
+            "/bad-excl-min": {
+              get: {
+                operationId: "badExclMinOp",
+                summary: "Invalid exclusiveMinimum",
+                description: "Uses OpenAPI 3.0 boolean exclusiveMinimum without minimum.",
+                parameters: [
+                  {
+                    name: "n",
+                    in: "query",
+                    schema: { type: "number", exclusiveMinimum: true },
+                  },
+                ],
+                responses: { "204": { description: "OK." } },
+              },
+            },
+          },
+          { openapi: "3.0.3" },
+        ),
+      },
+    ];
+
+    for (const tc of cases) {
+      const err = expectTranslationError(() => emitOpenRpc({ kind: "openapi", document: tc.doc }));
+      expect(err.code, tc.label).toBe(tc.expectedCode);
+      expect(err.operation, tc.label).toBe(tc.expectedOperation);
+      expect(err.message, tc.label).toContain(tc.expectedOperation);
+    }
+  });
+
+  test("SN-3: emit-openrpc CLI refuses cyclic components.parameters $ref within 10s", async () => {
+    const cyclicDoc = makeBaseOpenApiDoc(
+      {
+        "/cyclic": {
+          get: {
+            operationId: "cyclicParamOp",
+            summary: "Cyclic parameter ref",
+            description: "References cyclic components.parameters entries.",
+            parameters: [{ $ref: "#/components/parameters/LoopA" }],
+            responses: { "204": { description: "OK." } },
+          },
+        },
+      },
+      {
+        components: {
+          parameters: {
+            LoopA: { $ref: "#/components/parameters/LoopB" },
+            LoopB: { $ref: "#/components/parameters/LoopA" },
+          },
+        },
+      },
+    );
+
+    await withTempDir("sn3-cyclic-param-", async (dir) => {
+      const inputPath = path.join(dir, "cyclic.openapi.json");
+      await Bun.write(inputPath, `${JSON.stringify(cyclicDoc, null, 2)}\n`);
+      const res = await runCmd(
+        ["bun", CLI_PATH, "emit-openrpc", "--kind", "openapi", "--input", inputPath],
+        REPO_ROOT,
+        10_000,
+      );
+      expect(res.exitCode).toBe(1);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toBe(
+        'Cyclic $ref "#/components/parameters/LoopA" in operation "cyclicParamOp"\n',
+      );
+    });
+  }, 20_000);
+
+  test("SN-4: emitOpenRpc refuses unknown tRPC meta.errors, non-Zod validators, non-boolean meta.deprecated, bad meta.keywords, and subscription-only routers", () => {
+    const t = initTRPC.meta<Record<string, unknown>>().create();
+    const info = { title: "Bad tRPC", version: "1.0.0" };
+
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly expectedCode: string;
+      readonly expectedMessage: string;
+      readonly router: ReturnType<typeof t.router>;
+    }> = [
+      {
+        label: "unknown meta.errors code",
+        expectedCode: "invalid_meta_errors",
+        expectedMessage: 'tRPC procedure "badErr" declares unknown meta.errors code "NOT_A_CODE"',
+        router: t.router({
+          badErr: t.procedure
+            .meta({
+              title: "Bad error",
+              description: "Declares an unknown tRPC error code.",
+              errors: ["NOT_A_CODE"],
+            })
+            .query(() => "ok"),
+        }),
+      },
+      {
+        label: "plain-function input validator",
+        expectedCode: "unsupported_input_validator",
+        expectedMessage: 'tRPC procedure "badInput" uses a non-Zod input validator',
+        router: t.router({
+          badInput: t.procedure
+            .meta({
+              title: "Bad input",
+              description: "Uses a plain function as input validator.",
+            })
+            .input((val: unknown) => val)
+            .query(() => "ok"),
+        }),
+      },
+      {
+        label: "plain-function output validator",
+        expectedCode: "unsupported_output_validator",
+        expectedMessage: 'tRPC procedure "badOutput" uses a non-Zod output validator',
+        router: t.router({
+          badOutput: t.procedure
+            .meta({
+              title: "Bad output",
+              description: "Uses a plain function as output validator.",
+            })
+            .output((val: unknown) => val)
+            .query(() => "ok"),
+        }),
+      },
+      {
+        label: "non-boolean meta.deprecated",
+        expectedCode: "invalid_deprecated",
+        expectedMessage: 'tRPC procedure "badDeprecated" meta.deprecated must be a boolean',
+        router: t.router({
+          badDeprecated: t.procedure
+            .meta({
+              title: "Bad deprecated",
+              description: "Sets meta.deprecated to a string.",
+              deprecated: "yes",
+            })
+            .query(() => "ok"),
+        }),
+      },
+      {
+        label: "non-string-list meta.keywords",
+        expectedCode: "invalid_keywords",
+        expectedMessage: 'tRPC procedure "badKeywords" has invalid meta.keywords: "[array]"',
+        router: t.router({
+          badKeywords: t.procedure
+            .meta({
+              title: "Bad keywords",
+              description: "Sets meta.keywords to an array containing a number.",
+              keywords: [123],
+            })
+            .query(() => "ok"),
+        }),
+      },
+      {
+        label: "subscription-only router",
+        expectedCode: "empty_router",
+        expectedMessage: "tRPC router declares no query or mutation procedures",
+        router: t.router({
+          onlySub: t.procedure
+            .meta({
+              title: "Only subscription",
+              description: "Subscriptions are skipped, leaving zero procedures.",
+            })
+            .subscription(async function* () {
+              yield "tick";
+            }),
+        }),
+      },
+    ];
+
+    for (const tc of cases) {
+      const err = expectTranslationError(() =>
+        emitOpenRpc({ kind: "trpc", router: tc.router, info }),
+      );
+      expect(err.code, tc.label).toBe(tc.expectedCode);
+      expect(err.message, tc.label).toBe(tc.expectedMessage);
+    }
+  });
+
+  test("SN-8: emit-openrpc --check preserves drifted file, refuses missing --out file without creating it, and refuses --check without --out", async () => {
+    await withTempDir("sn8-emit-check-", async (dir) => {
+      const driftedOut = path.join(dir, "drifted.openrpc.json");
+      await Bun.write(driftedOut, "{}\n");
+      const driftRes = await runCmd([
+        "bun",
+        CLI_PATH,
+        "emit-openrpc",
+        "--kind",
+        "openapi",
+        "--input",
+        IDENTITY_OPENAPI_PATH,
+        "--out",
+        driftedOut,
+        "--check",
+      ]);
+      expect(driftRes.exitCode).toBe(1);
+      expect(driftRes.stdout).toBe("");
+      expect(driftRes.stderr).toBe(`OpenRPC drift detected: ${driftedOut}\n`);
+      expect(await Bun.file(driftedOut).text()).toBe("{}\n");
+
+      const missingOut = path.join(dir, "missing.openrpc.json");
+      const missingRes = await runCmd([
+        "bun",
+        CLI_PATH,
+        "emit-openrpc",
+        "--kind",
+        "openapi",
+        "--input",
+        IDENTITY_OPENAPI_PATH,
+        "--out",
+        missingOut,
+        "--check",
+      ]);
+      expect(missingRes.exitCode).toBe(1);
+      expect(missingRes.stdout).toBe("");
+      expect(missingRes.stderr).toBe(`OpenRPC drift detected: ${missingOut}\n`);
+      expect(await Bun.file(missingOut).exists()).toBe(false);
+
+      const noOutRes = await runCmd([
+        "bun",
+        CLI_PATH,
+        "emit-openrpc",
+        "--kind",
+        "openapi",
+        "--input",
+        IDENTITY_OPENAPI_PATH,
+        "--check",
+      ]);
+      expect(noOutRes.exitCode).not.toBe(0);
+      expect(noOutRes.stdout).toBe("");
+      expect(noOutRes.stderr).toContain("--check requires --out <path>");
+    });
+  }, 30_000);
 });
