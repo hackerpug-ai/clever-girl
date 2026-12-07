@@ -11,7 +11,17 @@ import {
   parseOpenRpcDocument,
   parseOpenRpcJson,
 } from "../src/openrpc.ts";
-import { makeShortTempDir, REPO_ROOT } from "./helpers.ts";
+import { generateRexLua } from "../src/plugins/rex-lua/index.ts";
+import {
+  cleanupTempDir,
+  FIXTURE_CLI_PATH,
+  luaToolSkip,
+  makeShortTempDir,
+  parseLuaActionError,
+  REPO_ROOT,
+  REX_BIN,
+  startIsolatedRex,
+} from "./helpers.ts";
 
 const guidePath = "docs/building-modules.md";
 const examplePath = "examples/python-module/module.py";
@@ -238,6 +248,126 @@ test("AC-3 keeps both published contract tables aligned with the reader and runn
     "Compared both Markdown tables with rex-codegen model and OpenRPC reader, network emitter and runtime, and OpenRPC lint rules",
   );
 });
+
+function buildErrorDriverDoc(): Record<string, unknown> {
+  const method = (name: string, mutating: boolean) => ({
+    name,
+    summary: `Drive ${mutating ? "mutating" : "readonly"} error replies`,
+    description: `Returns pinned JSON-RPC error replies (${mutating ? "mutating" : "readonly"}).`,
+    paramStructure: "by-name" as const,
+    "x-rex-mutating": mutating,
+    "x-rex-timeout-ms": 10_000,
+    params: [
+      {
+        name: "mode",
+        description: "Fixture error mode.",
+        required: true,
+        schema: { type: "string", minLength: 1 },
+      },
+    ],
+    result: {
+      name: "result",
+      description: "Driven reply.",
+      schema: { type: "object" },
+    },
+  });
+  return {
+    openrpc: "1.4.1",
+    info: {
+      title: "Error Table Driver",
+      description: "Drives every documented pinned error row through Rex.",
+      version: "1.0.0",
+    },
+    methods: [method("drive.readonly", false), method("drive.mutating", true)],
+  };
+}
+
+test.skipIf(luaToolSkip(REX_BIN))(
+  "AC-3 binds every documented error row to the Lua error a generated action returns through Rex",
+  async () => {
+    const [guide, agents] = await Promise.all([read(guidePath), read("AGENTS.md")]);
+    const header = "| code | name | when | executed | Lua error |";
+    const rows = markdownTable(guide, header);
+    expect(rows).toEqual(markdownTable(agents, header));
+    expect(rows).toHaveLength(11);
+
+    const tmp = await makeShortTempDir("cg-docs-err-");
+    const docPath = join(tmp, "driver.openrpc.json");
+    const luaPath = join(tmp, "driver.lua");
+    const countFile = join(tmp, "count.txt");
+    const observations: string[] = [];
+    let rex: Awaited<ReturnType<typeof startIsolatedRex>> | undefined;
+    try {
+      const doc = buildErrorDriverDoc();
+      await Bun.write(docPath, `${JSON.stringify(doc, null, 2)}\n`);
+      const model = openRpcToCliModel(parseOpenRpcDocument(doc), {
+        inputId: "fx",
+        command: FIXTURE_CLI_PATH,
+      });
+      await Bun.write(luaPath, generateRexLua([model]));
+      rex = await startIsolatedRex({
+        configPath: luaPath,
+        tempDir: tmp,
+        env: { FIXTURE_DOC: docPath, FIXTURE_CALL_COUNT_FILE: countFile },
+      });
+
+      for (const row of rows) {
+        const codeCell = row[0] ?? "";
+        const luaErrorCell = row[4] ?? "";
+        const parsedCell = luaErrorCell.match(
+          /^(\w+)( \(retryable=(true|false)\))?( \(rpc_code, status\))?$/,
+        );
+        if (!parsedCell?.[1]) {
+          throw new Error(`Unexpected Lua error cell for ${codeCell}: ${luaErrorCell}`);
+        }
+        const expectedError = parsedCell[1];
+        const expectedRetryable =
+          parsedCell[3] === undefined ? undefined : parsedCell[3] === "true";
+        const statusSuffix = parsedCell[4];
+        const expectedRpcCode = codeCell === "400-599" ? 404 : Number(codeCell);
+        expect(Number.isSafeInteger(expectedRpcCode), codeCell).toBe(true);
+        const mode =
+          codeCell === "400-599"
+            ? "http-404"
+            : codeCell === "-32700" || codeCell === "-32600"
+              ? `err-${codeCell}-id-1`
+              : `err-${codeCell}`;
+
+        for (const [variant, action] of [
+          ["readonly", "fx_drive_readonly"],
+          ["mutating", "fx_drive_mutating"],
+        ] as const) {
+          const label = `${codeCell}:${variant}`;
+          const res = await rex.doAction(action, { mode });
+          expect(res.exitCode, label).not.toBe(0);
+          const err = parseLuaActionError(res.stderr);
+          expect(err.ok, label).toBe(false);
+          expect(err.error, label).toBe(expectedError);
+          expect(err.rpc_code, label).toBe(expectedRpcCode);
+          if (expectedRetryable === undefined) {
+            expect(err.retryable, label).toBeUndefined();
+            expect(Object.hasOwn(err, "retryable"), label).toBe(false);
+          } else {
+            expect(err.retryable, label).toBe(expectedRetryable);
+          }
+          if (statusSuffix !== undefined || codeCell === "400-599") {
+            expect(statusSuffix, label).toBe(" (rpc_code, status)");
+            expect(err.status, label).toBe(expectedRpcCode);
+          }
+          observations.push(`${label}=${err.error}/${err.retryable}`);
+        }
+      }
+    } finally {
+      await rex?.stop();
+      await cleanupTempDir(tmp);
+    }
+
+    console.log(
+      `RECEIPT docs error rows bound to Rex rows=${rows.length} calls=${observations.length} ${observations.join(" ")}`,
+    );
+  },
+  120_000,
+);
 
 test("AC-4 publishes the guides, package entry points, and root commands", async () => {
   const [architecture, contributing, agents, readme, packageReadme, packageJson] =

@@ -1425,27 +1425,42 @@ after_all_write = ${q([process.execPath, hook, last])}
   console.log(`RECEIPT hook subprocesses wrote ${log}: ${actual.join(" ")}`);
 });
 
+// Real 1 s discover sleep less 100 ms clock slack catches zeroed per-input timing.
+const DISCOVER_DELAY_S = 1;
+const INPUT_FLOOR_MS = DISCOVER_DELAY_S * 1000 - 100;
+
 test("AC-6 emits one timed JSON summary per CLI run", async () => {
   const p = await project();
   await Bun.write(p.config, `${input("live", "openrpc-discover")}[generates."out.lua"]\n`);
+  await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: DISCOVER_DELAY_S }));
   for (const args of [[], ["--check"]]) {
     const run = await generate(p.config, ...args);
     expect(run.exitCode).toBe(0);
     const summary = JSON.parse(run.stdout);
-    expect(summary.elapsed_ms).toBeGreaterThanOrEqual(0);
     expect(summary.inputs).toEqual([{ id: "live", elapsed_ms: expect.any(Number) }]);
+    expect(summary.inputs[0].elapsed_ms).toBeGreaterThanOrEqual(INPUT_FLOOR_MS);
+    expect(summary.elapsed_ms).toBeGreaterThanOrEqual(summary.inputs[0].elapsed_ms);
     console.log(`TIMING ${args[0] ?? "generate"} ${run.stdout.trim()}`);
   }
   expect((await Bun.file(p.discover).text()).trim().split("\n")).toHaveLength(2);
   await Bun.write(join(p.dir, "out.lua"), "-- drift");
   const failed = await generate(p.config, "--check");
   expect(failed.exitCode).toBe(1);
-  expect(JSON.parse(failed.stdout)).toMatchObject({
+  // Read timing numbers before toMatchObject, which overwrites matched array values in Bun 1.4.2.
+  const failedSummary = JSON.parse(failed.stdout);
+  expect(failedSummary.inputs[0].elapsed_ms).toBeGreaterThanOrEqual(INPUT_FLOOR_MS);
+  expect(failedSummary.elapsed_ms).toBeGreaterThanOrEqual(failedSummary.inputs[0].elapsed_ms);
+  expect(failedSummary).toMatchObject({
     ok: false,
     elapsed_ms: expect.any(Number),
     inputs: [{ id: "live", elapsed_ms: expect.any(Number) }],
   });
-});
+  const discoverCalls = (await Bun.file(p.discover).text()).trim().split("\n").length;
+  expect(discoverCalls).toBe(3);
+  console.log(
+    `RECEIPT timing floor_ms=${INPUT_FLOOR_MS} generate=ok check=ok failed_check=ok discover_calls=${discoverCalls}`,
+  );
+}, 60_000);
 
 async function expectRejectMessage(promise: Promise<unknown>, expected: string) {
   try {
