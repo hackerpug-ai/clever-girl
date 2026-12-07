@@ -1,6 +1,6 @@
 # Cleanup roadmap — clever-girl
 How this code is organized and what clean means here: [profile.md](profile.md).
-Last run: 525fcf5 2026-12-04 · sprint imp-clever-girl-action-generator-1796058640 (round 2: TASK-12)
+Last run: 643e414 2026-12-06 · sprint imp-abstraction-translation-layer-rust-1796225683 (5 units; 1 repaired after the closing review)
 
 ## Decisions
 - 2026-12-03 · The rex-codegen sprint (`imp-abstraction-translation-layer-rust-1796225683`) rebuilds `packages/action-network-client-generator` as an external network module in its TASK-05 and TASK-06, and creates the root `AGENTS.md`. Prefer cleanups that survive that rebuild (shared helpers, test helpers, pins) over deep reshapes of files it may replace. (research note: this run's trajectory read of that sprint's plan; not confirmed by the owner)
@@ -24,9 +24,11 @@ Last run: 525fcf5 2026-12-04 · sprint imp-clever-girl-action-generator-17960586
 ## Next up
 1. Item 1. `/clean-code-plan repo "only packages/action-network-client-generator/src/config.ts; split createConfigValidatorSchema's transform"`
 2. Item 2. `/clean-code-plan repo "one owner for the reserved request headers and the HTTP method set in packages/action-network-client-generator/src"`
-3. Item 5, once the rex-codegen TASK-01 branch has landed. `/clean-code-plan repo "packages/action-network-client-generator/test helper copies"`
+3. The rex-codegen structural run the 2026-12-06 sprint cleanup deferred: `/clean-code-plan repo "packages/rex-codegen: split network-module.ts, engine.ts, conformance.ts, openrpc.ts, trpc-openapi.ts and the emitter's translateOpenApiDocument"`
+4. Item 5, once the rex-codegen TASK-01 branch has landed. `/clean-code-plan repo "packages/action-network-client-generator/test helper copies"`
 
 ## Log (newest first)
+- 2026-12-06 · sprint imp-abstraction-translation-layer-rust-1796225683 · `fd4a974..643e414` · 5 done, 0 reverted, 0 blocked (1 repaired once after the closing review) · tests 325 → 350 passing (the 3 remaining failures are the baseline's live/flaky cases: two action-network AC-2 timeouts and one Home One Identity receipt), lint and typecheck green → green, build none · known problems +5 −0 · directory prompts: 1 edited (`packages/action-network-client-generator/src/AGENTS.md`), 0 created · review rules: 1 relaxed and accepted · not confirmed (`--go`)
 - 2026-12-04 · sprint imp-clever-girl-action-generator-1796058640 round 2 (TASK-12) · `bf76803..525fcf5` · 1 done, 0 reverted, 0 blocked (repaired once after the closing review) · tests 182 → 194 passing, lint, typecheck, workflow check green → green, build none · known problems +5 −0 · directory prompts: 2 edited (`src/AGENTS.md`, `test/AGENTS.md`), 0 created · review rules: none · not confirmed (`--go`)
 - 2026-12-03 · sprint imp-clever-girl-action-generator-1796058640 · `82b0ed2..3a6b576` · 7 done, 0 reverted, 0 blocked (4 units repaired once after the closing review) · tests 65 → 176 passing, lint, typecheck, workflow check green → green, build none · known problems +12 −0 · directory prompts: 2 created (`src/AGENTS.md`, `test/AGENTS.md`), 0 edited · review rules: 4 added · not confirmed (`--go`)
 - 2026-12-03 · initialized · 1 slice (20 product files), every file opened · stack page drafted: bun-typescript · 6 work items · 1 directory prompt recorded · not confirmed (`--go`)
