@@ -336,6 +336,37 @@ describe("AC-7: Conformance checker CLI, framing probes, --report, and all 9 FIX
       `AC-7 missing-executable observation: conformance.ts exit=1 report-written=true failures=${report.failures.length}`,
     );
   }, 30_000);
+
+  test("refuses empty and omitted --document with distinct CLI errors", async () => {
+    const emptyDocument = await runCmd([
+      "bun",
+      CONFORMANCE_BIN,
+      "--document",
+      "",
+      "--",
+      "bun",
+      FIXTURE_CLI_PATH,
+    ]);
+    expect(emptyDocument.exitCode).not.toBe(0);
+    expect(emptyDocument.exitCode).toBe(1);
+    expect(emptyDocument.stdout).toBe("");
+    expect(emptyDocument.stderr.trim()).toBe("Missing value for --document");
+
+    // Bun consumes a single `--` immediately after the script path, so pass `--` once for Bun
+    // and once as the conformance CLI's own `-- <cli>` separator.
+    const omittedDocument = await runCmd([
+      "bun",
+      CONFORMANCE_BIN,
+      "--",
+      "--",
+      "bun",
+      FIXTURE_CLI_PATH,
+    ]);
+    expect(omittedDocument.exitCode).not.toBe(0);
+    expect(omittedDocument.exitCode).toBe(1);
+    expect(omittedDocument.stdout).toBe("");
+    expect(omittedDocument.stderr.trim()).toBe("Missing required --document <doc.json>");
+  });
 });
 
 describe("AC-8: Draft-07 result validation for --calls via Ajv 8.20.0", () => {
