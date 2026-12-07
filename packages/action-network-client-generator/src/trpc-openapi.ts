@@ -846,7 +846,16 @@ export function unwrapTrpcOpenApiDocument(
                   COMPONENT_SCHEMA_PREFIX,
                   schemasBucket,
                 );
-                if (isPlainFlattenableObjectSchema(resolvedSchema)) {
+                const flattenable = isPlainFlattenableObjectSchema(resolvedSchema);
+                const propNames = flattenable
+                  ? Object.keys(resolvedSchema.properties as Record<string, unknown>)
+                  : [];
+                // Emitted CLI treats a lone query parameter named "input" as the whole tRPC input.
+                const collidesWithWholeInput =
+                  propNames.length === 1 &&
+                  propNames[0] === "input" &&
+                  siblingQueryOriginByName.size === 0;
+                if (flattenable && !collidesWithWholeInput) {
                   const props = resolvedSchema.properties as Record<string, unknown>;
                   const requiredSet = new Set(
                     Array.isArray(resolvedSchema.required)
@@ -855,7 +864,7 @@ export function unwrapTrpcOpenApiDocument(
                   );
                   const paramRequired = resolvedParam.required === true;
                   const inputScope = entry.origin === "path" ? "path-level" : "operation-level";
-                  for (const propName of Object.keys(props)) {
+                  for (const propName of propNames) {
                     const collidingSiblingOrigin = siblingQueryOriginByName.get(propName);
                     if (collidingSiblingOrigin !== undefined) {
                       const siblingScope =

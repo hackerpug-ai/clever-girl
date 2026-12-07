@@ -1120,14 +1120,21 @@ export function parseConformanceCliArgs(argv: readonly string[]): ConformanceCli
   let reportPath: string | undefined;
   let timeoutMs: number | undefined;
 
+  const requireFileOperand = (option: string, value: string | undefined): string => {
+    if (value === undefined || value.length === 0 || value.startsWith("--")) {
+      throw new Error(`Missing value for ${option}`);
+    }
+    return value;
+  };
+
   for (let i = 0; i < flagTokens.length; i += 1) {
     const token = flagTokens[i];
     if (token === "--document") {
-      documentPath = flagTokens[++i];
+      documentPath = requireFileOperand(token, flagTokens[++i]);
     } else if (token === "--calls") {
-      callsPath = flagTokens[++i];
+      callsPath = requireFileOperand(token, flagTokens[++i]);
     } else if (token === "--report") {
-      reportPath = flagTokens[++i];
+      reportPath = requireFileOperand(token, flagTokens[++i]);
     } else if (token === "--timeout-ms") {
       const raw = flagTokens[++i];
       if (raw === undefined) throw new Error("Missing value for --timeout-ms");
