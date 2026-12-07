@@ -1,6 +1,8 @@
 ---
 sprint_id: imp-abstraction-translation-layer-rust-1796225683
 base_branch: improvement/imp-abstraction-translation-layer-rust-1796225683-abstraction-translation-layer-rust
+integration_schedule:
+  version: "1"
 ---
 
 # Sprint: imp-abstraction-translation-layer-rust-1796225683
