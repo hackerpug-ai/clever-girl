@@ -940,7 +940,7 @@
           ]
         },
         "TASK-16": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "871a06d76a728bd55cac343bf09d6b98fe9ba898",
           "attempts": [
             {
