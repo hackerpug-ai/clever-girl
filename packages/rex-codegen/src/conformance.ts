@@ -1148,7 +1148,7 @@ export function parseConformanceCliArgs(argv: readonly string[]): ConformanceCli
     }
   }
 
-  if (documentPath === undefined || documentPath.length === 0) {
+  if (documentPath === undefined) {
     throw new Error("Missing required --document <doc.json>");
   }
 
