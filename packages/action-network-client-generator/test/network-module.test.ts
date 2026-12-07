@@ -3013,6 +3013,24 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
       observedDevModes.push(`0${afterMode.toString(8)}=>${JSON.stringify(check.drifted_files)}`);
     }
 
+    // Setuid on an otherwise 0755 file catches checks that mask with 0o777 instead of 0o7777.
+    chmodSync(devScript, 0o4755);
+    expect(await readMode(devScript)).toBe(0o4755);
+    const setuidCheck = await emitServiceViaModuleRun({
+      configDir: workDir,
+      inputId: "id_dev",
+      mode: "check",
+      release: false,
+      moduleConfig: devConfig,
+    });
+    expect(setuidCheck.drifted_files).toEqual([devScript]);
+    expect(setuidCheck.services[0]?.command).toBe(devScript);
+    const afterSetuidMode = await readMode(devScript);
+    expect(afterSetuidMode).toBe(0o4755);
+    observedDevModes.push(
+      `0${afterSetuidMode.toString(8)}=>${JSON.stringify(setuidCheck.drifted_files)}`,
+    );
+
     chmodSync(devScript, 0o755);
     const devClean = await emitServiceViaModuleRun({
       configDir: workDir,
@@ -3024,6 +3042,34 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
     expect(devClean.drifted_files).toEqual([]);
     expect(devClean.services[0]?.command).toBe(devScript);
     expect(await readMode(devScript)).toBe(0o755);
+
+    // Pair 0644 and 0755 targets so an lstat check fails regardless of platform symlink mode.
+    const devScriptTarget = path.join(workDir, "dev-script-target.ts");
+    await copyFile(devScript, devScriptTarget);
+    await rm(devScript);
+    symlinkSync(devScriptTarget, devScript);
+    const observedLinkModes: string[] = [];
+    for (const [targetMode, expectedDrift] of [
+      [0o644, [devScript]],
+      [0o755, []],
+    ] as const) {
+      chmodSync(devScriptTarget, targetMode);
+      const linkCheck = await emitServiceViaModuleRun({
+        configDir: workDir,
+        inputId: "id_dev",
+        mode: "check",
+        release: false,
+        moduleConfig: devConfig,
+      });
+      expect(linkCheck.drifted_files).toEqual([...expectedDrift]);
+      expect(linkCheck.services[0]?.command).toBe(devScript);
+      expect(lstatSync(devScript).isSymbolicLink()).toBe(true);
+      const afterTargetMode = await readMode(devScriptTarget);
+      expect(afterTargetMode).toBe(targetMode);
+      observedLinkModes.push(
+        `0${afterTargetMode.toString(8)}=>${JSON.stringify(linkCheck.drifted_files)}`,
+      );
+    }
 
     // 2. Two services in one unbundled input (alpha + beta)
     const multiConfig = {
@@ -3088,7 +3134,7 @@ describe("TASK-12: check-mode script mode, release binary sha256 record, and exa
     expect(await readMode(relScript)).toBe(0o644);
 
     console.log(
-      `TASK-12 script mode observation: dev=[${observedDevModes.join(", ")}] clean=${JSON.stringify(devClean.drifted_files)} multi=${JSON.stringify(multiCheck.drifted_files)} rel=${JSON.stringify(relCheck.drifted_files)} relCommand=${relCheck.services[0]?.command}`,
+      `TASK-12 script mode observation: dev=[${observedDevModes.join(", ")}] link=[${observedLinkModes.join(", ")}] clean=${JSON.stringify(devClean.drifted_files)} multi=${JSON.stringify(multiCheck.drifted_files)} rel=${JSON.stringify(relCheck.drifted_files)} relCommand=${relCheck.services[0]?.command}`,
     );
   }, 1_110_000);
 
