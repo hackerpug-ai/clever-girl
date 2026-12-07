@@ -1,4 +1,5 @@
-import { mkdir, realpath } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import {
@@ -37,12 +38,14 @@ export type GenerationSummary = {
   inputs: { id: string; elapsed_ms: number }[];
   files: string[];
 };
+type FileReader = (path: string) => Promise<Uint8Array>;
 type RunOptions = {
   check?: boolean;
   release?: boolean;
   affected?: ReadonlySet<string>;
   cache?: ReadonlyMap<string, LoadedInput>;
   onInput?: (input: GenerationSummary["inputs"][number]) => void;
+  onRead?: (path: string, info: BigIntStats | null, bytes: Uint8Array) => void;
 };
 const actionDeclarations = z.array(z.string().min(1));
 const luaOptions = z.strictObject({
@@ -56,6 +59,7 @@ async function loadModule(
   context: LoaderContext,
   check: boolean,
   release: boolean,
+  read: FileReader,
 ) {
   const [executable, ...args] = Array.isArray(config.command) ? config.command : [config.command];
   if (!executable) throw new Error("Expected a module command");
@@ -119,7 +123,7 @@ async function loadModule(
       throw new Error(`${service.service_id}: undeclared environment ref ${undeclared}`);
     }
     moduleCommands.push(command);
-    const document = await readOpenRpcFile(path);
+    const document = await readOpenRpcFile(path, read);
     const unknown = Object.keys(methodGroups).find(
       (name) => !document.methods.some((method) => method.name === name),
     );
@@ -207,6 +211,7 @@ export function createGenerator() {
     job: OutputJob,
     loaded: ReadonlyMap<string, LoadedInput>,
     configDir: string,
+    read: FileReader,
   ) {
     const seenNames = new Map<string, string>();
     async function renderPlugins(
@@ -253,7 +258,7 @@ export function createGenerator() {
         job.config.selection,
       );
     if (job.config.preset === "bundle") {
-      const baseLua = job.baseLua ? await Bun.file(job.baseLua).text() : undefined;
+      const baseLua = job.baseLua ? new TextDecoder().decode(await read(job.baseLua)) : undefined;
       const baseNames = new Set(baseLua === undefined ? [] : baseActionNames(baseLua));
       const declaredNames = new Map<string, string>();
       const parts = [];
@@ -287,6 +292,14 @@ export function createGenerator() {
   async function run(configPath: string, config: GeneratorConfig, options: RunOptions = {}) {
     const start = performance.now();
     const dir = dirname(resolve(configPath));
+    const read: FileReader = async (path) => {
+      if (!options.onRead) return Bun.file(path).bytes();
+      const full = resolve(path);
+      const info = await stat(full, { bigint: true }).catch(() => null);
+      const bytes = await Bun.file(full).bytes();
+      options.onRead(full, info, bytes);
+      return bytes;
+    };
     const jobs = await expandOutputs(config, dir);
     const loaded = new Map<string, LoadedInput>();
     const inputs: GenerationSummary["inputs"] = [];
@@ -299,7 +312,7 @@ export function createGenerator() {
         continue;
       }
       const inputStart = performance.now();
-      const context = { configDir: dir, cwd: dir, inputId: id };
+      const context = { configDir: dir, cwd: dir, inputId: id, read };
       try {
         const loader = registry.getLoader(input.loader);
         const watchPaths = inputWatchPaths(configPath, input);
@@ -312,12 +325,16 @@ export function createGenerator() {
             context,
             options.check === true,
             options.release === true,
+            read,
           );
           models = result.models;
           moduleCommands = result.moduleCommands;
           watchPaths.push(...result.watchPaths);
         } else {
           if (!loader) throw new Error(`unknown loader ${input.loader}`);
+          if (input.loader === "just" && options.onRead) {
+            await read(resolve(dir, input.path ?? "justfile")).catch(() => {});
+          }
           const result = await loader.load(input, context);
           models = "actions" in result ? [result] : [...result];
         }
@@ -384,7 +401,7 @@ export function createGenerator() {
       if (protectedPaths.has(job.path) || protectedPaths.has(await canonical(job.path))) {
         throw new Error(`${job.path}: output overlaps an input`);
       }
-      files.set(job.path, await render(job, loaded, dir));
+      files.set(job.path, await render(job, loaded, dir, read));
     }
 
     if (options.check) {
