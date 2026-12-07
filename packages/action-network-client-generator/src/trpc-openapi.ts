@@ -698,8 +698,8 @@ function isJsonMediaType(mediaKey: string): boolean {
  *   `required: ["result"]` and `required: ["data"]`, unwrapped to `data`) or `{ result: {} }`
  *   (with `required: ["result"]` and an empty `result` object, unwrapped to `{ type: "null" }`),
  *   refusing anything else with `trpc_openapi_envelope` naming `<VERB> <path>` and the status
- *   (non-JSON media alongside a matching JSON entry is preserved for AC-4's
- *   `unsupported_media_type` refusal)
+ *   (non-JSON media alongside a matching JSON entry is preserved for
+ *   the emitter's (openrpc-emitter.ts) `unsupported_media_type` refusal)
  * - unpacks a GET `input` query parameter (after merging path-level inheritance and operation-level
  *   overrides) into individual query parameters when its object schema is plain flattenable,
  *   marking flattened properties required only when the `input` wrapper explicitly sets
@@ -777,7 +777,8 @@ export function unwrapTrpcOpenApiDocument(
             );
           }
           // Clone once per 2xx response so all JSON media entries are unwrapped while any
-          // sibling non-JSON entry remains for AC-4's unsupported_media_type refusal.
+          // sibling non-JSON entry remains for the emitter's (openrpc-emitter.ts)
+          // unsupported_media_type refusal.
           const clonedResp = structuredClone(resolvedResp);
           const clonedContent = clonedResp.content as Record<string, unknown>;
           for (const mediaKey of jsonMediaKeys) {

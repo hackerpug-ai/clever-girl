@@ -277,7 +277,7 @@ function buildRexLuaParts(
       }
       seenActions.set(actionName, action.name);
 
-      // AC-2: Refuse any method with a REQUIRED param whose schema admits null.
+      // Refuse any method with a REQUIRED param whose schema admits null.
       const nullableRequired = findNullableRequiredParams(action, model.componentsSchemas);
       if (nullableRequired.length > 0) {
         throw new RexLuaGenerationError(
