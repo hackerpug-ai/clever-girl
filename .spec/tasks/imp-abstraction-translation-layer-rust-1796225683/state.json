@@ -656,8 +656,8 @@
           ]
         },
         "TASK-08": {
-          "status": "pending",
-          "merge_sha": null,
+          "status": "landed",
+          "merge_sha": "509d69de8f66e14f81c02a9f8af2a7005bd40338",
           "attempts": [
             {
               "at": "2026-12-05T23:27:40.619644Z",
@@ -940,7 +940,7 @@
           ]
         },
         "TASK-16": {
-          "status": "pending",
+          "status": "in_progress",
           "merge_sha": null,
           "attempts": [
             {
@@ -973,7 +973,7 @@
           ]
         },
         "TASK-17": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "2898755fa86f78922c0a36a44d2645f9b42ae49f",
           "attempts": [
             {
