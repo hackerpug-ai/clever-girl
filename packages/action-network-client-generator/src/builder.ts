@@ -12,7 +12,8 @@ import {
 } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
 import type { JsonSchemaLike } from "./from-lua.ts";
-import { actionArgsJsonSchema, generateLua, type LuaActionTarget } from "./lua-generator.ts";
+import { toProgramJsonSchema } from "./json-schema.ts";
+import { generateLua, type LuaActionTarget } from "./lua-generator.ts";
 import type { RuntimeOperationSpec, RuntimeProgramSpec } from "./runtime-cli.ts";
 import { inspectTrpcRouter } from "./trpc.ts";
 
@@ -27,7 +28,10 @@ import { inspectTrpcRouter } from "./trpc.ts";
 export type BuildClientInput = {
   readonly config: CleverGirlConfigInput;
   readonly outDir: string;
-  /** When false, generate the Lua only and skip `bun build --compile`. */
+  /**
+   * When false, skip `bun build --compile`; entry files are still written and `binaries`
+   * lists the paths the programs would have.
+   */
   readonly compile?: boolean;
   /** Overrides the program path written into the Lua command. */
   readonly commandPath?: string;
@@ -114,7 +118,7 @@ async function loadServiceExport(
   throw new Error(`Module ${modulePath} has no export "${exportName}"`);
 }
 
-async function readContractForService(
+export async function readContractForService(
   service: ResolvedServiceConfig,
   baseDir: string,
 ): Promise<NormalizedServiceContract> {
@@ -130,16 +134,12 @@ async function readContractForService(
   return inspectTrpcRouter(exported as never);
 }
 
-function toRuntimeOperation(operation: NormalizedOperation): RuntimeOperationSpec {
-  const inputJsonSchema = actionArgsJsonSchema(operation, "input") as JsonSchemaLike;
+export function toRuntimeOperation(operation: NormalizedOperation): RuntimeOperationSpec {
+  const inputJsonSchema = toProgramJsonSchema(operation.inputSchema, "input") as JsonSchemaLike;
   let outputJsonSchema: JsonSchemaLike | undefined;
   if (operation.outputSchema !== undefined) {
     try {
-      const outputOnly: NormalizedOperation = {
-        ...operation,
-        inputSchema: operation.outputSchema,
-      };
-      outputJsonSchema = actionArgsJsonSchema(outputOnly, "output") as JsonSchemaLike;
+      outputJsonSchema = toProgramJsonSchema(operation.outputSchema, "output") as JsonSchemaLike;
     } catch {
       outputJsonSchema = undefined;
     }
@@ -174,20 +174,46 @@ function runtimeSpecFor(
   };
 }
 
-function renderRuntimeEntry(spec: RuntimeProgramSpec, runtimeModuleUrl: string): string {
+export function renderRuntimeEntry(
+  spec: RuntimeProgramSpec,
+  runtimeModuleUrl: string,
+  versionName?: string,
+): string {
+  if (versionName === undefined) {
+    return [
+      `import { runRuntimeProgram } from ${JSON.stringify(runtimeModuleUrl)};`,
+      "",
+      `const spec = ${JSON.stringify(spec)};`,
+      "",
+      "runRuntimeProgram(spec)",
+      "  .then((code) => {",
+      "    process.exitCode = code;",
+      "  })",
+      "  .catch(() => {",
+      '    process.stderr.write(JSON.stringify({ ok: false, error: "runtime_failure" }) + "\\n");',
+      "    process.exitCode = 1;",
+      "  });",
+      "",
+    ].join("\n");
+  }
+  const versionLine = `${JSON.stringify({ name: versionName, schemaVersion: 1 })}\n`;
   return [
     `import { runRuntimeProgram } from ${JSON.stringify(runtimeModuleUrl)};`,
     "",
-    `const spec = ${JSON.stringify(spec)};`,
-    "",
-    "runRuntimeProgram(spec)",
-    "  .then((code) => {",
-    "    process.exitCode = code;",
-    "  })",
-    "  .catch(() => {",
-    '    process.stderr.write(JSON.stringify({ ok: false, error: "runtime_failure" }) + "\\n");',
-    "    process.exitCode = 1;",
-    "  });",
+    "const cliArgs = Bun.argv.slice(2);",
+    'if (cliArgs.length === 1 && (cliArgs[0] === "--version" || cliArgs[0] === "-v")) {',
+    `  process.stdout.write(${JSON.stringify(versionLine)});`,
+    "} else {",
+    `  const spec = ${JSON.stringify(spec)};`,
+    "  runRuntimeProgram(spec)",
+    "    .then((code) => {",
+    "      process.exitCode = code;",
+    "    })",
+    "    .catch(() => {",
+    '      process.stderr.write(JSON.stringify({ ok: false, error: "runtime_failure" }) + "\\n");',
+    "      process.exitCode = 1;",
+    "    });",
+    "}",
     "",
   ].join("\n");
 }
@@ -197,11 +223,9 @@ async function compileProgram(
   outfile: string,
   target: string | undefined,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
-  const controller = new AbortController();
   const proc = Bun.spawn(resolveCompileArgs(entryPath, outfile, target), {
     stdout: "pipe",
     stderr: "pipe",
-    signal: controller.signal,
     timeout: MAX_COMPILE_MS,
   });
   const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
@@ -211,7 +235,7 @@ async function compileProgram(
     : { ok: false, message: stderr.trim().length > 0 ? stderr.trim() : "bun build failed" };
 }
 
-type ProgramGroup = {
+export type ProgramGroup = {
   readonly name: string;
   readonly services: readonly ResolvedServiceConfig[];
 };
@@ -249,6 +273,34 @@ function duplicateProgramNames(groups: readonly ProgramGroup[]): readonly Config
 
 function programCommandPath(outDir: string, name: string, commandPath: string | undefined): string {
   return commandPath !== undefined ? commandPath : path.join(outDir, "bin", name);
+}
+
+/** Resolves the Lua action targets, pairing each service with its contract and program command. */
+export function luaTargetsFor(
+  services: readonly ResolvedServiceConfig[],
+  groups: readonly ProgramGroup[],
+  contracts: ReadonlyMap<string, NormalizedServiceContract>,
+  outDir: string,
+  commandPath?: string,
+): LuaActionTarget[] {
+  const commandByService = new Map<string, string>();
+  for (const group of groups) {
+    const command = programCommandPath(outDir, group.name, commandPath);
+    for (const service of group.services) {
+      commandByService.set(service.uuid, command);
+    }
+  }
+  return services.map((service) => {
+    const contract = contracts.get(service.uuid);
+    if (contract === undefined) throw new Error(`No contract for service ${service.uuid}`);
+    return {
+      service,
+      contract,
+      command: [
+        commandByService.get(service.uuid) ?? path.join(outDir, "bin", DEFAULT_BINARY_NAME),
+      ],
+    };
+  });
 }
 
 /**
@@ -301,7 +353,6 @@ export async function buildClient(input: BuildClientInput): Promise<BuildClientR
 
     const runtimeModulePath = fileURLToPath(import.meta.resolve("./runtime-cli.ts"));
     const builtBinaries: BuiltBinary[] = [];
-    const commandByUuid = new Map<string, string>();
 
     for (const group of groups) {
       const programPath = path.join(binDir, group.name);
@@ -321,23 +372,15 @@ export async function buildClient(input: BuildClientInput): Promise<BuildClientR
         path: programPath,
         serviceUuids: group.services.map((service) => service.uuid),
       });
-      const command = programCommandPath(input.outDir, group.name, input.commandPath);
-      for (const service of group.services) {
-        commandByUuid.set(service.uuid, command);
-      }
     }
 
-    const targets: LuaActionTarget[] = config.services.map((service) => {
-      const contract = contracts.get(service.uuid);
-      if (contract === undefined) throw new Error(`No contract for service ${service.uuid}`);
-      return {
-        service,
-        contract,
-        command: [
-          commandByUuid.get(service.uuid) ?? path.join(input.outDir, "bin", DEFAULT_BINARY_NAME),
-        ],
-      };
-    });
+    const targets = luaTargetsFor(
+      config.services,
+      groups,
+      contracts,
+      input.outDir,
+      input.commandPath,
+    );
 
     const luaContent = generateLua(targets);
     const luaDir = path.join(input.outDir, "lua");

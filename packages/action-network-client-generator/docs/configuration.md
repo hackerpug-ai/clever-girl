@@ -243,6 +243,111 @@ Errors raised outside `buildClient` print plain text on stderr and exit `1`, wit
 `--config`, a configuration module that cannot be imported, a module that exports none of `default`,
 `config` and `cleverGirl`, and a normal run that cannot write its `--lua` copy.
 
+### Generating a Rex module
+
+The `module` command builds one Kamino Rex module folder from one or more service configuration
+files:
+
+```sh
+bun src/cli.ts module --name <name> --config <file> [--config <file> ...] --out-dir <dir> \
+  [--bun <absolute path>] [--exclude <action> ...] [--reserve <action> ...] \
+  [--forward-env <NAME> ...] [--check]
+```
+
+Each `--config` module is validated with `validateConfig`, and modules always refuse literal
+`{ value }` bearer credentials even when a config sets `allowInlineAuthValues: true`. Each config's
+services resolve their relative `module` paths against that config file's own directory. A config's
+`mode`, `binaryName` and `userAgent` do not apply to a module: the bundled client sends
+`DEFAULT_USER_AGENT` (`action-network-client/0.1.0`), while each service keeps its resolved
+`timeoutMs` and `maxResponseBytes`.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--name` | required | Module name matching `^[a-z0-9_][a-z0-9_-]{0,31}$`. Names `<name>.lua`, `<name>.js`, and the `--version` reply. |
+| `--config` | required (repeatable) | Path to a configuration module. Pass one or more `--config` flags; services are included in flag order. |
+| `--out-dir` | required | Target module directory for `manifest.json`, `<name>.lua`, and `<name>.js`. |
+| `--bun` | `/usr/local/libexec/kamino-bun/bun` | Absolute path to the Bun executable recorded in `<name>.lua`. |
+| `--exclude` | none (repeatable) | Generated Rex action name to omit from `manifest.json`, `<name>.lua`, and the bundled program. Every excluded name must match an action produced by a configured service. |
+| `--reserve` | none (repeatable) | Base-folder Rex action name the module must not define; any collision with a kept action is refused. |
+| `--forward-env` | none (repeatable) | Rex environment variable name (`^[A-Z][A-Z0-9_]*$`) that a target's helper may read when that target's own configuration references it. See [Forwarding environment variables](#forwarding-environment-variables). |
+| `--check` | off | Builds all three files in memory, writes nothing, and compares the module directory byte for byte. Exits `1` and prints `generated module drift detected: <path>` for every file that differs, is missing, or is an extra `.lua`, `.js`, `.mjs` or `.json` file. |
+
+A normal build constructs all three files in memory before writing anything:
+
+- `manifest.json`: `{"version": 1, "entry": "<name>.lua", "actions": [...]}` (with a trailing
+  newline), listing `1` to `128` sorted action names matching `^[a-z0-9_]{1,64}$`.
+- `<name>.lua`: starts on line 1 with `local MODULE_DIR = ...`, refuses to load on line 2 if
+  `MODULE_DIR` is not a non-empty string, and invokes `rex.exec` inside `run_action` with
+  `{ <bun>, "--no-install", MODULE_DIR .. "/<name>.js", "call", <uuid>, <operation> }` and
+  `{ stdin = ..., timeout = ..., cwd = "/", clear_env = true, env = { BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0" } }`.
+  With `--forward-env`, each target's `env` is a call-time function that adds the forwarded
+  variables (see below); the rest of the helper is unchanged.
+- `<name>.js`: one self-contained minified Bun bundle with no external package imports and no
+  build-only service paths (`module`, `exportName`, `binaryName` omitted). It answers `--version`
+  and `-v` with `{"name":"<name>","schemaVersion":1}` without reading stdin, the environment or the
+  network.
+
+### Forwarding environment variables
+
+A Rex action's helper starts with an empty environment (`clear_env = true`). A config that reads a
+credential from an environment variable therefore answers `config_refused` inside Rex, even when
+Rex's own environment holds the variable. Pass `--forward-env <NAME>` to forward that variable:
+
+- Each listed name goes only to the targets whose own configuration references it: a service's
+  `url`, `auth`, or `headers` entry, or an `operationAuth` entry for an operation the module keeps.
+  An excluded operation's `operationAuth` entry does not count.
+- The value is read with `os.getenv` each time an action runs, never at config load. An unset
+  variable is left out of the helper's environment, so the action answers `config_refused`
+  exactly as it does without the flag.
+- Without `--forward-env`, the generated module is byte-identical to a build that never had the
+  option.
+
+**Security.** A forwarded value reaches every action process of that target, whichever caller
+runs the action. Forward only values shared by the whole server, such as a service token. Never
+forward a per-agent value (a badge such as `AGENT_TOKEN` or `IDENTITY_REFRESH_TOKEN`) from a
+shared server environment: one agent's badge would then be readable by every other agent's
+actions on that server.
+
+Files Kamino ignores (such as `README.md`) may live in `--out-dir` and are left untouched.
+
+On success (normal build or clean `--check`), stdout prints one JSON line:
+
+```json
+{"ok":true,"module":"my-actions","actions":8,"files":[{"path":"...","sha256":"...","bytes":123}]}
+```
+
+On refusal, stderr prints one JSON line naming the offending action, file, flag or field (never a
+credential), exits `1`, and writes nothing:
+
+```json
+{"ok":false,"error":"reserved_action_conflict","message":"..."}
+```
+
+| Code | Refused when |
+| --- | --- |
+| `invalid_arguments` | A required flag (`--name`, `--config`, `--out-dir`) or flag value is missing, or an unknown flag is passed. |
+| `config_load_failed` | A `--config` module cannot be imported or exports none of `default`, `config` and `cleverGirl`. |
+| `invalid_module_name` | `--name` does not match `^[a-z0-9_][a-z0-9_-]{0,31}$`. |
+| `invalid_bun_path` | `--bun` is not an absolute path or contains control characters. |
+| `empty_sources` | `buildRexModule` is called with an empty `sources` list. |
+| `invalid_out_dir` | `outDir` is empty. |
+| `invalid_config` | Any source configuration is refused by `validateConfig`, or carries a literal `{ value }` bearer credential (refused even with `allowInlineAuthValues: true`). The JSON error also carries `issues`. |
+| `duplicate_service_uuid` | Two configurations declare the same service UUID. |
+| `contract_read_failed` | A service has no `module`, or its router/OpenAPI contract cannot be read. |
+| `duplicate_action_name` | Two operations across the configured services produce the same Rex action name. |
+| `unknown_excluded_action` | An `--exclude` name is not generated by any configured service. |
+| `reserved_action_conflict` | A generated action matches a `--reserve` name (checked before `--exclude`). |
+| `invalid_action_name` | A generated action name does not match `^[a-z0-9_]{1,64}$` or exceeds `64` characters (checked before `--exclude`). |
+| `invalid_forward_env` | A `--forward-env` name does not match `^[A-Z][A-Z0-9_]*$`, is listed twice, is reserved (`PATH`, `HOME`, `TMPDIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, or a `BUN_`, `NODE_`, `LD_` or `DYLD_` prefix), or no generated action's `url`, `headers` or `auth` reads it (checked after the actions are generated). The message identifies the entry by its position, such as `--forward-env[2]`, and never echoes the value. |
+| `empty_actions` | `0` actions remain after exclusions. |
+| `too_many_actions` | More than `128` actions remain after exclusions. |
+| `bundle_failed` | `Bun.build` fails, emits a file count other than `1`, or leaves an external package import in `<name>.js`. |
+| `file_too_large` | Any generated file exceeds `524288` bytes. |
+| `module_too_large` | All three generated files together exceed `786432` bytes. |
+| `unexpected_module_files` | `--out-dir` already contains another `.lua`, `.js`, `.mjs` or `.json` file outside the three expected files (normal write mode). |
+| `generation_failed` | Lua generation or filesystem inspection/writing fails unexpectedly. |
+| `check_failed` | `--out-dir` exists as a non-directory or cannot be scanned during `--check`. |
+
 ## Refusals
 
 Every configuration refusal that `validateConfig` or `buildClient` returns carries one of these

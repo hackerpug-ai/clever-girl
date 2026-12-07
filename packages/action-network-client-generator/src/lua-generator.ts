@@ -1,7 +1,7 @@
-import { z } from "zod";
-import type { ResolvedServiceConfig } from "./config.ts";
+import { type ResolvedServiceConfig, resolveServiceAuthSource } from "./config.ts";
 import type { NormalizedOperation, NormalizedServiceContract } from "./contract.ts";
-import { actionNameSegment } from "./trpc.ts";
+import { toProgramJsonSchema } from "./json-schema.ts";
+import { actionNameSegment, isRexActionName } from "./rex-action-name.ts";
 
 /**
  * @deprecated Direct Lua generation from `action-network-client-generator` is deprecated.
@@ -23,9 +23,20 @@ export type LuaActionTarget = {
   readonly command: readonly string[];
 };
 
+export type GenerateLuaModuleOptions = {
+  readonly bunPath: string;
+  readonly bundleFile: string;
+  /**
+   * Rex environment variables each target may forward into its helper, when the target's own
+   * config references them. Empty (or absent) keeps the helper's environment empty.
+   */
+  readonly forwardEnv?: readonly string[];
+};
+
 /** @deprecated Use `@hackerpug-ai/rex-codegen` with `module-run` instead. */
 export type GenerateLuaOptions = {
   readonly category?: string;
+  readonly module?: GenerateLuaModuleOptions;
 };
 
 const DEFAULT_CATEGORY = "Action network";
@@ -58,19 +69,6 @@ export function luaString(value: string): string {
   let out = '"';
   for (const byte of bytes) out += escapeLuaByte(byte);
   return `${out}"`;
-}
-
-function stripJsonSchemaMeta(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => stripJsonSchemaMeta(item));
-  if (typeof value !== "object" || value === null) return value;
-  const record = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort()) {
-    if (key === "$schema") continue;
-    const entry = record[key];
-    if (entry !== undefined && entry !== null) out[key] = stripJsonSchemaMeta(entry);
-  }
-  return out;
 }
 
 function serializeLuaArray(items: readonly unknown[], indentLevel: number): string {
@@ -114,15 +112,10 @@ export function actionArgsJsonSchema(
   operation: NormalizedOperation,
   io: "input" | "output" = "input",
 ): Record<string, unknown> {
-  const raw: unknown = z.toJSONSchema(operation.inputSchema, { io });
-  const stripped = stripJsonSchemaMeta(raw);
-  if (typeof stripped !== "object" || stripped === null || Array.isArray(stripped)) {
-    return { type: "object", properties: {} };
-  }
-  return stripped as Record<string, unknown>;
+  return toProgramJsonSchema(operation.inputSchema, io);
 }
 
-function serviceActionPrefix(service: ResolvedServiceConfig): string {
+export function serviceActionPrefix(service: ResolvedServiceConfig): string {
   return actionNameSegment(service.actionPrefix ?? service.name ?? service.uuid.slice(0, 8));
 }
 
@@ -130,17 +123,108 @@ function timeoutSeconds(service: ResolvedServiceConfig): number {
   return Math.min(MAX_TIMEOUT_SECONDS, Math.max(1, Math.ceil(service.timeoutMs / 1000)));
 }
 
+const FORWARD_ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+const FORWARD_ENV_RESERVED_PREFIXES = ["BUN_", "NODE_", "LD_", "DYLD_"] as const;
+// Names that change how Bun's fetch, the loader or the trust store behave: the proxy variables
+// redirect requests, and the SSL and TMPDIR variables change what is trusted or where it is written.
+const FORWARD_ENV_RESERVED_NAMES: ReadonlySet<string> = new Set([
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+]);
+
+/**
+ * The environment variable names one target's generated actions can read: its URL, every header,
+ * and the auth source each kept operation resolves. The auth rule is the client's own, so an
+ * operation's override counts and a `null` override reads nothing.
+ */
+export function forwardableEnvRefs(target: LuaActionTarget): ReadonlySet<string> {
+  const { service, contract } = target;
+  const refs = new Set<string>();
+  if (service.url.kind === "ref") refs.add(service.url.ref);
+  for (const header of Object.values(service.headers)) {
+    if (header.kind === "ref") refs.add(header.ref);
+  }
+  for (const operation of contract.operations) {
+    const source = resolveServiceAuthSource(service, operation.name);
+    if (source?.kind === "ref") refs.add(source.ref);
+  }
+  return refs;
+}
+
+/**
+ * Why a `--forward-env` list is refused, or `null` when every name is allowed. A name must be an
+ * upper-case variable name, listed once, and must not change how Bun, Node, the loader, TLS or
+ * proxying behave (`BUN_`, `NODE_`, `LD_`, `DYLD_` prefixes and the reserved names above). A name
+ * that no generated action's url, headers or auth reads is refused too: a typo, or a name whose
+ * only reader was excluded.
+ *
+ * P-1: a refusal never carries the offending value. Each message identifies the entry by its
+ * 1-based position in the list (`--forward-env[2]`), so a mistyped token is never echoed.
+ */
+export function forwardEnvRefusal(
+  names: readonly string[],
+  targets: readonly LuaActionTarget[],
+): string | null {
+  const firstAt = new Map<string, number>();
+  for (const [index, name] of names.entries()) {
+    const entry = `--forward-env[${index + 1}]`;
+    if (!FORWARD_ENV_NAME.test(name)) return `${entry} must match ${FORWARD_ENV_NAME.source}`;
+    if (
+      FORWARD_ENV_RESERVED_NAMES.has(name) ||
+      FORWARD_ENV_RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))
+    ) {
+      return `${entry} is reserved: it changes how Bun, Node, the loader, TLS or proxying behave`;
+    }
+    const first = firstAt.get(name);
+    if (first !== undefined) return `${entry} repeats --forward-env[${first + 1}]`;
+    firstAt.set(name, index);
+  }
+  const referenced = new Set<string>();
+  for (const target of targets) {
+    for (const ref of forwardableEnvRefs(target)) referenced.add(ref);
+  }
+  const unreferencedIndex = names.findIndex((name) => !referenced.has(name));
+  if (unreferencedIndex !== -1) {
+    return `--forward-env[${unreferencedIndex + 1}] is not read by any generated action's url, headers or auth`;
+  }
+  return null;
+}
+
+/**
+ * The per-target environment, built when a generated action runs (never at config load). It
+ * forwards only the listed names; `os.getenv` returns nil for an unset variable, and a nil value
+ * leaves its key out of the table, so the client answers `config_refused` as it does without it.
+ */
+function renderForwardEnvFunction(index: number, names: readonly string[]): string[] {
+  return [
+    `local function FORWARD_ENV_${index}()`,
+    "  return {",
+    '    BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0",',
+    ...names.map((name) => `    [${luaString(name)}] = os.getenv(${luaString(name)}),`),
+    "  }",
+    "end",
+  ];
+}
+
 function renderActionBlock(
   target: LuaActionTarget,
   commandVar: string,
   timeoutVar: string,
   category: string,
+  envFn?: string,
 ): string {
   const { service, contract } = target;
   const prefix = serviceActionPrefix(service);
   const blocks = contract.operations.map((operation) => {
     const actionName = `${prefix}_${operation.actionName}`;
-    if (!/^[a-z0-9]+(?:_[a-z0-9]+)*$/.test(actionName)) {
+    if (!isRexActionName(actionName)) {
       throw new Error(`Invalid Rex action name for operation ${operation.name}: ${actionName}`);
     }
     if (operation.keywords.trim().length === 0) {
@@ -156,7 +240,7 @@ function renderActionBlock(
       `  keywords = ${luaString(operation.keywords)},`,
       `  args = ${argsTable},`,
       "  run = function(_ctx, args)",
-      `    return run_action(${commandVar}, ${luaString(service.uuid)}, ${luaString(operation.name)}, args, ${timeoutVar}, ${operation.mutating ? "true" : "false"})`,
+      `    return run_action(${commandVar}, ${luaString(service.uuid)}, ${luaString(operation.name)}, args, ${timeoutVar}, ${operation.mutating ? "true" : "false"}${envFn !== undefined ? `, ${envFn}()` : ""})`,
       "  end,",
       "})",
     ].join("\n");
@@ -164,49 +248,63 @@ function renderActionBlock(
   return blocks.join("\n\n");
 }
 
-const RUN_ACTION_HELPER = [
-  "local function run_action(cmd, uuid, op, args, timeout_sec, uncertain_on_lost_output)",
-  "  local argv = {}",
-  "  for i = 1, #cmd do",
-  "    argv[#argv + 1] = cmd[i]",
-  "  end",
-  '  argv[#argv + 1] = "call"',
-  "  argv[#argv + 1] = uuid",
-  "  argv[#argv + 1] = op",
-  '  local payload = rex.json.encode(args or {}) .. "\\n"',
-  "  local r = rex.exec(argv, { stdin = payload, timeout = timeout_sec })",
-  "  if r == nil then",
-  `    error(${luaString('{"ok":false,"error":"service_unavailable","reason":"exec_failed"}')}, 0)`,
-  "  end",
-  "  if r.timed_out then",
-  "    if uncertain_on_lost_output then",
-  `      error(${luaString('{"ok":false,"error":"unknown_outcome","reason":"timeout","retryable":false}')}, 0)`,
-  "    end",
-  `    error(${luaString('{"ok":false,"error":"service_unavailable","reason":"timeout"}')}, 0)`,
-  "  end",
-  "  if not r.ok then",
-  '    local msg = ""',
-  '    if type(r.stderr) == "string" then',
-  '      msg = r.stderr:gsub("[\\r\\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")',
-  "    end",
-  '    if msg == "" then',
-  "      if uncertain_on_lost_output then",
-  `        msg = ${luaString('{"ok":false,"error":"unknown_outcome","reason":"empty_stderr","retryable":false}')}`,
-  "      else",
-  `        msg = ${luaString('{"ok":false,"error":"service_unavailable","reason":"empty_stderr"}')}`,
-  "      end",
-  "    end",
-  "    error(msg, 0)",
-  "  end",
-  '  if type(r.stdout) ~= "string" or r.stdout:gsub("%s+$", "") == "" then',
-  "    if uncertain_on_lost_output then",
-  `      error(${luaString('{"ok":false,"error":"unknown_outcome","reason":"empty_stdout","retryable":false}')}, 0)`,
-  "    end",
-  `    error(${luaString('{"ok":false,"error":"service_unavailable","reason":"empty_stdout"}')}, 0)`,
-  "  end",
-  '  return (r.stdout:gsub("%s+$", ""))',
-  "end",
-].join("\n");
+function renderRunActionHelper(moduleMode: boolean, forwardEnv = false): string {
+  const execLine = forwardEnv
+    ? '  local r = rex.exec(argv, { stdin = payload, timeout = timeout_sec, cwd = "/", clear_env = true, env = env })'
+    : moduleMode
+      ? '  local r = rex.exec(argv, { stdin = payload, timeout = timeout_sec, cwd = "/", clear_env = true, env = { BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0" } })'
+      : "  local r = rex.exec(argv, { stdin = payload, timeout = timeout_sec })";
+  const signature = forwardEnv
+    ? "local function run_action(cmd, uuid, op, args, timeout_sec, uncertain_on_lost_output, env)"
+    : "local function run_action(cmd, uuid, op, args, timeout_sec, uncertain_on_lost_output)";
+  return [
+    signature,
+    "  local argv = {}",
+    "  for i = 1, #cmd do",
+    "    argv[#argv + 1] = cmd[i]",
+    "  end",
+    '  argv[#argv + 1] = "call"',
+    "  argv[#argv + 1] = uuid",
+    "  argv[#argv + 1] = op",
+    '  local payload = rex.json.encode(args or {}) .. "\\n"',
+    execLine,
+    "  if r == nil then",
+    `    error(${luaString('{"ok":false,"error":"service_unavailable","reason":"exec_failed"}')}, 0)`,
+    "  end",
+    "  if r.timed_out then",
+    "    if uncertain_on_lost_output then",
+    `      error(${luaString('{"ok":false,"error":"unknown_outcome","reason":"timeout","retryable":false}')}, 0)`,
+    "    end",
+    `    error(${luaString('{"ok":false,"error":"service_unavailable","reason":"timeout"}')}, 0)`,
+    "  end",
+    "  if not r.ok then",
+    '    local msg = ""',
+    '    if type(r.stderr) == "string" then',
+    '      msg = r.stderr:gsub("[\\r\\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")',
+    "    end",
+    '    if msg == "" then',
+    "      if uncertain_on_lost_output then",
+    `        msg = ${luaString('{"ok":false,"error":"unknown_outcome","reason":"empty_stderr","retryable":false}')}`,
+    "      else",
+    `        msg = ${luaString('{"ok":false,"error":"service_unavailable","reason":"empty_stderr"}')}`,
+    "      end",
+    "    end",
+    "    error(msg, 0)",
+    "  end",
+    '  if type(r.stdout) ~= "string" or r.stdout:gsub("%s+$", "") == "" then',
+    "    if uncertain_on_lost_output then",
+    `      error(${luaString('{"ok":false,"error":"unknown_outcome","reason":"empty_stdout","retryable":false}')}, 0)`,
+    "    end",
+    `    error(${luaString('{"ok":false,"error":"service_unavailable","reason":"empty_stdout"}')}, 0)`,
+    "  end",
+    '  return (r.stdout:gsub("%s+$", ""))',
+    "end",
+  ].join("\n");
+}
+
+const RUN_ACTION_HELPER = renderRunActionHelper(false);
+const MODULE_RUN_ACTION_HELPER = renderRunActionHelper(true);
+const MODULE_FORWARD_RUN_ACTION_HELPER = renderRunActionHelper(true, true);
 
 /**
  * @deprecated Use `@hackerpug-ai/rex-codegen` with `action-network-client-generator module-run`.
@@ -220,19 +318,45 @@ export function generateLua(
 ): string {
   if (targets.length === 0) throw new Error("generateLua needs at least one target");
   const category = options.category ?? DEFAULT_CATEGORY;
+  const moduleOptions = options.module;
+  if (moduleOptions !== undefined) {
+    if (moduleOptions.bunPath.length === 0 || moduleOptions.bundleFile.length === 0) {
+      throw new Error("Lua module options require non-empty bunPath and bundleFile");
+    }
+  }
+  const forwardEnv = moduleOptions?.forwardEnv ?? [];
+  const forwarding = forwardEnv.length > 0;
+  if (forwarding) {
+    const refusal = forwardEnvRefusal(forwardEnv, targets);
+    if (refusal !== null) throw new Error(refusal);
+  }
+  const allowedEnv = new Set(forwardEnv);
+
   const varLines: string[] = [];
+  if (moduleOptions !== undefined) {
+    varLines.push(
+      `local MODULE_CMD = { ${luaString(moduleOptions.bunPath)}, "--no-install", MODULE_DIR .. ${luaString(`/${moduleOptions.bundleFile}`)} }`,
+    );
+  }
   const seenActionNames = new Set<string>();
   const blocks: string[] = [];
 
   targets.forEach((target, index) => {
-    if (target.command.length === 0 || target.command.some((part) => part.length === 0)) {
-      throw new Error("Lua action command must be a non-empty argv");
-    }
-    const commandVar = `CMD_${index + 1}`;
+    const commandVar = moduleOptions !== undefined ? "MODULE_CMD" : `CMD_${index + 1}`;
     const timeoutVar = `TIMEOUT_${index + 1}`;
-    const commandLiteral = target.command.map((part) => luaString(part)).join(", ");
-    varLines.push(`local ${commandVar} = { ${commandLiteral} }`);
+    const envFn = forwarding ? `FORWARD_ENV_${index + 1}` : undefined;
+    if (moduleOptions === undefined) {
+      if (target.command.length === 0 || target.command.some((part) => part.length === 0)) {
+        throw new Error("Lua action command must be a non-empty argv");
+      }
+      const commandLiteral = target.command.map((part) => luaString(part)).join(", ");
+      varLines.push(`local ${commandVar} = { ${commandLiteral} }`);
+    }
     varLines.push(`local ${timeoutVar} = ${timeoutSeconds(target.service)}`);
+    if (envFn !== undefined) {
+      const names = [...forwardableEnvRefs(target)].filter((name) => allowedEnv.has(name)).sort();
+      varLines.push(...renderForwardEnvFunction(index + 1, names));
+    }
     const prefix = serviceActionPrefix(target.service);
     for (const operation of target.contract.operations) {
       const actionName = `${prefix}_${operation.actionName}`;
@@ -241,16 +365,29 @@ export function generateLua(
       }
       seenActionNames.add(actionName);
     }
-    blocks.push(renderActionBlock(target, commandVar, timeoutVar, category));
+    blocks.push(renderActionBlock(target, commandVar, timeoutVar, category, envFn));
   });
 
+  const prelude =
+    moduleOptions !== undefined
+      ? [
+          "local MODULE_DIR = ...",
+          'if type(MODULE_DIR) ~= "string" or MODULE_DIR == "" then error("kamino rex module requires its folder path as argument 1", 0) end',
+        ]
+      : [];
+
   const header = [
+    ...prelude,
     "-- Generated by @hackerpug-ai/action-network-client-generator. Do not edit by hand.",
     `-- Targets: ${targets.length}.`,
     "",
     ...varLines,
     "",
-    RUN_ACTION_HELPER,
+    moduleOptions === undefined
+      ? RUN_ACTION_HELPER
+      : forwarding
+        ? MODULE_FORWARD_RUN_ACTION_HELPER
+        : MODULE_RUN_ACTION_HELPER,
   ].join("\n");
 
   return `${header}\n\n${blocks.join("\n\n")}\n`;

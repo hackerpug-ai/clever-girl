@@ -11,7 +11,7 @@
     },
     "packages/action-network-client-generator": {
       "name": "@hackerpug-ai/action-network-client-generator",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "action-network-client-generator": "./src/cli.ts",
       },
