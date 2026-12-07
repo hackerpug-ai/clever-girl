@@ -1,9 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { watch } from "node:fs";
 import { chmod, lstat, mkdir, readdir, rename, symlink, utimes } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { createGenerator } from "../src/engine.ts";
 import { openRpcToCliModel, parseOpenRpcJson } from "../src/index.ts";
+import {
+  MODULE_PROTOCOL_VERSION,
+  parseModuleRequest,
+  parseModuleResponse,
+} from "../src/module-protocol.ts";
 import {
   cleanupTempDir,
   FIXTURE_CLI_PATH,
@@ -1583,36 +1588,58 @@ test("characterization: refuses outputs overlapping a module openrpc_path or wat
   const p = await project();
   const guard = await writeGuardHook(p.dir);
   const generator = createGenerator();
-  const originalDoc = await Bun.file(p.document).text();
-  const moduleDep = join(p.dir, "module-dep.txt");
-  await Bun.write(moduleDep, "-- keep module dep\n");
+  const moduleDir = join(REPO_ROOT, "packages/action-network-client-generator");
+  const sourcePath = join(p.dir, "identity.openapi.json");
+  const originalSource = await Bun.file(
+    join(moduleDir, "test/fixtures/identity.openapi.json"),
+  ).text();
+  await Bun.write(sourcePath, originalSource);
 
-  const moduleScript = join(p.dir, "overlap-module.ts");
-  await Bun.write(
-    moduleScript,
-    `const request = JSON.parse(await Bun.stdin.text());
-await Bun.write(Bun.stdout, JSON.stringify({
-  protocol: request.protocol,
-  drifted_files: [],
-  services: [{
-    service_id: "identity",
-    command: "./fixture",
-    argv_prefix: [],
-    openrpc_path: "client/doc.json",
-    env_ref_groups: [],
-    watch_paths: ["module-dep.txt"],
-  }],
-}) + "\\n");
-`,
-  );
-
-  const moduleInput = `[inputs.mod]
+  const moduleCli = join(moduleDir, "src/cli.ts");
+  const moduleInput = `[inputs.network]
 loader = "module"
-command = ${q([process.execPath, moduleScript])}
+command = ${q([process.execPath, moduleCli, "module-run"])}
+[inputs.network.module_config]
+target = "./network"
+url = { env = "LOCAL_FIXTURE_URL" }
+[inputs.network.module_config.services.identity]
+source = { kind = "openapi", path = "identity.openapi.json" }
 `;
+  const parsedInput = Bun.TOML.parse(moduleInput) as {
+    inputs: { network: { module_config: Record<string, unknown> } };
+  };
+  const initialRequest = parseModuleRequest({
+    protocol: MODULE_PROTOCOL_VERSION,
+    mode: "generate",
+    input_id: "network",
+    config_dir: p.dir,
+    release: false,
+    module_config: parsedInput.inputs.network.module_config,
+  });
+  const initialRun = await runCmd([process.execPath, "--no-env-file", moduleCli, "module-run"], {
+    cwd: p.dir,
+    env: {},
+    stdinText: `${JSON.stringify(initialRequest)}\n`,
+  });
+  expect(initialRun.exitCode).toBe(0);
+  expect(initialRun.stderr).toBe("");
+  const moduleResponse = parseModuleResponse(JSON.parse(initialRun.stdout));
+  expect(moduleResponse.drifted_files).toEqual([]);
+  expect(moduleResponse.services).toHaveLength(1);
+  const [service] = moduleResponse.services;
+  if (!service) throw new Error("Expected network module to return one service");
+
+  const openrpcPath = resolve(p.dir, service.openrpc_path);
+  const watchedPaths = service.watch_paths.map((item) => resolve(p.dir, item));
+  expect(openrpcPath).toBe(join(p.dir, "network/identity.openrpc.json"));
+  expect(watchedPaths).toEqual([sourcePath]);
+  const [watchedSourcePath] = watchedPaths;
+  if (!watchedSourcePath) throw new Error("Expected network module to report source watch_path");
+  const emittedDoc = await Bun.file(openrpcPath).text();
+
   for (const [target, expectedPath, preservedText] of [
-    ["client/doc.json", p.document, originalDoc],
-    ["module-dep.txt", moduleDep, "-- keep module dep\n"],
+    [relative(p.dir, openrpcPath), openrpcPath, emittedDoc],
+    [relative(p.dir, watchedSourcePath), watchedSourcePath, originalSource],
   ] as const) {
     await Bun.write(
       p.config,
@@ -1627,7 +1654,7 @@ command = ${q([process.execPath, moduleScript])}
       expect(await Bun.file(expectedPath).text()).toBe(preservedText);
     }
   }
-});
+}, 30000);
 
 test.skipIf(luaToolSkip(justTool))(
   "characterization: refuses output overlapping implicit justfile for just loader",
