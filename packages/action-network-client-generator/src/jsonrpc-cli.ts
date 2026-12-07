@@ -1887,7 +1887,13 @@ export async function handleJsonRpcRequest(
     }
 
     let resultValue: unknown;
-    if (methodDef["x-http"].protocol === "rest" && status === 204) {
+    // REST 204 and any zero-byte 2xx body whose advertised result schema accepts null map to null.
+    if (
+      methodDef["x-http"].protocol === "rest" &&
+      (status === 204 ||
+        (bodyRead.bytes.length === 0 &&
+          validateDraft07Value(null, methodDef.result.schema, defs, "result", [])))
+    ) {
       resultValue = null;
     } else {
       let parsedBody: unknown;

@@ -223,9 +223,15 @@ export async function watchGenerator(
       await syncWatchers();
     }
     const affected = new Set(changed.flatMap((path) => [...(dependencies.get(path) ?? [])]));
-    report(
-      (await consumingRun(all || !current ? {} : { affected, cache: current.loaded })).summary,
-    );
+    try {
+      report(
+        (await consumingRun(all || !current ? {} : { affected, cache: current.loaded })).summary,
+      );
+    } catch (error) {
+      // Drop the cached models so subsequent runs cannot rewrite outputs from stale state.
+      current = undefined;
+      throw error;
+    }
   }
 
   try {

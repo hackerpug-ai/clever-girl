@@ -1769,8 +1769,12 @@ function translateOpenApiDocument(
           : [];
         const hasBodyPropClash =
           canFlatten && propNames.some((propName) => seenNonBodyLocations.has(propName));
+        // Emitted CLI treats a lone "body" (or "input" for tRPC) parameter as the whole payload.
+        const collidesWithWholePayload =
+          propNames.length === 1 &&
+          (propNames[0] === "body" || (protocol === "trpc" && propNames[0] === "input"));
 
-        if (canFlatten && !hasBodyPropClash) {
+        if (canFlatten && !hasBodyPropClash && !collidesWithWholePayload) {
           const props = convertedBody.properties as Record<string, unknown>;
           const requiredSet = new Set(
             Array.isArray(convertedBody.required)
@@ -2025,9 +2029,16 @@ function translateTrpcRouter(
       }
 
       const convertedInput = convertRootSchema(rawInputJson, registry, proc.name, "input", false);
-      if (isPlainFlattenableObject(convertedInput)) {
+      const canFlatten = isPlainFlattenableObject(convertedInput);
+      const propNames = canFlatten
+        ? Object.keys(convertedInput.properties as Record<string, unknown>)
+        : [];
+      // Emitted CLI treats a lone "input" (and "body" for tRPC mutations) as the whole input.
+      const collidesWithWholePayload =
+        propNames.length === 1 &&
+        (propNames[0] === "input" || (isMutation && propNames[0] === "body"));
+      if (canFlatten && !collidesWithWholePayload) {
         const props = convertedInput.properties as Record<string, unknown>;
-        const propNames = Object.keys(props);
         const requiredSet = new Set(
           Array.isArray(convertedInput.required)
             ? convertedInput.required.filter((item): item is string => typeof item === "string")
@@ -2253,6 +2264,396 @@ function parseOpenApiText(text: string, format: "json" | "yaml" | "auto"): Recor
   return parsed;
 }
 
+// ponytail: second copy of packages/rex-codegen/src/openrpc.ts lines 889-1112 (ceiling: two copies);
+// upgrade path is extracting these RE2 pattern rules into a shared package once cross-package deps are added.
+const RE2_MAX_REPEAT = 1000;
+const RE2_MAX_PATTERN_LENGTH = 1000;
+const RE2_NAMED_GROUP_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Exact intersection of Unicode `\p{...}` / `\P{...}` class names accepted by both
+ * Go RE2 (`regexp/syntax`, used by `openrpc-linter validate`) and JS `RegExp(..., "u")`.
+ */
+const RE2_JS_UNICODE_CATEGORIES = new Set<string>([
+  "Any",
+  "C",
+  "Cc",
+  "Cf",
+  "Co",
+  "Cs",
+  "L",
+  "Ll",
+  "Lm",
+  "Lo",
+  "Lt",
+  "Lu",
+  "M",
+  "Mc",
+  "Me",
+  "Mn",
+  "N",
+  "Nd",
+  "Nl",
+  "No",
+  "P",
+  "Pc",
+  "Pd",
+  "Pe",
+  "Pf",
+  "Pi",
+  "Po",
+  "Ps",
+  "S",
+  "Sc",
+  "Sk",
+  "Sm",
+  "So",
+  "Z",
+  "Zl",
+  "Zp",
+  "Zs",
+]);
+
+type EmittedPatternIssue = {
+  readonly pointer: string;
+  readonly code: string;
+  readonly message: string;
+};
+
+function validateDraft07Pattern(
+  pattern: string,
+  pointer: string,
+  issues: EmittedPatternIssue[],
+): void {
+  try {
+    new RegExp(pattern, "u");
+  } catch (error) {
+    issues.push({
+      pointer,
+      code: "invalid_schema_pattern",
+      message: `Invalid regular expression "${pattern}": ${error instanceof Error ? error.message : String(error)}`,
+    });
+    return;
+  }
+
+  if (pattern.length > RE2_MAX_PATTERN_LENGTH) {
+    issues.push({
+      pointer,
+      code: "invalid_schema_pattern",
+      message: `Pattern length ${pattern.length} exceeds maximum of ${RE2_MAX_PATTERN_LENGTH} UTF-16 code units`,
+    });
+    return;
+  }
+
+  let inCharClass = false;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (next === undefined) {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Trailing escape in regular expression "${pattern}"`,
+        });
+        return;
+      }
+      if ((next === "p" || next === "P") && pattern[i + 2] === "{") {
+        const closeBrace = pattern.indexOf("}", i + 3);
+        const propName = closeBrace > i + 3 ? pattern.slice(i + 3, closeBrace) : "";
+        if (!RE2_JS_UNICODE_CATEGORIES.has(propName)) {
+          issues.push({
+            pointer,
+            code: "invalid_schema_pattern",
+            message: `Unicode property escape "\\${next}{${propName}}" in pattern "${pattern}" is not supported by RE2`,
+          });
+          return;
+        }
+        i = closeBrace;
+        continue;
+      }
+      if (inCharClass && next === "b") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Backspace escape "\\b" inside character class in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      if (!inCharClass && next >= "1" && next <= "9") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Backreference "\\${next}" in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      if (!inCharClass && next === "k" && pattern[i + 2] === "<") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Named backreference "\\k<...>" in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      if (next === "u" || next === "c") {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Escape sequence "\\${next}" in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (inCharClass) {
+      if (ch === "]") {
+        inCharClass = false;
+      }
+      continue;
+    }
+
+    if (ch === "[") {
+      if (pattern[i + 1] === "]" || (pattern[i + 1] === "^" && pattern[i + 2] === "]")) {
+        issues.push({
+          pointer,
+          code: "invalid_schema_pattern",
+          message: `Empty character class in pattern "${pattern}" is not supported by RE2`,
+        });
+        return;
+      }
+      inCharClass = true;
+      continue;
+    }
+
+    if (ch === "(") {
+      if (pattern[i + 1] === "?") {
+        const third = pattern[i + 2];
+        if (third === "=" || third === "!") {
+          issues.push({
+            pointer,
+            code: "invalid_schema_pattern",
+            message: `Lookahead "(?${third}...)" in pattern "${pattern}" is not supported by RE2`,
+          });
+          return;
+        }
+        if (third === "<") {
+          if (pattern[i + 3] === "=" || pattern[i + 3] === "!") {
+            issues.push({
+              pointer,
+              code: "invalid_schema_pattern",
+              message: `Lookbehind "(?<${pattern[i + 3]}...)" in pattern "${pattern}" is not supported by RE2`,
+            });
+            return;
+          }
+          const closeAngle = pattern.indexOf(">", i + 3);
+          const groupName = closeAngle > i + 3 ? pattern.slice(i + 3, closeAngle) : "";
+          if (!RE2_NAMED_GROUP_PATTERN.test(groupName)) {
+            issues.push({
+              pointer,
+              code: "invalid_schema_pattern",
+              message: `Named capture group "(?<${groupName}>...)" in pattern "${pattern}" is not supported by RE2`,
+            });
+            return;
+          }
+          i = closeAngle;
+          continue;
+        }
+        const colonIdx = pattern.indexOf(":", i + 2);
+        if (colonIdx >= 0) {
+          i = colonIdx;
+        }
+        continue;
+      }
+      continue;
+    }
+
+    if (ch === "{") {
+      const closeBrace = pattern.indexOf("}", i + 1);
+      if (closeBrace > i + 1) {
+        const body = pattern.slice(i + 1, closeBrace);
+        const repMatch = /^(\d+)(?:,(\d*))?$/.exec(body);
+        if (repMatch !== null) {
+          const min = Number.parseInt(repMatch[1] ?? "0", 10);
+          const hasComma = repMatch[2] !== undefined;
+          const max =
+            hasComma && (repMatch[2]?.length ?? 0) > 0
+              ? Number.parseInt(repMatch[2] ?? "0", 10)
+              : undefined;
+          if (
+            !Number.isSafeInteger(min) ||
+            min > RE2_MAX_REPEAT ||
+            (max !== undefined && (!Number.isSafeInteger(max) || max > RE2_MAX_REPEAT))
+          ) {
+            issues.push({
+              pointer,
+              code: "invalid_schema_pattern",
+              message: `Repeat count "{${body}}" in pattern "${pattern}" exceeds RE2 maximum of ${RE2_MAX_REPEAT}`,
+            });
+            return;
+          }
+        }
+        i = closeBrace;
+      }
+    }
+  }
+}
+
+function appendPointer(pointer: string, segment: string | number): string {
+  return `${pointer}/${escapePointerSegment(String(segment))}`;
+}
+
+function assertSupportedPattern(pattern: unknown, pointer: string): void {
+  if (typeof pattern !== "string") {
+    const safePointer = sanitizeSourceExcerpt(pointer, 256);
+    throw new OpenRpcTranslationError(
+      "unsupported_schema_pattern",
+      `Unsupported schema pattern at ${safePointer}: ${sanitizeSourceExcerpt("pattern must be a string", 160)}`,
+      { pointer },
+    );
+  }
+  const issues: EmittedPatternIssue[] = [];
+  validateDraft07Pattern(pattern, pointer, issues);
+  const first = issues[0];
+  if (first !== undefined) {
+    const safePointer = sanitizeSourceExcerpt(first.pointer, 256);
+    const safeReason = sanitizeSourceExcerpt(first.message, 160);
+    throw new OpenRpcTranslationError(
+      "unsupported_schema_pattern",
+      `Unsupported schema pattern at ${safePointer}: ${safeReason}`,
+      { pointer: first.pointer },
+    );
+  }
+}
+
+function validateEmittedSchema(schema: unknown, pointer: string): void {
+  if (typeof schema === "boolean" || !isPlainObject(schema)) return;
+  if (Object.hasOwn(schema, "$ref")) return;
+
+  if (Object.hasOwn(schema, "pattern")) {
+    assertSupportedPattern(schema.pattern, appendPointer(pointer, "pattern"));
+  }
+
+  if (Object.hasOwn(schema, "enum")) {
+    const en = schema.enum;
+    const enumPtr = appendPointer(pointer, "enum");
+    if (!Array.isArray(en) || en.length === 0) {
+      const safePointer = sanitizeSourceExcerpt(enumPtr, 256);
+      throw new OpenRpcTranslationError(
+        "unsupported_schema_enum",
+        `Unsupported schema enum at ${safePointer}: ${sanitizeSourceExcerpt("enum must be a non-empty array", 160)}`,
+        { pointer: enumPtr },
+      );
+    }
+    const seenEnum = new Set<string>();
+    for (const item of en) {
+      const key = canonicalJsonKey(item);
+      if (seenEnum.has(key)) {
+        const safePointer = sanitizeSourceExcerpt(enumPtr, 256);
+        throw new OpenRpcTranslationError(
+          "unsupported_schema_enum",
+          `Unsupported schema enum at ${safePointer}: ${sanitizeSourceExcerpt("enum entries must be unique", 160)}`,
+          { pointer: enumPtr },
+        );
+      }
+      seenEnum.add(key);
+    }
+  }
+
+  for (const mapKeyword of ["properties", "patternProperties"] as const) {
+    if (!Object.hasOwn(schema, mapKeyword)) continue;
+    const mapVal = schema[mapKeyword];
+    if (!isPlainObject(mapVal)) continue;
+    const mapPtr = appendPointer(pointer, mapKeyword);
+    for (const propName of Object.keys(mapVal)) {
+      const propPtr = appendPointer(mapPtr, propName);
+      if (mapKeyword === "patternProperties") {
+        assertSupportedPattern(propName, propPtr);
+      }
+      validateEmittedSchema(mapVal[propName], propPtr);
+    }
+  }
+
+  if (Object.hasOwn(schema, "additionalProperties")) {
+    validateEmittedSchema(
+      schema.additionalProperties,
+      appendPointer(pointer, "additionalProperties"),
+    );
+  }
+
+  if (Object.hasOwn(schema, "items")) {
+    const itemsVal = schema.items;
+    const itemsPtr = appendPointer(pointer, "items");
+    if (Array.isArray(itemsVal)) {
+      for (let i = 0; i < itemsVal.length; i += 1) {
+        validateEmittedSchema(itemsVal[i], appendPointer(itemsPtr, i));
+      }
+    } else {
+      validateEmittedSchema(itemsVal, itemsPtr);
+    }
+  }
+
+  if (Object.hasOwn(schema, "additionalItems")) {
+    validateEmittedSchema(schema.additionalItems, appendPointer(pointer, "additionalItems"));
+  }
+
+  for (const singleSubschema of [
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+  ] as const) {
+    if (!Object.hasOwn(schema, singleSubschema)) continue;
+    validateEmittedSchema(schema[singleSubschema], appendPointer(pointer, singleSubschema));
+  }
+
+  for (const listKeyword of ["allOf", "anyOf", "oneOf"] as const) {
+    if (!Object.hasOwn(schema, listKeyword)) continue;
+    const listVal = schema[listKeyword];
+    if (!Array.isArray(listVal)) continue;
+    const listPtr = appendPointer(pointer, listKeyword);
+    for (let i = 0; i < listVal.length; i += 1) {
+      validateEmittedSchema(listVal[i], appendPointer(listPtr, i));
+    }
+  }
+
+  if (Object.hasOwn(schema, "dependencies")) {
+    const deps = schema.dependencies;
+    if (isPlainObject(deps)) {
+      const depsPtr = appendPointer(pointer, "dependencies");
+      for (const depKey of Object.keys(deps)) {
+        const depVal = deps[depKey];
+        if (!Array.isArray(depVal)) {
+          validateEmittedSchema(depVal, appendPointer(depsPtr, depKey));
+        }
+      }
+    }
+  }
+}
+
+function validateEmittedDocumentSchemas(doc: OpenRpcDocument): void {
+  for (let m = 0; m < doc.methods.length; m += 1) {
+    const method = doc.methods[m];
+    if (method === undefined) continue;
+    for (let i = 0; i < method.params.length; i += 1) {
+      const param = method.params[i];
+      if (param === undefined) continue;
+      validateEmittedSchema(param.schema, `/methods/${m}/params/${i}/schema`);
+    }
+    validateEmittedSchema(method.result.schema, `/methods/${m}/result/schema`);
+  }
+  const schemas = doc.components?.schemas;
+  if (schemas !== undefined) {
+    for (const name of Object.keys(schemas)) {
+      validateEmittedSchema(schemas[name], appendPointer("/components/schemas", name));
+    }
+  }
+}
+
 /**
  * Translates an OpenAPI document/text/Hono app or a tRPC v11 router into a deterministic
  * OpenRPC 1.4.1 document with Draft-07 schemas.
@@ -2261,12 +2662,15 @@ export function emitOpenRpc(
   source: EmitOpenRpcSource,
   options: EmitOpenRpcOptions = {},
 ): EmitOpenRpcResult {
+  let result: EmitOpenRpcResult;
   switch (source.kind) {
     case "openapi":
-      return translateOpenApiDocument(source.document, source.info, options);
+      result = translateOpenApiDocument(source.document, source.info, options);
+      break;
     case "openapi-text": {
       const doc = parseOpenApiText(source.text, source.format ?? "auto");
-      return translateOpenApiDocument(doc, source.info, options);
+      result = translateOpenApiDocument(doc, source.info, options);
+      break;
     }
     case "openapi-app": {
       if (typeof source.app?.getOpenAPIDocument !== "function") {
@@ -2288,7 +2692,8 @@ export function emitOpenRpc(
           "getOpenAPIDocument() did not return an object",
         );
       }
-      return translateOpenApiDocument(rawDoc, source.info, options);
+      result = translateOpenApiDocument(rawDoc, source.info, options);
+      break;
     }
     case "trpc":
       if (options.trpcOpenApi === true) {
@@ -2297,8 +2702,11 @@ export function emitOpenRpc(
           "Option trpcOpenApi is only valid for OpenAPI sources, not tRPC routers",
         );
       }
-      return translateTrpcRouter(source.router, source.info, options);
+      result = translateTrpcRouter(source.router, source.info, options);
+      break;
   }
+  validateEmittedDocumentSchemas(result.document);
+  return result;
 }
 
 /**
