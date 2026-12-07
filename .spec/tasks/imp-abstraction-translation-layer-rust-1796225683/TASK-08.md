@@ -458,3 +458,23 @@ Authorized by ask-45 (kind revise, split or refine), from the attempts_due decis
 **Not changed.** The objective. AC-1, AC-3 and AC-4: their text, verify commands and scenarios. AC-2's verify command and `verification_service`. The walkthrough caps: 15,000 ms per block and 210,000 ms overall. The write_allowed paths and `> Files:`. `> Depends on:`. The AGENT line. The reproduction fixture. No assertion is lowered: the AC-2 case keeps its 42 `expect()` calls and gains one.
 
 **In flight.** TASK-16 (merge of local main into the trunk) touches none of this task's files. Either may land first. Whichever lands second gets the trunk merged in before its review.
+
+## Handoff
+
+```json
+{
+  "task": "TASK-08",
+  "commit_sha": "dff492f275f2472d63ea518641994b55cdd78107",
+  "done": "Completed TASK-08 on clean candidate dff492f275f2472d63ea518641994b55cdd78107 (carrying all 7 write_allowed files including the 19-line WALKTHROUGH_COMMANDS byte-exact literal pin and pinned walkthrough invocations assertion in packages/rex-codegen/test/docs.test.ts, merged with trunk d571b55 including TASK-17's --watch fix). Verified F-TASK-08-4 reproduces on 4456ae1 (implementer-cycle-5/red/canned-batch-4456ae1.log), proved all 13 throwaway canned-reply negative controls fail before spawning any walkthrough block on dff492f275f2472d63ea518641994b55cdd78107 (implementer-cycle-6/dff492f/controls/canned-block-01.log through canned-block-13.log), and captured fresh exact-candidate GREEN receipts on dff492f275f2472d63ea518641994b55cdd78107 for AC-1 (2 expect() calls), AC-2 (43 expect() calls, 21/21 Python CLI conformance probes), AC-3 (28 expect() calls), and the full AC-4 verification chain (bun install, docs.test.ts -t AC-4 with 61 expect() calls, Biome lint across 75 files, both package typechecks, openrpc-linter validate, bun run test with 91/91 network and 87/87 rex-codegen tests, scripts/check-workflows.sh with 10/10 ok, and REQUIRE_REX=1 REQUIRE_HOME_ONE=1 bun test with 178 pass, 0 fail, 0 skip, and 7027 expect() calls across 15 files).",
+  "deviations": [],
+  "concerns": [],
+  "findings": [
+    "implementer-cycle-5/red/canned-batch-4456ae1.log reproduced F-TASK-08-4 on a throwaway git archive export of 4456ae16bb7c0fbdbd7de4777866b9c94722a4fb, exiting 0 with 42 expect() calls and zero Python invocations for the empty-batch block.",
+    "All 13 canned-reply negative controls on a throwaway git archive export of dff492f275f2472d63ea518641994b55cdd78107 (implementer-cycle-6/dff492f/controls/canned-block-01.log through canned-block-13.log) exited 1 with zero '$ ' block lines: blocks 01-12 failed at packages/rex-codegen/test/docs.test.ts:67 (pinned walkthrough invocations) and block 13 failed at packages/rex-codegen/test/docs.test.ts:61 (documented conformance command).",
+    "On clean post-TASK-17 candidate dff492f275f2472d63ea518641994b55cdd78107, implementer-cycle-6/dff492f/green/ac-4.log exited 0 with 0 failures and 0 skips across all 8 steps: bun install (lines 5-7), docs.test.ts -t AC-4 (61 expect() calls, lines 8-18), Biome lint across 75 files (lines 19-20), both package typechecks (lines 21-23), openrpc-linter validate (lines 24-25), bun run test (91/91 network tests at line 353 and 87/87 rex-codegen tests at lines 789-793 including all TASK-17 watch tests and pinned Home One Identity exit=0 elapsed_ms=486375 at line 700), bash scripts/check-workflows.sh (10/10 ok, lines 794-803), and REQUIRE_REX=1 REQUIRE_HOME_ONE=1 bun test (178 pass, 0 fail, 0 skip, 7027 expect() calls across 15 files in 885.88 s, lines 1559-1563).",
+    "The earlier pre-TASK-17 cycle-6 attempt on 06cd9e0326a874590717f90d9953c03a18413cec (implementer-cycle-6/ac-4-attempt-1-failed.log) failed only on an outside-scope 30 s lsof SIGKILL timeout inside pinned Home One apps/identity/test/enroll-cli.test.ts:544-551 under host load 19.24 (implementer-cycle-6/host-observation-post-ac4.log); under quieter load on dff492f275f2472d63ea518641994b55cdd78107 (implementer-cycle-6/dff492f/host-observation-pre-ac4.log, load average 7.58), both Home One Identity runs passed cleanly (elapsed_ms=486375 and elapsed_ms=486329)."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
