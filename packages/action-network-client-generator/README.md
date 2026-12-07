@@ -274,4 +274,5 @@ action-network-client-generator module-run
   flags, and every refusal code.
 - [docs/interfaces.md](docs/interfaces.md): tRPC and OpenAPI request shapes, naming, and limits.
 - [Repository README](../../README.md): the other packages and the repository layout.
-- [CONTRIBUTING.md](../../CONTRIBUTING.md): how to add a package and the checks to run.
+- [CONTRIBUTING.md](../../CONTRIBUTING.md): the repository layout, toolchain, checks to run, and
+  how to extend the generator.
