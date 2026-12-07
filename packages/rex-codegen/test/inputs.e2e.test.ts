@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, lstat } from "node:fs/promises";
+import { chmod, lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { readGeneratorConfig } from "../src/config.ts";
 import { parseJustDump } from "../src/loaders/just.ts";
@@ -673,3 +673,20 @@ test("AC-4 checks generated Python CLI conformance, drift, and persistent state"
   expect((await lstat(bin)).mode & 0o777).toBe(0o644);
   console.log("Python module check reported both content and mode drift and left both intact");
 }, 30000);
+
+test("readTool resolves a bare command name on PATH while the tool runs with no environment", async () => {
+  const dir = await makeShortTempDir("cg-bare-");
+  dirs.push(dir);
+  const bin = join(dir, "bin");
+  await mkdir(bin);
+  const tool = join(bin, "cg-bare-tool");
+  await Bun.write(tool, "#!/bin/sh\nprintf '%s' \"$1\"\n");
+  await chmod(tool, 0o755);
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved ?? ""}`;
+  try {
+    expect(await readTool(["cg-bare-tool", "hello"], dir, 10_000)).toBe("hello");
+  } finally {
+    process.env.PATH = saved;
+  }
+});

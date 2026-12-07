@@ -275,7 +275,9 @@ export async function readTool(
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
   const options = {
     cwd,
-    env: {},
+    // The tool runs with no inheritable environment (no credentials); PATH alone is
+    // passed so the documented bare `command = "just"` still resolves.
+    env: { PATH: process.env.PATH ?? "" },
     stdout: "pipe" as const,
     stderr: "ignore" as const,
     signal,
