@@ -20,6 +20,7 @@ import {
   type OpenRpcDocument,
   type OpenRpcInfoInput,
 } from "./openrpc-emitter.ts";
+import { isPlainObject } from "./shared.ts";
 
 /**
  * Network ActionModule implementing the `clever-girl-module/v1` protocol.
@@ -128,10 +129,6 @@ export type NormalizedNetworkModuleConfig = {
   readonly user_agent: string;
   readonly services: readonly NormalizedNetworkServiceConfig[];
 };
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function hasPathTraversalSegment(value: string): boolean {
   return value.split(/[/\\]/).includes("..");

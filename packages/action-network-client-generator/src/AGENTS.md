@@ -12,8 +12,12 @@ Package layout and project rules: [docs/code-quality/profile.md](../../../docs/c
 - `client.ts` (`toInputJsonSchema` for `fromLua` empty-table repair) and `openapi.ts`
   (`prepareSchema` for OpenAPI 3.x documents) have different semantics and keep their own calls.
 - **`shared.ts`** owns small pure helpers shared across `src/` modules: `isPlainObject`
-  (used by `config.ts`, `client.ts`, `openapi.ts`, and `from-lua.ts`) and `formatFieldPath`
+  (used by `config.ts`, `client.ts`, `openapi.ts`, `from-lua.ts`, `network-module.ts`,
+  `openrpc-emitter.ts`, and `trpc-openapi.ts`) and `formatFieldPath`
   (shared by config refusals in `config.ts` and validation issues in `client.ts`).
+- `jsonrpc-cli.ts` keeps its own private `isPlainObject` on purpose: `network-module.ts`
+  inlines `jsonrpc-cli.ts` verbatim into emitted standalone CLIs (`runtime_import: "inline"`),
+  so `jsonrpc-cli.ts` imports only `node:*` built-ins and never `./shared.ts`.
 - **`destination-url.ts`** owns destination URL parsing, canonicalization, size cap, and loopback transport rules (split from `config.ts`).
 - **`client-transport.ts`** owns HTTP `fetch`, timeout, redirect refusal, bounded reply reading, and lost-reply classification (split from `client.ts`).
 - **`rex-action-name.ts`** owns Rex action-name normalization (`actionNameSegment`, `MAX_ACTION_SEGMENT_LENGTH`) and pattern validation (`isRexActionName`) for both readers (`trpc.ts`, `openapi.ts`), `lua-generator.ts`, and `rex-module.ts` (its module action-name check); `trpc.ts` re-exports `actionNameSegment` for `./trpc` and `index.ts` without owning the rule.
@@ -33,13 +37,16 @@ Package layout and project rules: [docs/code-quality/profile.md](../../../docs/c
   and `cd packages/action-network-client-generator && bun test test/builder.characterization.test.ts test/openapi-fixture.test.ts`.
 - **One home for shared plain-object and field-path helpers.** Refuse a private copy of
   `isPlainObject`, `formatFieldPath`, or `formatIssuePath` anywhere in
-  `packages/action-network-client-generator/src/` outside `shared.ts`. Why: config refusals and
+  `packages/action-network-client-generator/src/` outside `shared.ts` (the sole intentional
+  exception is `jsonrpc-cli.ts`, which `network-module.ts` inlines verbatim into standalone
+  emitted CLIs and therefore imports only `node:*` built-ins). Why: config refusals and
   client validation issues share the field-path format (project rule P-1 in
-  `docs/code-quality/profile.md`), and four modules rely on the same plain-object guard; keeping
-  one home prevents copies from drifting apart when either rule changes. Check:
+  `docs/code-quality/profile.md`), and seven `src/` modules rely on the same plain-object guard;
+  keeping one home prevents copies from drifting apart when either rule changes. Check:
   `rg -n "function (isPlainObject|formatFieldPath|formatIssuePath)\b" packages/action-network-client-generator/src/`
-  (expect matches only in `packages/action-network-client-generator/src/shared.ts`) and
-  `cd packages/action-network-client-generator && bun test test/from-lua.characterization.test.ts test/openapi-reader.characterization.test.ts test/client-replies.characterization.test.ts test/config-validation.characterization.test.ts`.
+  (expect matches only in `packages/action-network-client-generator/src/shared.ts` and
+  `packages/action-network-client-generator/src/jsonrpc-cli.ts`) and
+  `cd packages/action-network-client-generator && bun test test/from-lua.characterization.test.ts test/openapi-reader.characterization.test.ts test/client-replies.characterization.test.ts test/config-validation.characterization.test.ts test/network-module.test.ts test/openrpc-emitter.test.ts`.
 - **One home for Rex action-name rules.** Refuse a second copy of `actionNameSegment`,
   `isRexActionName`, or the `/^[a-z0-9]+(?:_[a-z0-9]+)*$/` pattern anywhere in
   `packages/action-network-client-generator/src/` outside `rex-action-name.ts`, or any import of
