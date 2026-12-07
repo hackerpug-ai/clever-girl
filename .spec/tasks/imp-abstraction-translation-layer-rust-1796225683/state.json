@@ -1082,7 +1082,7 @@
           ]
         },
         "FIX-RH-GATE": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "1f5807d49cf3b29faf5bc9e6003b03a4c7c619e8",
           "attempts": [
             {
