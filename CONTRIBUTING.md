@@ -1,89 +1,69 @@
 # Contributing to clever-girl
 
-clever-girl is a Bun workspace of Rex packages. Each package lives under `packages/`, is named under
-the `@hackerpug-ai` scope, and produces actions or supporting code for a Rex action network. The
-existing generator reads a tRPC v11 router (the default) or, as an alternative, an OpenAPI app
-built with `@hono/zod-openapi`.
+## Repository layout
 
-## Add a Rex package
+This is a two-package TypeScript workspace managed by Bun.
 
-1. Create the package directory and its `package.json`.
+| Directory | Responsibility |
+| --- | --- |
+| `packages/rex-codegen` | Load typed interfaces, normalize them, and generate Rex Lua 5.1. |
+| `packages/action-network-client-generator` | Translate OpenAPI and tRPC contracts into OpenRPC and emit the network clients Rex calls. |
 
-   ```sh
-   mkdir -p packages/my-package/src packages/my-package/test
-   ```
+Each workspace has `src/`, `test/`, and `package.json`. Shared lint rules and
+contract fixtures live in `openrpc/`. See [How it works](docs/how-it-works.md)
+for the data flow and [Build a module](docs/building-modules.md) for the protocol.
 
-   Use the existing package as the template: copy `packages/action-network-client-generator/package.json`
-   and `packages/action-network-client-generator/tsconfig.json`, then change `name`, `description`,
-   `exports` and `bin`. Keep the following:
+## Toolchain and prerequisites
 
-   - `"name": "@hackerpug-ai/my-package"`
-   - `"license": "MIT"`
-   - `"type": "module"`
-   - `"scripts": { "typecheck": "tsc --noEmit", "test": "bun test" }`
+Use Bun 1.4.2. The workspace installs Biome 2.6.9, TypeScript 7.0.2, and OpenRPC
+Linter 0.0.30 from the lockfile. Use Python 3 for the counter example and its
+documentation test. The workflow check uses `jq` and Go `yq`.
 
-2. Add the package path to the root `package.json` and to the workspace assertion, then update the
-   lockfile:
+For the live suite, install Rex 1.0.1 and Lua 5.1, mise with usage 7.5.0,
+Just 1.59.0, and Wrangler. Make the local Home One checkout available as described
+by the [live test harness](packages/rex-codegen/test/helpers.ts). The suite uses a
+disposable clone and starts local Workers, D1, R2, and an isolated Rex server.
 
-   ```json
-   "workspaces": ["packages/action-network-client-generator", "packages/my-package"]
-   ```
+## Verification gates
 
-   The repository-layout test in
-   `packages/action-network-client-generator/test/config-security.test.ts` asserts that `workspaces`
-   contains only the generator. Add the new package path to that expectation in the same commit:
+Run these commands from the repository root.
 
-   ```ts
-   expect(rootPkg.workspaces).toEqual([
-     "packages/action-network-client-generator",
-     "packages/my-package",
-   ]);
-   ```
+```sh
+bun install --frozen-lockfile
+bun run lint
+bun run typecheck
+bun run test
+bash scripts/check-workflows.sh
+```
 
-   ```sh
-   bun install
-   ```
+`bun run test` runs each package's suite, including OpenRPC validation and linting,
+the emitted-CLI conformance checks, and the runnable Python walkthrough. When a
+dependency changes, update and commit `bun.lock` before running the frozen install.
 
-   A plain `bun install` records the new workspace in `bun.lock`. Commit `bun.lock` with the
-   package. A frozen install fails when the lockfile does not match the workspace list, so the
-   frozen install is a check for a committed lockfile, not a step that creates one.
+Run the live receipt from the same root with the live tools available.
 
-3. Put implementation in `src/` and tests in `test/*.test.ts`. Export the public surface from
-   `src/index.ts`, and keep modules free of relative imports that leave the package.
+```sh
+REQUIRE_REX=1 REQUIRE_HOME_ONE=1 bun test
+```
 
-4. If the package emits Rex actions, follow the generator's conventions:
+Retain the test summary, the `TIMING` lines for generate and check, and the
+observations from the isolated Rex and local services.
 
-   - tRPC through its fetch adapter is the default interface. OpenAPI through
-     `@hono/zod-openapi` is the alternative.
-   - Lua output is deterministic, is valid Lua 5.1, and uses `\ddd` byte escapes for non-ASCII text.
-   - Actions call a compiled program with the service UUID and the operation name, pass arguments
-     as JSON on stdin, and return the service's reply as text.
-   - Credentials are named by environment variable. Never commit a token, and never bake a literal
-     credential into generated output.
-   - A failed call is an error, never a made-up success. Tests make their tokens at run time and
-     talk to real loopback services.
+## Extend the generator
 
-5. Run the checks from the repository root. The frozen install proves the committed lockfile is
-   current; it never rewrites `bun.lock`.
+- **Loader**. Implement `SpecLoader` in rex-codegen and register it on the registry
+  passed to `createGenerator`. Validate the source format and normalize it to the
+  existing interface model. Test with a real source and executable.
+- **Plugin**. Implement `OutputPlugin` and register it by name. Select it in
+  `generates.plugins`. Return deterministic content and test the combined output.
+- **Module**. Implement `clever-girl-module/v1` in an executable of your choice.
+  Configure it as a `module` input and publish its OpenRPC and discovery contract.
+  Follow the [module checklist](docs/building-modules.md#conformance-checklist).
 
-   ```sh
-   bun install --frozen-lockfile
-   bun run typecheck
-   bun run lint
-   bun run test
-   ```
+## Security and repository invariants
 
-   | Command | What it runs |
-   | --- | --- |
-   | `bun install --frozen-lockfile` | Installs from `bun.lock` without changing it; fails when the lockfile is stale |
-   | `bun run typecheck` | `tsc --noEmit` in every workspace package |
-   | `bun run lint` | `biome check .` with the root `biome.json` |
-   | `bun run test` | `bun test` in every workspace package |
-
-   If the frozen install fails, run `bun install` again and commit the updated `bun.lock`. The test
-   suite compiles Bun programs and starts loopback tRPC and OpenAPI services. It checks generated
-   Lua with `luac` and runs actions through `rex`, so install Lua 5.1 (`luac`) and Rex locally to
-   run the full suite.
-
-6. Commit the package, its tests, `bun.lock` and the root `package.json` change together. Do not
-   commit credentials, generated binaries or anything under `.kb-run-sprint/`.
+Keep service-specific behavior out of the generator and shared network runtime.
+Use config references for credentials and keep secret values out of committed
+contracts, generated artifacts, and diagnostics. Run integration tests with real
+executables and isolated services. Keep temporary output and local credentials
+outside commits.

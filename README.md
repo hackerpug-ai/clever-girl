@@ -14,17 +14,17 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Each package makes Rex, the terminal multiplexer from Superlogical, more capable. The first one
-turns your API into actions that Rex can run.
+Generate Rex actions from typed commands and service contracts.
 
 ## Packages
 
 | Package | What it does |
 | --- | --- |
-| [`@hackerpug-ai/action-network-client-generator`](packages/action-network-client-generator) | Generates a Lua 5.1 file of Rex actions, and the compiled Bun program those actions call. It reads an exported tRPC v11 router (the default) or an OpenAPI app built with `@hono/zod-openapi`. |
+| [`@hackerpug-ai/rex-codegen`](packages/rex-codegen) | Generates deterministic Lua 5.1 actions from OpenRPC contracts, external modules, and typed command interfaces. |
+| [`@hackerpug-ai/action-network-client-generator`](packages/action-network-client-generator) | Translates OpenAPI and tRPC services into OpenRPC and emits executable JSON-RPC network clients. Also provides the legacy standalone generator. |
 
-Start with the [generator README](packages/action-network-client-generator/README.md) to install it
-and run the quickstart.
+See [How it works](docs/how-it-works.md) for the architecture or follow the
+[Python module walkthrough](docs/building-modules.md#minimal-module-walkthrough).
 
 ## Requirements
 
