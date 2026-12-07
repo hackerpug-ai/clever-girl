@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, lstat, mkdir, readdir, symlink } from "node:fs/promises";
+import { watch } from "node:fs";
+import { chmod, lstat, mkdir, readdir, rename, symlink, utimes } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createGenerator } from "../src/engine.ts";
 import { openRpcToCliModel, parseOpenRpcJson } from "../src/index.ts";
@@ -14,6 +15,7 @@ import {
   REX_BIN,
   readCallCount,
   requireRexBin,
+  requireTool,
   runCmd,
   startIsolatedRex,
 } from "./helpers.ts";
@@ -986,8 +988,10 @@ preset = "bundle"
   60000,
 );
 
+const EVENT_DEADLINE_MS = 15_000;
+
 async function waitForEvents(events: readonly unknown[], count: number) {
-  const deadline = performance.now() + 3000;
+  const deadline = performance.now() + EVENT_DEADLINE_MS;
   while (events.length < count && performance.now() < deadline) await Bun.sleep(20);
   expect(events).toHaveLength(count);
 }
@@ -1000,13 +1004,14 @@ test("AC-4 watches only affected inputs under one PID and exits on either signal
     '[generates."actions.lua"]\npreset = "bundle"\n';
   await Bun.write(p.config, config);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    await Bun.write(join(p.dir, "fixture-env.json"), "{}");
     await using child = Bun.spawn(
       [process.execPath, cli, "generate", "--config", p.config, "--watch"],
       {
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 8000,
-        signal: AbortSignal.timeout(8000),
+        timeout: 60_000,
+        signal: AbortSignal.timeout(60_000),
       },
     );
     const events: { inputs: { id: string }[]; pid: number }[] = [];
@@ -1025,8 +1030,11 @@ test("AC-4 watches only affected inputs under one PID and exits on either signal
     await waitForEvents(events, 2);
     expect(events[1]?.inputs.map(({ id }) => id)).toEqual(["file"]);
     expect(await Bun.file(p.discover).text()).toBe(before);
+    await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: 4 }));
+    const reloadStarted = performance.now();
     await Bun.write(p.config, `${config}# reload\n`);
     await waitForEvents(events, 3);
+    expect(performance.now() - reloadStarted).toBeGreaterThanOrEqual(4000);
     expect(events[2]?.inputs.map(({ id }) => id)).toEqual(["file", "live"]);
     const discovered = (await Bun.file(p.discover).text()).trim().split("\n");
     expect(discovered).toHaveLength(before.trim().split("\n").length + 1);
@@ -1041,7 +1049,314 @@ test("AC-4 watches only affected inputs under one PID and exits on either signal
       `RECEIPT filesystem watch PID=${child.pid} edits=${JSON.stringify(events.slice(1).map(({ inputs }) => inputs.map(({ id }) => id)))} fixture-cli=${discovered.at(-1)} ${signal} exit 0`,
     );
   }
-}, 20000);
+}, 130_000);
+
+test("AC-4 reloads only for watched files whose size, mtime or content changed since they were loaded", async () => {
+  const p = await project();
+  const elsewhere = await makeShortTempDir("cg-engine-link-");
+  dirs.push(elsewhere);
+  const target = join(elsewhere, "doc.json");
+  const loaded = await Bun.file(p.document).text();
+  const stamp = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  await Bun.write(target, loaded);
+  await utimes(target, stamp, stamp);
+  const linkedDir = join(p.dir, "linked");
+  await mkdir(linkedDir);
+  const watchedDoc = join(linkedDir, "doc.json");
+  await symlink(target, watchedDoc);
+  // Advance the folder's OS file-event cursor strictly past the symlink creation before spawning
+  // the CLI so no delayed setup event can wake the watcher during the missed-event edit.
+  const flushPath = join(linkedDir, ".flush");
+  let sawFlush = false;
+  const barrier = watch(linkedDir, (_event, name) => {
+    if (name === ".flush") sawFlush = true;
+  });
+  try {
+    const flushDeadline = performance.now() + EVENT_DEADLINE_MS;
+    let attempt = 0;
+    while (!sawFlush && performance.now() < flushDeadline) {
+      await Bun.write(flushPath, String(++attempt));
+      const next = Math.min(performance.now() + 300, flushDeadline);
+      while (!sawFlush && performance.now() < next) await Bun.sleep(20);
+    }
+  } finally {
+    barrier.close();
+  }
+  expect(sawFlush).toBe(true);
+  expect((await lstat(watchedDoc)).isSymbolicLink()).toBe(true);
+  const config =
+    input("file").replace('path = "client/doc.json"', 'path = "linked/doc.json"') +
+    input("live", "openrpc-discover").replace('path = "client/doc.json"', "") +
+    '[generates."actions.lua"]\npreset = "bundle"\n';
+  await Bun.write(p.config, config);
+  await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: 2 }));
+  await utimes(p.config, stamp, stamp);
+  await using child = Bun.spawn(
+    [process.execPath, cli, "generate", "--config", p.config, "--watch"],
+    { stdout: "pipe", stderr: "pipe", timeout: 80_000, signal: AbortSignal.timeout(80_000) },
+  );
+  const events: { inputs: { id: string }[]; pid: number }[] = [];
+  const reading = (async () => {
+    let pending = "";
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) events.push(JSON.parse(line));
+    }
+  })();
+  const stderr = child.stderr.text();
+  const deadline = performance.now() + EVENT_DEADLINE_MS;
+  while (!(await Bun.file(p.discover).exists()) && performance.now() < deadline)
+    await Bun.sleep(20);
+  expect(await Bun.file(p.discover).exists()).toBe(true);
+  expect(events).toHaveLength(0);
+  await Bun.write(p.config, config);
+  await utimes(p.config, stamp, stamp);
+  const contentOnly = `${loaded.slice(0, -1)} `;
+  expect(contentOnly).toHaveLength(loaded.length);
+  await Bun.write(target, contentOnly);
+  await utimes(target, stamp, stamp);
+  await waitForEvents(events, 1);
+  expect(events[0]?.inputs.map(({ id }) => id)).toEqual(["file", "live"]);
+  await waitForEvents(events, 2);
+  expect(events[1]?.inputs.map(({ id }) => id)).toEqual(["file"]);
+  const nextTarget = join(elsewhere, "doc.next.json");
+  await Bun.write(nextTarget, `${contentOnly}\n`);
+  await rename(nextTarget, target);
+  await waitForEvents(events, 3);
+  expect(events[2]?.inputs.map(({ id }) => id)).toEqual(["file"]);
+  await Bun.sleep(3000);
+  expect(events).toHaveLength(3);
+  expect(events.map(({ pid }) => pid)).toEqual([child.pid, child.pid, child.pid]);
+  child.kill("SIGTERM");
+  expect(await child.exited).toBe(0);
+  await reading;
+  expect(await stderr).toBe("");
+  console.log(
+    `RECEIPT watch identity PID=${child.pid} events=${q(events.map(({ inputs }) => inputs.map(({ id }) => id)))} SIGTERM exit 0`,
+  );
+}, 90_000);
+
+test("AC-4 reloads watched base Lua edited during startup", async () => {
+  const p = await project();
+  const baseDir = join(p.dir, "base");
+  await mkdir(baseDir);
+  const baseLua = join(baseDir, "source.lua");
+  const marker = join(p.dir, "edited.marker");
+  const hook = join(p.dir, "edit-base.ts");
+  await Bun.write(
+    baseLua,
+    'return { actions = {{ name = "base_health", title = "Base health", run = function() return "before-hook" end }} }\n',
+  );
+  await Bun.write(
+    hook,
+    `import { rename } from "node:fs/promises";
+if (!(await Bun.file(${q(marker)}).exists())) {
+  const next = ${q(join(baseDir, "replacement.lua"))};
+  await Bun.write(next, 'return { actions = {{ name = "base_health", title = "Base health", run = function() return "after-hook" end }} }\\n');
+  await rename(next, ${q(baseLua)});
+  await Bun.write(${q(marker)}, "done\\n");
+}
+`,
+  );
+  await Bun.write(
+    p.config,
+    `${input("file")}[generates."actions.lua"]
+preset = "bundle"
+preset_config = { base_lua = "base/source.lua" }
+[hooks]
+after_all_write = ${q([process.execPath, hook])}
+`,
+  );
+  await using child = Bun.spawn(
+    [process.execPath, cli, "generate", "--config", p.config, "--watch"],
+    { stdout: "pipe", stderr: "pipe", timeout: 60_000, signal: AbortSignal.timeout(60_000) },
+  );
+  const events: { inputs: { id: string }[]; pid: number }[] = [];
+  const reading = (async () => {
+    let pending = "";
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) events.push(JSON.parse(line));
+    }
+  })();
+  const stderr = child.stderr.text();
+  await waitForEvents(events, 1);
+  expect(await Bun.file(marker).exists()).toBe(true);
+  expect(await Bun.file(baseLua).text()).toContain("after-hook");
+  await waitForEvents(events, 2);
+  expect(events[1]?.inputs.map(({ id }) => id)).toEqual(["file"]);
+  const bundle = await Bun.file(join(p.dir, "actions.lua")).text();
+  expect(bundle).toContain("after-hook");
+  expect(bundle).not.toContain("before-hook");
+  await Bun.sleep(1500);
+  expect(events).toHaveLength(2);
+  expect(events.map(({ pid }) => pid)).toEqual([child.pid, child.pid]);
+  child.kill("SIGTERM");
+  expect(await child.exited).toBe(0);
+  await reading;
+  expect(await stderr).toBe("");
+  console.log(
+    `RECEIPT watch base_lua PID=${child.pid} events=${q(events.map(({ inputs }) => inputs.map(({ id }) => id)))} after-hook=true SIGTERM exit 0`,
+  );
+}, 70_000);
+
+const justTool = Bun.which("just");
+
+async function reloadsAfterFirstRead(
+  kind: "config" | "module" | "justfile",
+  from: string,
+  to: string,
+  mark: string,
+) {
+  const p = await project();
+  const bundle = '[generates."actions.lua"]\npreset = "bundle"\n';
+  const marker = join(p.dir, "edited.marker");
+  const hook = join(p.dir, "edit-once.ts");
+  let id = "file";
+  let file = p.document;
+  let inputs = input("file");
+  if (kind === "module") {
+    id = "counter";
+    file = join(p.dir, "out/counter.openrpc.json");
+    inputs = `[inputs.counter]\nloader = "module"\ncommand = ${q([requireTool("python3"), join(REPO_ROOT, "examples/python-module/module.py")])}\nmodule_config = { target = "out" }\n`;
+  } else if (kind === "justfile") {
+    id = "tasks";
+    file = join(p.dir, "justfile");
+    await Bun.write(file, Bun.file(join(PACKAGE_ROOT, "test/fixtures/justfile")));
+    inputs = `[inputs.tasks]\nloader = "just"\ncommand = ${q(requireTool("just"))}\n`;
+  }
+  // The hook edits the input once, after the startup run has read it.
+  await Bun.write(
+    hook,
+    `import { rename } from "node:fs/promises";
+if (!(await Bun.file(${q(marker)}).exists())) {
+  const text = await Bun.file(${q(file)}).text();
+  if (!text.includes(${q(from)})) process.exit(4);
+  await Bun.write(${q(`${file}.next`)}, text.replaceAll(${q(from)}, ${q(to)}));
+  await rename(${q(`${file}.next`)}, ${q(file)});
+  await Bun.write(${q(marker)}, text);
+}
+`,
+  );
+  await Bun.write(
+    p.config,
+    `${inputs}${bundle}[hooks]\nafter_all_write = ${q([process.execPath, hook])}\n`,
+  );
+  const output = join(p.dir, "actions.lua");
+  await using child = Bun.spawn(
+    [process.execPath, cli, "generate", "--config", p.config, "--watch"],
+    { stdout: "pipe", stderr: "pipe", timeout: 60_000, signal: AbortSignal.timeout(60_000) },
+  );
+  const events: { inputs: { id: string }[]; pid: number }[] = [];
+  const reading = (async () => {
+    let pending = "";
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) events.push(JSON.parse(line));
+    }
+  })();
+  const stderr = child.stderr.text();
+  await waitForEvents(events, 1);
+  const original = await Bun.file(marker).text();
+  const edited = original.replaceAll(from, to);
+  expect(edited).not.toBe(original);
+  expect(await Bun.file(file).text()).toBe(edited);
+  expect(await Bun.file(output).text()).not.toContain(mark);
+  await waitForEvents(events, 2);
+  expect(events[1]?.inputs.map(({ id }) => id)).toEqual([id]);
+  if (kind === "module") {
+    // The rerun module writes its own document back, and the reload reads those bytes.
+    expect(await Bun.file(file).text()).toBe(original);
+    expect(await Bun.file(output).text()).not.toContain(mark);
+  } else {
+    expect(await Bun.file(file).text()).toBe(edited);
+    expect(await Bun.file(output).text()).toContain(mark);
+  }
+  await Bun.sleep(1500);
+  expect(events).toHaveLength(2);
+  expect(events.map(({ pid }) => pid)).toEqual([child.pid, child.pid]);
+  child.kill("SIGTERM");
+  expect(await child.exited).toBe(0);
+  await reading;
+  expect(await stderr).toBe("");
+  console.log(
+    `RECEIPT watch consumed kind=${kind} PID=${child.pid} events=${q(events.map(({ inputs }) => inputs.map(({ id }) => id)))} SIGTERM exit 0`,
+  );
+}
+
+test("AC-4 reloads a watched config input edited after its first read", async () => {
+  await reloadsAfterFirstRead(
+    "config",
+    '"health"',
+    '"checked_after_hook"',
+    "file_checked_after_hook",
+  );
+}, 70_000);
+
+test("AC-4 reloads a watched module input edited after its first read", async () => {
+  await reloadsAfterFirstRead("module", '"counter_get"', '"counter_peek"', "counter_peek");
+}, 70_000);
+
+test.skipIf(luaToolSkip(justTool))(
+  "AC-4 reloads a watched justfile input edited after its first read",
+  async () => {
+    await reloadsAfterFirstRead(
+      "justfile",
+      "show message:",
+      "after_hook message:",
+      "tasks_after_hook",
+    );
+  },
+  70_000,
+);
+
+test("AC-4 reloads nothing for a watched input edited before its first read", async () => {
+  const p = await project();
+  const config =
+    input("early", "openrpc-discover").replace('path = "client/doc.json"', "") +
+    input("file") +
+    '[generates."actions.lua"]\npreset = "bundle"\n';
+  await Bun.write(p.config, config);
+  await Bun.write(join(p.dir, "fixture-env.json"), q({ delay: 2 }));
+  await using child = Bun.spawn(
+    [process.execPath, cli, "generate", "--config", p.config, "--watch"],
+    { stdout: "pipe", stderr: "pipe", timeout: 60_000, signal: AbortSignal.timeout(60_000) },
+  );
+  const events: { inputs: { id: string }[]; pid: number }[] = [];
+  const reading = (async () => {
+    let pending = "";
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) events.push(JSON.parse(line));
+    }
+  })();
+  const stderr = child.stderr.text();
+  const deadline = performance.now() + EVENT_DEADLINE_MS;
+  while (!(await Bun.file(p.discover).exists()) && performance.now() < deadline)
+    await Bun.sleep(20);
+  expect(await Bun.file(p.discover).exists()).toBe(true);
+  expect(events).toHaveLength(0);
+  await Bun.write(
+    p.document,
+    (await Bun.file(p.document).text()).replaceAll('"health"', '"checked_before_read"'),
+  );
+  await waitForEvents(events, 1);
+  expect(events[0]?.inputs.map(({ id }) => id)).toEqual(["early", "file"]);
+  expect(await Bun.file(join(p.dir, "actions.lua")).text()).toContain("file_checked_before_read");
+  await Bun.sleep(3000);
+  expect(events).toHaveLength(1);
+  child.kill("SIGTERM");
+  expect(await child.exited).toBe(0);
+  await reading;
+  expect(await stderr).toBe("");
+  console.log(
+    `RECEIPT watch consumed kind=before_read PID=${child.pid} events=${q(events.map(({ inputs }) => inputs.map(({ id }) => id)))} SIGTERM exit 0`,
+  );
+}, 70_000);
 
 test("AC-5 composes custom plugins and runs ordered argv hooks on written paths", async () => {
   const p = await project();

@@ -656,7 +656,7 @@
           ]
         },
         "TASK-08": {
-          "status": "in_progress",
+          "status": "pending",
           "merge_sha": null,
           "attempts": [
             {
@@ -670,6 +670,30 @@
               "kind": "implementer",
               "ref": "01a248b1-a0db-7f71-a30b-073d0f5b856c",
               "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-06T17:35:03.120609Z",
+              "kind": "review_cycle",
+              "ref": "01a248b1-a0db-7f71-a30b-073d0f5b856c:cycle-1",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-06T18:17:15.679056Z",
+              "kind": "review_cycle",
+              "ref": "01a248b1-a0db-7f71-a30b-073d0f5b856c:cycle-2",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-06T18:32:02.035457Z",
+              "kind": "implementer",
+              "ref": "423ddb28-ec42-4830-9b9e-894355cb0c2f",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-06T23:24:20.922580Z",
+              "kind": "implementer",
+              "ref": "2a0a2d4e-035b-4fe1-9617-ce1f58060408",
+              "by": "sprint_handoff register-implementer"
             }
           ],
           "triage": [
@@ -677,6 +701,20 @@
               "at": "2026-12-06T00:11:47.384377Z",
               "route": "revised",
               "reason": "revise ask ask-40 published at 36cccb8bde36e341106b85e1127f09bcbd6f7f44",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            },
+            {
+              "at": "2026-12-06T18:22:09.557166Z",
+              "route": "contract",
+              "reason": "Since ask-40, attempt 1 (cycles 2-3, e93e46f to 1491850) cleared host-load timeouts and merged TASK-15's Home One pin to pass AC-1 to AC-4, attempt 2 (review cycle 1 -> implementer cycle 4, 4456ae1) fixed BOM stripping (F-TASK-08-1, F-TASK-08-2) and pinned only the final conformance block (F-TASK-08-3), and attempt 3 (review cycle 2) verified those fixed while opening F-TASK-08-4 because replacing the empty-batch block with a canned printf still passes AC-2. Neither world nor test holds and code is closed at attempt 3; the contract is at fault because TASK-08.md AC-2 and its Test Criteria/scenario never state that docs.test.ts must pin every invoking walkthrough block's command independently of its documented output (while ask-40's instructions still freeze AC-1 to AC-3), leaving 11 other program-invoking blocks exposed to the same canned-reply bypass. The smallest contract change is to amend TASK-08.md AC-2 (AC text, Test Criteria row 2, AC-2 scenario must_observe/would_fail_if, and Agent instructions/Coding standards rebased on 4456ae1 with zero lowered assertions) to state once that docs.test.ts pins the real invocation of every walkthrough block that runs a program (plus the setup block wiring examples/python-module/module.py and packages) independently of its documented output so replacing any block with a canned reply fails, and to require a throwaway canned-reply negative control for every invoking block.",
+              "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-06T18:31:36.069845Z",
+              "route": "revised",
+              "reason": "revise ask ask-45 published at 90dc6377ca98bb5afa72e444cee0c8f72bd040cf",
               "by": "sprint_handoff publish-plan",
               "covers": []
             }
@@ -843,7 +881,7 @@
           ]
         },
         "TASK-15": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "6b0064df11d603f85ea6086411b80f0e5d289d2b",
           "attempts": [
             {
@@ -896,6 +934,91 @@
               "at": "2026-12-06T04:34:25.287742Z",
               "route": "revised",
               "reason": "revise ask ask-43 published at fcfdc24c06bb76d01e17fe3c0d47730d2616031c",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ]
+        },
+        "TASK-16": {
+          "status": "pending",
+          "merge_sha": null,
+          "attempts": [
+            {
+              "at": "2026-12-06T18:11:20.744218Z",
+              "kind": "implementer",
+              "ref": "8cd457e7-a2a6-49bf-8729-a353e8b49607",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-06T18:50:19.290110Z",
+              "kind": "implementer",
+              "ref": "41576694-af64-4e0c-9891-f5d53a88fe6d",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-06T23:24:22.246509Z",
+              "kind": "implementer",
+              "ref": "dfaa96a9-8f1c-4e9c-bf00-ea018380c7a4",
+              "by": "sprint_handoff register-implementer"
+            }
+          ],
+          "triage": [
+            {
+              "at": "2026-12-06T18:49:27.350694Z",
+              "route": "revised",
+              "reason": "revise ask ask-46 published at e43cfe00d2a5c53d4c8ae38696b72f2d0bb41ceb",
+              "by": "sprint_handoff publish-plan",
+              "covers": []
+            }
+          ]
+        },
+        "TASK-17": {
+          "status": "landed",
+          "merge_sha": "2898755fa86f78922c0a36a44d2645f9b42ae49f",
+          "attempts": [
+            {
+              "at": "2026-12-06T20:11:24.628454Z",
+              "kind": "implementer",
+              "ref": "12149a8e-e236-4c2a-aed0-999f6637a050",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-06T20:32:04.311364Z",
+              "kind": "review_cycle",
+              "ref": "12149a8e-e236-4c2a-aed0-999f6637a050:cycle-1",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-06T21:02:44.095603Z",
+              "kind": "review_cycle",
+              "ref": "12149a8e-e236-4c2a-aed0-999f6637a050:cycle-2",
+              "by": "sprint_handoff record-review"
+            },
+            {
+              "at": "2026-12-07T00:05:30.657136Z",
+              "kind": "implementer",
+              "ref": "e5d2dbf7-07aa-44bd-94ee-9f9c7ab4a304",
+              "by": "sprint_handoff register-implementer"
+            },
+            {
+              "at": "2026-12-07T00:40:20.335616Z",
+              "kind": "review_cycle",
+              "ref": "e5d2dbf7-07aa-44bd-94ee-9f9c7ab4a304:cycle-3",
+              "by": "sprint_handoff record-review"
+            }
+          ],
+          "triage": [
+            {
+              "at": "2026-12-06T21:10:21.656855Z",
+              "route": "contract",
+              "reason": "Attempt 1 (be36f19) implemented identity checks, startup re-check, 500 ms stamp polling, the verbatim hard-link AC-1 test, and wider AC-2 deadlines in watch.ts and engine.e2e.test.ts, passing AC-2 but failing review cycle 1 on missed startup base_lua edits (F-TASK-17-1) and a hard-link control that passed with polling disabled (F-TASK-17-2, U-TASK-17-1); attempt 2 (84916ca, 65f6e3d) closed those three findings by pre-snapshotting config-declared paths in watch.ts and switching the missed-event step to a pre-drained symlink plus atomic unwatched-target rename (Control B failed 5/5), yet review cycle 2 still rejected it on F-TASK-17-3 (frozen hard-link wording in AC-1) and F-TASK-17-4 (module-returned OpenRPC document edited after engine.ts read it). TASK-17 AC-1 cannot be satisfied as written because its hard-link fixture contradicts its own poll-dependent Control B on macOS APFS/FSEvents, instruction 4b contradicts AC-1's rule that identity is taken no later than the code that reads the file, and recording module-returned OpenRPC identities at consumption time requires modifying packages/rex-codegen/src/engine.ts (and optionally packages/rex-codegen/src/loaders/openrpc.ts), which guardrails.write_allowed forbids and no other task owns. Revise AC-1 (leaving passing AC-2 unchanged) to replace the hard-link write with an event-independent real-filesystem case such as the drained symlink plus atomic unwatched-target rename proved in cycle 2 (without lowering any assertion), state once that every watched input (config-declared, module-returned, base Lua, and justfile) takes its identity from the bytes the run consumed (or immediately before external just reads the file) with one real-CLI regression per kind, drop instruction 4b's post-run exception, and expand guardrails.write_allowed to include packages/rex-codegen/src/engine.ts (and packages/rex-codegen/src/loaders/openrpc.ts if shared).",
+              "by": "kb-run-sprint driver",
+              "covers": []
+            },
+            {
+              "at": "2026-12-07T00:04:14.758905Z",
+              "route": "revised",
+              "reason": "revise ask ask-49 published at 5b92fcfac22b4576bb689af8326952936be217dd",
               "by": "sprint_handoff publish-plan",
               "covers": []
             }
@@ -1521,6 +1644,63 @@
             "use_case": "End-to-end proof: network chain through Rex, live Agent Content and Identity in a temporary home-one copy, timing receipt: The end-to-end proof through Rex, live Agent Content and Identity, and the receipt",
             "gate_steps": [
               "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports. You should NOT see: an e2e file skipped for a missing tool; a token or secret anywhere in the output."
+            ],
+            "no_gate_step_why": null
+          },
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-15",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-08",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-05T23:04:45-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": null,
+          "parked_at": null,
+          "resolved_at": "2026-12-06T10:35:19-07:00",
+          "category": "paperwork_other",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "41f37b033d6b0841174412e1f112f1cec92a97f6634e97342d5768266c82d143",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-15.json",
+            "reason": null,
+            "overturned": true,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": null,
+          "delivered": "sent"
+        },
+        {
+          "qid": "q-01-16",
+          "sprint": "imp-abstraction-translation-layer-rust-1796225683",
+          "task": "TASK-08",
+          "role": "run",
+          "status": "answered",
+          "asked_at": "2026-12-06T12:11:37-07:00",
+          "cold_read": true,
+          "triage_failures": 0,
+          "forwarded_at": "2026-12-06T12:17:52-07:00",
+          "parked_at": null,
+          "resolved_at": "2026-12-06T12:19:46-07:00",
+          "category": "scope_or_gate_change",
+          "resolution": {
+            "option": "1",
+            "text_sha256": "586f3e74bfa7fb6d49c7b73a059fd0478f993e23fce501ced98ab4eef32d58e0",
+            "ref": "imp-abstraction-translation-layer-rust-1796225683/questions/answered/q-01-16.json",
+            "reason": null,
+            "overturned": false,
+            "kind": "owner",
+            "by": "owner"
+          },
+          "holds": {
+            "use_case": "Abstraction of the translation layer: one tool that reads any command-line program with a strongly typed interface and writes Rex Lua actions that match that interface and run the program through rex.exec.",
+            "gate_steps": [
+              "TIMING lines for generate and for --check, one CONFORMANCE line per method with calls >= 1 for every method, and every canary absent from generated files, logs and reports",
+              "byte-equal outputs after the doc's fixed temp-dir placeholder, and the AGENTS.md error table matching the CLI's real replies"
             ],
             "no_gate_step_why": null
           },
