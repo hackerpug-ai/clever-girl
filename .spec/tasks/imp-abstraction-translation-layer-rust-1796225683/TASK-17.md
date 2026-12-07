@@ -538,3 +538,24 @@ Probed 2026-12-06 from 12:22 to 13:04 on this Mac (macOS, APFS, Bun 1.4.2, rex 1
   - `guardrails.write_allowed` and `> Files:` add packages/rex-codegen/src/engine.ts and packages/rex-codegen/src/loaders/openrpc.ts. No other task owns them, and the probe's control E shows that the loader change is needed.
   - Unchanged: AC-2, its verify and its scenario; the dependencies (none); the AGENT line; the rule that the GREEN runs on the exact clean commit sent to review, five runs per criterion.
 
+
+## Handoff
+
+```json
+{
+  "task": "TASK-17",
+  "commit_sha": "fc7d0eabc8dbf0a22ac73d7d1d07b24bc9d22588",
+  "done": "Implemented consumed-bytes input identity tracking for --watch on commit fc7d0eabc8dbf0a22ac73d7d1d07b24bc9d22588 across the four write-allowed paths (packages/rex-codegen/src/engine.ts, packages/rex-codegen/src/loaders/openrpc.ts, packages/rex-codegen/src/watch.ts, and packages/rex-codegen/test/engine.e2e.test.ts), passing AC-1 5 of 5, AC-2 5 of 5, and negative controls A through E with F-TASK-17-1..4 fixed. In cycle 4 to address F-TASK-17-5, collected equivalent quiet-host root verification receipts on both the unchanged clean candidate fc7d0eabc8dbf0a22ac73d7d1d07b24bc9d22588 (implementer-cycle-4/green/root-run.log: load 11.84, 31 pass, 0 fail, 0 skip in 64.95 s) and an isolated scratch clone of trunk 5b92fcfac22b4576bb689af8326952936be217dd (implementer-cycle-4/baseline/trunk-root-run.log: load 10.89, 25 pass, 0 fail, 0 skip in 45.94 s), plus a side-by-side timing and byte-equality probe across both failure points (implementer-cycle-4/baseline/failure-points-comparison.log: load 9.80). Generated outputs are byte-for-byte identical between trunk and candidate for both cases; in inputs.e2e.test.ts:298, just creates the started marker in 29-31 ms on trunk and 35-43 ms on candidate (well before Rex's 500 ms timeout); and in engine.e2e.test.ts:685,692, the three conformance-running --check phases consume 94.5% of total time on trunk (7561/8004 ms) and 94.2% on candidate (7313/7766 ms), with candidate slightly faster than trunk in both the probe and combined root runs, confirming that cycle-3 attempt 1's load-25.62 failure was transient host contention rather than a candidate regression.",
+  "deviations": [],
+  "concerns": [
+    "Pre-existing tests outside TASK-17's scope have tight host-load headroom: packages/rex-codegen/test/inputs.e2e.test.ts:250 gives just_slow a 500 ms timeout before checking the started marker at line 298, and packages/rex-codegen/test/engine.e2e.test.ts:692 caps AC-3 at 30000 ms despite three conformance --check passes (~108 direct / ~215 nested Bun launches) that scale past 30 s when host load spikes above 20."
+  ],
+  "findings": [
+    "In packages/rex-codegen/src/watch.ts:190-192, recording only the first read per path within a single generator.run() (!consumed.has(path)) guarantees that if a shared input is edited between two consumers in the same run, watch mode reloads once to converge both outputs instead of hiding the stale first consumer.",
+    "At host load 25.62 in cycle-3 attempt 1 (implementer-cycle-3/green/root-run-attempt-1.log:2,90,305-306), unrelated background bfs/du/grep CPU and I/O contention caused inputs.e2e.test.ts:298 and engine.e2e.test.ts:685,692 to time out while all seven AC-4 watch tests passed; at quiet host load, the same combined command passed 31/31 on candidate fc7d0eabc8dbf0a22ac73d7d1d07b24bc9d22588 twice (implementer-cycle-3/green/root-run.log:317-321 at load 18.39 and implementer-cycle-4/green/root-run.log:310-314 at load 11.84) and 25/25 on trunk 5b92fcfac22b4576bb689af8326952936be217dd (implementer-cycle-4/baseline/trunk-root-run.log:303-307 at load 10.89).",
+    "Side-by-side measurement on trunk 5b92fcf vs candidate fc7d0eabc (implementer-cycle-4/baseline/failure-points-comparison.log:5-6,14-81,86-154) shows zero diff in loaders/just.ts, plugins/, conformance.ts, and inputs.e2e.test.ts, byte-identical normalized actions.lua for both tests (sha256 4573130e... for just and 0a79a6c1... for AC-3), just_slow creating started in 29-31 ms (trunk) vs 35-43 ms (candidate) before Rex's 500 ms timeout (returning unknown_outcome/timeout at 2521-2531 ms), and AC-3 spending 94.5% trunk (3465+2751+1345=7561 of 8004 ms) and 94.2% candidate (2448+3151+1714=7313 of 7766 ms) in the three conformance-running --check phases (2_check_clean, 3_check_lua_drift, 5_check_bad_discover)."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```
