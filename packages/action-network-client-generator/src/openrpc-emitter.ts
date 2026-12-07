@@ -1,6 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { isPlainObject } from "./shared.ts";
 import type { TrpcRouterLike } from "./trpc.ts";
 import {
   OpenRpcTranslationError,
@@ -257,10 +258,6 @@ export type EmitOpenRpcFromFileOptions = EmitOpenRpcOptions & {
   readonly exportName?: string;
   readonly info?: Partial<OpenRpcInfoInput>;
 };
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function defineOwn(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, {

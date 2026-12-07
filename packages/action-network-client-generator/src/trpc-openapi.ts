@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { getHTTPStatusCodeFromError } from "@trpc/server/http";
 import { type TRPC_ERROR_CODE_KEY, TRPC_ERROR_CODES_BY_KEY } from "@trpc/server/rpc";
 import { z } from "zod";
+import { isPlainObject } from "./shared.ts";
 import type { TrpcRouterLike } from "./trpc.ts";
 
 /**
@@ -125,10 +126,6 @@ type TrpcProcedureDefLike = {
 type TrpcProcedureLike = {
   readonly _def?: TrpcProcedureDefLike;
 };
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isZodType(value: unknown): value is z.ZodType {
   if (typeof value !== "object" || value === null) return false;
