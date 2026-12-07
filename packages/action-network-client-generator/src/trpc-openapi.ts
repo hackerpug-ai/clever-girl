@@ -704,7 +704,9 @@ function isJsonMediaType(mediaKey: string): boolean {
  *   overrides) into individual query parameters when its object schema is plain flattenable,
  *   marking flattened properties required only when the `input` wrapper explicitly sets
  *   `required: true` and refusing collisions with sibling query parameters via `param_name_clash`
- *   (or keeping a single `input` query parameter when non-plain)
+ *   (or keeping a single `input` query parameter when the schema is not plain, or when its only
+ *   property is itself named `input` and there is no sibling query parameter, because the emitted
+ *   CLI sends a lone `input` query parameter as the whole tRPC input)
  * - records every operation in `trpcOperations` so the emitter sets `x-http.protocol = "trpc"`
  *
  * Missing `summary` or `description` fields are intentionally left untouched so translation fails closed.
