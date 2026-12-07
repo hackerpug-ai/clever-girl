@@ -557,3 +557,23 @@ Probed 2026-12-07 between about 06:55 and 07:20 UTC on this Mac (macOS 26.4.1, B
   - **T4 starts its own Rex server** inside the step instead of extending docs/building-modules.md, because docs.test.ts pins that walkthrough word for word.
   - **No doc is added.** Every step cites only files that already exist.
   - **AC-6 checks step 9's wording, not its outcome**, because its outcome waits on P-1 and belongs to the gate judge.
+
+## Handoff
+
+```json
+{
+  "task": "FIX-RH-GATE",
+  "commit_sha": "6f28789c07c8fe5125179f41882ebb77ecbdd1f5",
+  "done": "Rewrote the Human Testing Gate section of .spec/tasks/imp-abstraction-translation-layer-rust-1796225683/SPRINT.md by copying Block A (pre-steps) and Block B (steps 1-9 between TESTING-GATE markers) byte-for-byte from TASK-FIX-RH-GATE.md, replacing T1, T2, T3, T4, and T6 with pasteable runnable commands and concrete expected outputs, keeping T5, T7, and T8 verbatim, and adding step 9 (First contact) against ~/Projects/herdr-app/justfile using documented `command = \"just\"`. Captured RED receipts for AC-1..AC-6 on the unedited gate (sha256 2e3ed63d872165d9a1deab678e06f1924032b51a98d4334bb76efbe1ba9c72a3), verified `biome check .` and `bun run --filter '*' typecheck`, committed only SPRINT.md as 6f28789c07c8fe5125179f41882ebb77ecbdd1f5 (diff stat saved in implementer-cycle-1/green/diff-stat.log), captured GREEN receipts for AC-1..AC-6 in order on that clean commit with zero leftover /tmp/cg-gate-t processes, and ran step 9 by hand in /bin/zsh (implementer-cycle-1/green/step-9-zsh.log) reproducing planner finding P-1 unchanged.",
+  "deviations": [],
+  "concerns": [
+    "Gate step 9 (First contact) cannot pass human testing until a follow-up product task fixes planner finding P-1 in packages/rex-codegen/src/loaders/usage.ts:268 where readTool spawns bare command names with env: {} (no PATH).",
+    "Gate steps T3 and 9 require just 1.59.0 and steps T3, T4, T7, and 9 require rex 1.0.1 on PATH; tool version differences will fail loudly."
+  ],
+  "findings": [
+    "Planner finding P-1 reproduced unchanged when running step 9 by hand in /bin/zsh (implementer-cycle-1/green/step-9-zsh.log): packages/rex-codegen/src/loaders/usage.ts:268 spawns the tool with env: {}, so `command = \"just\"` in /tmp/cg-gate-t9/rex-codegen.toml fails generate with 'input mine (/Users/justinrich/Projects/herdr-app/justfile): Executable not found in $PATH: \"just\"' (exit=1), and `rex config check --json /tmp/cg-gate-t9/actions.lua` prints `exists=False diagnostics=0 actions=`."
+  ],
+  "scope_impact": [],
+  "feedback": []
+}
+```

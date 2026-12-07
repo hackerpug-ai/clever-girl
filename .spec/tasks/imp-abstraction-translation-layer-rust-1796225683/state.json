@@ -1070,7 +1070,7 @@
           ]
         },
         "FIX-RH-ORACLES": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "fa2ee48acdb7b24cfb9ce4dae18acaa08760be8e",
           "attempts": [
             {
@@ -1082,8 +1082,8 @@
           ]
         },
         "FIX-RH-GATE": {
-          "status": "in_review",
-          "merge_sha": null,
+          "status": "landed",
+          "merge_sha": "1f5807d49cf3b29faf5bc9e6003b03a4c7c619e8",
           "attempts": [
             {
               "at": "2026-12-07T07:29:35.492083Z",
