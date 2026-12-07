@@ -1058,7 +1058,7 @@
           ]
         },
         "FIX-RH-PRODUCT": {
-          "status": "landed",
+          "status": "completed",
           "merge_sha": "030d9511bb267abe5b7097b6da59051a281b7006",
           "attempts": [
             {
@@ -1070,8 +1070,8 @@
           ]
         },
         "FIX-RH-ORACLES": {
-          "status": "in_review",
-          "merge_sha": null,
+          "status": "landed",
+          "merge_sha": "fa2ee48acdb7b24cfb9ce4dae18acaa08760be8e",
           "attempts": [
             {
               "at": "2026-12-07T07:07:33.805218Z",

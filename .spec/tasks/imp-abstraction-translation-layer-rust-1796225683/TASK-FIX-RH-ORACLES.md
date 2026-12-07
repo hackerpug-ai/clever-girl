@@ -336,3 +336,20 @@ Probed 2026-12-07 between about 06:40 and 07:00 UTC on this Mac (macOS 26.4.1, B
   - **F-007 adds a pair of symlink cases**, target 0644 and target 0755, so the `lstat` mutant fails whatever mode the platform gives a symlink.
   - **No helper file.** The ask allowed one; helpers.ts already exports everything the binding needs, so the write paths are the three test files.
   - **The verifies apply the review's mutations with `perl -pi -e` and restore the source**, because each finding is about a test that cannot fail.
+
+## Handoff
+
+```json
+{
+  "task": "FIX-RH-ORACLES",
+  "commit_sha": "3c4d11e791beb56cf577967156230a1bfd622409",
+  "done": "Strengthened all three red-hat test oracles strictly within the three write-allowed test files and verified them on commit 3c4d11e791beb56cf577967156230a1bfd622409 (with full root run logged at implementer-cycle-1/green/root-run.log: bun install --frozen-lockfile, Biome lint, workspace typecheck, check-workflows.sh, and 63/63 passing tests with 0 skips). For F-006 (AC-1), packages/rex-codegen/test/engine.e2e.test.ts writes a real 1 s fixture delay, asserts per-input elapsed_ms >= 900 and total elapsed_ms >= input elapsed_ms before toMatchObject on generate, --check, and failing --check, and prints the timing receipt. For F-007 (AC-2), packages/action-network-client-generator/test/network-module.test.ts adds a 04755 setuid check and paired 0644/0755 symlink-target checks to TASK-12's script-mode test without adding any local helper function. For F-008 (AC-3), packages/rex-codegen/test/docs.test.ts adds a Rex-backed AC-3 test that parses the 11-row pinned error table from both docs/building-modules.md and AGENTS.md, drives every row through generated Lua in an isolated Rex 1.0.1 server across drive.readonly and drive.mutating, verifies error name, rpc_code, retryable presence/value, and 400-599 status, and prints the 22-call receipt.",
+  "deviations": [],
+  "concerns": [],
+  "findings": [],
+  "scope_impact": [],
+  "feedback": [
+    "The dispatch prompt referenced .spec/tasks/imp-abstraction-translation-layer-rust-1796225683/FIX-RH-ORACLES.md, whereas the task file on disk is named TASK-FIX-RH-ORACLES.md."
+  ]
+}
+```
