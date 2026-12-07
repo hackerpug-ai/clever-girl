@@ -1056,6 +1056,42 @@
               "covers": []
             }
           ]
+        },
+        "FIX-RH-PRODUCT": {
+          "status": "landed",
+          "merge_sha": "030d9511bb267abe5b7097b6da59051a281b7006",
+          "attempts": [
+            {
+              "at": "2026-12-07T07:18:31.445764Z",
+              "kind": "implementer",
+              "ref": "2d404405-740d-41c6-9584-03786445b7bd",
+              "by": "sprint_handoff register-implementer"
+            }
+          ]
+        },
+        "FIX-RH-ORACLES": {
+          "status": "in_review",
+          "merge_sha": null,
+          "attempts": [
+            {
+              "at": "2026-12-07T07:07:33.805218Z",
+              "kind": "implementer",
+              "ref": "9c3f7f31-382f-4a62-8f07-ec5bc8baa2ff",
+              "by": "sprint_handoff register-implementer"
+            }
+          ]
+        },
+        "FIX-RH-GATE": {
+          "status": "in_review",
+          "merge_sha": null,
+          "attempts": [
+            {
+              "at": "2026-12-07T07:29:35.492083Z",
+              "kind": "implementer",
+              "ref": "727de67a-bfd0-45ef-af1c-3ff4de3d2e49",
+              "by": "sprint_handoff register-implementer"
+            }
+          ]
         }
       },
       "questions": [

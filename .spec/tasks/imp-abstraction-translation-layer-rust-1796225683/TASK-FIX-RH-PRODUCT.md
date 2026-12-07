@@ -451,3 +451,24 @@ Probed 2026-12-07 between about 06:00 and 07:00 UTC on this Mac (macOS 26.4.1, B
   - **F-003 covers the reader's regex and enum rules.** These are the only reader refusals the probe could reach from a valid source. The rules are mirrored, not imported, because the two packages do not depend on each other and package.json is not a write path.
   - **F-004 also covers `--report` and `--document`.** The rex review's R-1 names `--report` as the same parsing defect; `--document` shares the code.
   - **The verifies carry their own probes**, because no test file is a write path (`## Context`).
+
+## Handoff
+
+```json
+{
+  "task": "FIX-RH-PRODUCT",
+  "commit_sha": "c1fcac5edb6aeee236dd283b98a3cff329ae1875",
+  "done": "Closed all five HIGH red-hat product findings (F-001 through F-005) across five in-scope source files without modifying engine.ts, tests, goldens, or docs: prevented lone-property flattening collisions with body/input whole-payload names in packages/action-network-client-generator/src/openrpc-emitter.ts and packages/action-network-client-generator/src/trpc-openapi.ts (F-001); accepted zero-byte REST 2xx replies as null when the advertised result schema allows null in packages/action-network-client-generator/src/jsonrpc-cli.ts (F-002); mirrored rex-codegen RE2 pattern validation and Draft-07 enum checks into emitOpenRpc() in openrpc-emitter.ts before returning (F-003); required non-empty non-option file operands for --document, --calls, and --report in packages/rex-codegen/src/conformance.ts (F-004); and cleared the cached watch run state on failure in packages/rex-codegen/src/watch.ts so subsequent edits perform a full reload instead of reusing stale models (F-005). All five AC verifies failed on the start state (implementer-cycle-1/red/ac-1.log..ac-5.log) and passed on clean commit c1fcac5edb6aeee236dd283b98a3cff329ae1875 (implementer-cycle-1/green/ac-1.log..ac-5.log), and the full root verification run passed cleanly (implementer-cycle-1/green/root-run.log: frozen install, Biome lint on 94 files, typecheck, scripts/check-workflows.sh, and REQUIRE_REX=1 bun test 325 pass / 0 fail / 0 skips across 22 files).",
+  "deviations": [],
+  "concerns": [
+    "packages/action-network-client-generator/src/openrpc-emitter.ts:2262-2485 mirrors validateDraft07Pattern and its RE2 constants from packages/rex-codegen/src/openrpc.ts:889-1112 (marked with a ponytail comment); future RE2 rule changes must update both copies until extracted to a shared package."
+  ],
+  "findings": [
+    "packages/rex-codegen/src/engine.ts did not need any change for F-005 because clearing current = undefined in packages/rex-codegen/src/watch.ts:232 forces an uncached generator.run() on the next edit while preserving watched dependency paths and file identities."
+  ],
+  "scope_impact": [],
+  "feedback": [
+    "The dispatch prompt referenced FIX-RH-PRODUCT.md, whereas the sprint task directory stores the contract at TASK-FIX-RH-PRODUCT.md (H1 task id FIX-RH-PRODUCT)."
+  ]
+}
+```
