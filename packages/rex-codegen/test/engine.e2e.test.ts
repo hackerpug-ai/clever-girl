@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { watch } from "node:fs";
 import { chmod, lstat, mkdir, readdir, rename, symlink, utimes } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { createGenerator } from "../src/engine.ts";
 import { openRpcToCliModel, parseOpenRpcJson } from "../src/index.ts";
 import {
@@ -1440,4 +1440,450 @@ test("AC-6 emits one timed JSON summary per CLI run", async () => {
     elapsed_ms: expect.any(Number),
     inputs: [{ id: "live", elapsed_ms: expect.any(Number) }],
   });
+});
+
+async function expectRejectMessage(promise: Promise<unknown>, expected: string) {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(expected);
+    return;
+  }
+  throw new Error(`Expected rejection with ${q(expected)}, but promise resolved`);
+}
+
+async function writeGuardHook(dir: string) {
+  const hook = join(dir, "guard-hook.ts");
+  const marker = join(dir, "guard-hook.marker");
+  await Bun.write(hook, `await Bun.write(${q(marker)}, "ran");\n`);
+  return {
+    marker,
+    toml: `[hooks]\nbefore_all_write = ${q([process.execPath, hook])}\n`,
+  };
+}
+
+test("characterization: refuses outputs overlapping config, watch paths, input paths, base_lua, and symlink targets", async () => {
+  const p = await project();
+  const guard = await writeGuardHook(p.dir);
+  const generator = createGenerator();
+  const originalDoc = await Bun.file(p.document).text();
+
+  const watchedGlobal = join(p.dir, "watched-global.lua");
+  const watchedInput = join(p.dir, "watched-input.lua");
+  const baseLua = join(p.dir, "base.lua");
+  const realSpec = join(p.dir, "real-spec.json");
+  await Bun.write(watchedGlobal, "-- keep global\n");
+  await Bun.write(watchedInput, "-- keep input\n");
+  await Bun.write(baseLua, "return { actions = {} }\n");
+  await Bun.write(realSpec, originalDoc);
+
+  const aliasDoc = join(p.dir, "alias-doc.lua");
+  const clientAlias = join(p.dir, "client-alias");
+  const linkedSpec = join(p.dir, "client/linked-spec.json");
+  await symlink(p.document, aliasDoc);
+  await symlink(join(p.dir, "client"), clientAlias);
+  await symlink(realSpec, linkedSpec);
+
+  const expectOverlap = async (
+    toml: string,
+    expectedPath: string,
+    preserved: ReadonlyArray<readonly [string, string]>,
+    absent: readonly string[] = [],
+  ) => {
+    const configBody = `${toml}${guard.toml}`;
+    await Bun.write(p.config, configBody);
+    const expected = `${expectedPath}: output overlaps an input`;
+    for (const check of [false, true]) {
+      await expectRejectMessage(generator.generate(p.config, { check }), expected);
+      expect(await Bun.file(guard.marker).exists()).toBe(false);
+      expect(await Bun.file(p.config).text()).toBe(configBody);
+      for (const [path, text] of preserved) {
+        expect(await Bun.file(path).text()).toBe(text);
+      }
+      for (const path of absent) {
+        expect(await Bun.file(path).exists()).toBe(false);
+      }
+    }
+  };
+
+  // Config file itself (also check CLI exit code + exact stderr once).
+  const selfOverlapToml = `${input("file")}[generates."rex-codegen.toml"]\npreset = "bundle"\n`;
+  await expectOverlap(selfOverlapToml, p.config, []);
+  const cliResult = await generate(p.config);
+  expect(cliResult.exitCode).toBe(1);
+  expect(cliResult.stderr).toBe(`${p.config}: output overlaps an input\n`);
+  expect(await Bun.file(guard.marker).exists()).toBe(false);
+
+  // Global [watch].paths: both an existing file and a non-existent path.
+  await expectOverlap(
+    `${input("file")}[watch]\npaths = ["watched-global.lua"]\n[generates."watched-global.lua"]\npreset = "bundle"\n`,
+    watchedGlobal,
+    [[watchedGlobal, "-- keep global\n"]],
+  );
+  const futureWatch = join(p.dir, "future-watch.lua");
+  await expectOverlap(
+    `${input("file")}[watch]\npaths = ["future-watch.lua"]\n[generates."future-watch.lua"]\npreset = "bundle"\n`,
+    futureWatch,
+    [],
+    [futureWatch],
+  );
+
+  // Input path and input watch_paths.
+  await expectOverlap(
+    `${input("file")}[generates."client/doc.json"]\npreset = "bundle"\n`,
+    p.document,
+    [[p.document, originalDoc]],
+  );
+  await expectOverlap(
+    `${input("file", "openrpc", 'watch_paths = ["watched-input.lua"]')}[generates."watched-input.lua"]\npreset = "bundle"\n`,
+    watchedInput,
+    [[watchedInput, "-- keep input\n"]],
+  );
+
+  // preset_config.base_lua: same bundle job, cross-job with clean sibling, and omitted-preset job.
+  await expectOverlap(
+    `${input("file")}[generates."base.lua"]\npreset = "bundle"\npreset_config.base_lua = "base.lua"\n`,
+    baseLua,
+    [[baseLua, "return { actions = {} }\n"]],
+  );
+  const cleanSibling = join(p.dir, "actions.lua");
+  await expectOverlap(
+    `${input("file")}[generates."actions.lua"]\npreset = "bundle"\npreset_config.base_lua = "base.lua"\n[generates."base.lua"]\npreset = "bundle"\n`,
+    baseLua,
+    [[baseLua, "return { actions = {} }\n"]],
+    [cleanSibling],
+  );
+  await expectOverlap(
+    `${input("file")}[generates."actions.lua"]\npreset_config.base_lua = "base.lua"\n[generates."base.lua"]\n`,
+    baseLua,
+    [[baseLua, "return { actions = {} }\n"]],
+    [cleanSibling],
+  );
+
+  // Symlinked output file -> input, symlinked output dir -> input dir, symlinked input -> output.
+  await expectOverlap(
+    `${input("file")}[generates."alias-doc.lua"]\npreset = "bundle"\n`,
+    aliasDoc,
+    [[p.document, originalDoc]],
+  );
+  await expectOverlap(
+    `${input("file")}[generates."client-alias/doc.json"]\npreset = "bundle"\n`,
+    join(p.dir, "client-alias/doc.json"),
+    [[p.document, originalDoc]],
+  );
+  await expectOverlap(
+    `[inputs.file]\nloader = "openrpc"\npath = "client/linked-spec.json"\ncommand = "./fixture"\n[generates."real-spec.json"]\npreset = "bundle"\n`,
+    realSpec,
+    [[realSpec, originalDoc]],
+  );
+});
+
+test("characterization: refuses outputs overlapping a module openrpc_path or watch_paths", async () => {
+  const p = await project();
+  const guard = await writeGuardHook(p.dir);
+  const generator = createGenerator();
+  const originalDoc = await Bun.file(p.document).text();
+  const moduleDep = join(p.dir, "module-dep.txt");
+  await Bun.write(moduleDep, "-- keep module dep\n");
+
+  const moduleScript = join(p.dir, "overlap-module.ts");
+  await Bun.write(
+    moduleScript,
+    `const request = JSON.parse(await Bun.stdin.text());
+await Bun.write(Bun.stdout, JSON.stringify({
+  protocol: request.protocol,
+  drifted_files: [],
+  services: [{
+    service_id: "identity",
+    command: "./fixture",
+    argv_prefix: [],
+    openrpc_path: "client/doc.json",
+    env_ref_groups: [],
+    watch_paths: ["module-dep.txt"],
+  }],
+}) + "\\n");
+`,
+  );
+
+  const moduleInput = `[inputs.mod]
+loader = "module"
+command = ${q([process.execPath, moduleScript])}
+`;
+  for (const [target, expectedPath, preservedText] of [
+    ["client/doc.json", p.document, originalDoc],
+    ["module-dep.txt", moduleDep, "-- keep module dep\n"],
+  ] as const) {
+    await Bun.write(
+      p.config,
+      `${moduleInput}[generates.${q(target)}]\npreset = "bundle"\n${guard.toml}`,
+    );
+    for (const check of [false, true]) {
+      await expectRejectMessage(
+        generator.generate(p.config, { check }),
+        `${expectedPath}: output overlaps an input`,
+      );
+      expect(await Bun.file(guard.marker).exists()).toBe(false);
+      expect(await Bun.file(expectedPath).text()).toBe(preservedText);
+    }
+  }
+});
+
+test.skipIf(luaToolSkip(justTool))(
+  "characterization: refuses output overlapping implicit justfile for just loader",
+  async () => {
+    const p = await project();
+    const guard = await writeGuardHook(p.dir);
+    const generator = createGenerator();
+    const justfile = join(p.dir, "justfile");
+    const fixtureJustfile = await Bun.file(join(PACKAGE_ROOT, "test/fixtures/justfile")).text();
+    await Bun.write(justfile, fixtureJustfile);
+    await Bun.write(
+      p.config,
+      `[inputs.tasks]
+loader = "just"
+command = ${q(requireTool("just"))}
+[generates."justfile"]
+preset = "bundle"
+${guard.toml}`,
+    );
+    for (const check of [false, true]) {
+      await expectRejectMessage(
+        generator.generate(p.config, { check }),
+        `${justfile}: output overlaps an input`,
+      );
+      expect(await Bun.file(guard.marker).exists()).toBe(false);
+      expect(await Bun.file(justfile).text()).toBe(fixtureJustfile);
+    }
+  },
+);
+
+test("characterization: refuses dangling symlinks on output paths and output ancestors", async () => {
+  const p = await project();
+  const guard = await writeGuardHook(p.dir);
+  const generator = createGenerator();
+
+  const danglingFile = join(p.dir, "dangling.lua");
+  const danglingDir = join(p.dir, "broken-dir");
+  const groupsDir = join(p.dir, "groups-dir");
+  await mkdir(groupsDir);
+  const danglingGroupLeaf = join(groupsDir, "g1.actions.lua");
+  await symlink(join(p.dir, "missing.lua"), danglingFile);
+  await symlink(join(p.dir, "missing-dir"), danglingDir);
+  await symlink(join(p.dir, "missing-leaf.lua"), danglingGroupLeaf);
+
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ['[generates."dangling.lua"]\npreset = "bundle"\n', `${danglingFile}: dangling symlink`],
+    ['[generates."broken-dir/out.lua"]\npreset = "bundle"\n', `${danglingDir}: dangling symlink`],
+    [
+      '[generates."client"]\npreset = "near-source"\npreset_config.folder = "../broken-dir"\n',
+      `${danglingDir}: dangling symlink`,
+    ],
+    ['[generates."broken-dir"]\npreset = "per-input"\n', `${danglingDir}: dangling symlink`],
+    [
+      '[generates."groups-dir"]\npreset = "per-group"\npreset_config.groups = { g1 = ["file"] }\n',
+      `${danglingGroupLeaf}: dangling symlink`,
+    ],
+  ];
+
+  for (const [generatesToml, expected] of cases) {
+    await Bun.write(p.config, `${input("file")}${generatesToml}${guard.toml}`);
+    for (const check of [false, true]) {
+      await expectRejectMessage(generator.generate(p.config, { check }), expected);
+      expect(await Bun.file(guard.marker).exists()).toBe(false);
+    }
+  }
+});
+
+test("characterization: refuses output paths escaping target across near-source, per-input, and per-group presets", async () => {
+  const p = await project();
+  const guard = await writeGuardHook(p.dir);
+  const generator = createGenerator();
+  const outside = await makeShortTempDir("cg-outside-");
+  dirs.push(outside);
+
+  const outsideSentinel = join(outside, "sentinel.lua");
+  await Bun.write(outsideSentinel, "-- keep outside\n");
+  await mkdir(join(p.dir, "client/lua"), { recursive: true });
+  await mkdir(join(p.dir, "by-input"), { recursive: true });
+  await mkdir(join(p.dir, "by-group"), { recursive: true });
+
+  await symlink(outside, join(p.dir, "redirect"));
+  await symlink(outside, join(p.dir, "by-input/link"));
+  await symlink(outside, join(p.dir, "by-group/link"));
+  await symlink(outsideSentinel, join(p.dir, "client/lua/file.actions.lua"));
+  await symlink(join(p.dir, "missing-outside"), join(p.dir, "dangling-outside"));
+
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    // near-source: lexical traversal outside default configDir target.
+    [
+      `${input("file")}[generates."client"]\npreset = "near-source"\npreset_config.folder = "../../escape"\n`,
+      `${resolve(p.dir, "../escape/file.actions.lua")}: escapes output target ${p.dir}`,
+    ],
+    // near-source: symlinked folder escaping default configDir target.
+    [
+      `${input("file")}[generates."client"]\npreset = "near-source"\npreset_config.folder = "../redirect"\n`,
+      `${join(p.dir, "redirect/file.actions.lua")}: escapes output target ${p.dir}`,
+    ],
+    // near-source: custom preset_config.target narrows boundary to client/.
+    [
+      `${input("file")}[generates."client"]\npreset = "near-source"\npreset_config = { target = "client", folder = "../lua" }\n`,
+      `${join(p.dir, "lua/file.actions.lua")}: escapes output target ${join(p.dir, "client")}`,
+    ],
+    // near-source: sibling with shared path prefix (client-other vs client).
+    [
+      `${input("file")}[generates."client"]\npreset = "near-source"\npreset_config = { target = "client", folder = "../client-other" }\n`,
+      `${join(p.dir, "client-other/file.actions.lua")}: escapes output target ${join(p.dir, "client")}`,
+    ],
+    // near-source: input client_dir escaping default target.
+    [
+      `${input("file", "openrpc", 'client_dir = "../outside"')}[generates."client"]\npreset = "near-source"\n`,
+      `${resolve(p.dir, "../outside/lua/file.actions.lua")}: escapes output target ${p.dir}`,
+    ],
+    // near-source: existing leaf symlink inside target pointing outside target.
+    [
+      `${input("file")}[generates."client"]\npreset = "near-source"\n`,
+      `${join(p.dir, "client/lua/file.actions.lua")}: escapes output target ${p.dir}`,
+    ],
+    // per-input: lexical escape and symlink escape.
+    [
+      `${input("file")}[generates."by-input"]\npreset = "per-input"\npreset_config.folder = "../outside"\n`,
+      `${join(p.dir, "outside/file.actions.lua")}: escapes output target ${join(p.dir, "by-input")}`,
+    ],
+    [
+      `${input("file")}[generates."by-input"]\npreset = "per-input"\npreset_config.folder = "link"\n`,
+      `${join(p.dir, "by-input/link/file.actions.lua")}: escapes output target ${join(p.dir, "by-input")}`,
+    ],
+    // per-group: lexical escape and symlink escape.
+    [
+      `${input("file")}[generates."by-group"]\npreset = "per-group"\npreset_config.folder = "../outside"\npreset_config.groups = { g1 = ["file"] }\n`,
+      `${join(p.dir, "outside/g1.actions.lua")}: escapes output target ${join(p.dir, "by-group")}`,
+    ],
+    [
+      `${input("file")}[generates."by-group"]\npreset = "per-group"\npreset_config.folder = "link"\npreset_config.groups = { g1 = ["file"] }\n`,
+      `${join(p.dir, "by-group/link/g1.actions.lua")}: escapes output target ${join(p.dir, "by-group")}`,
+    ],
+    // Combination: lexical escape to a dangling symlink short-circuits before dangling-symlink check.
+    [
+      `${input("file")}[generates."client"]\npreset = "near-source"\npreset_config = { target = "client", folder = "../dangling-outside" }\n`,
+      `${join(p.dir, "dangling-outside/file.actions.lua")}: escapes output target ${join(p.dir, "client")}`,
+    ],
+  ];
+
+  for (const [toml, expected] of cases) {
+    await Bun.write(p.config, `${toml}${guard.toml}`);
+    for (const check of [false, true]) {
+      await expectRejectMessage(generator.generate(p.config, { check }), expected);
+      expect(await Bun.file(guard.marker).exists()).toBe(false);
+    }
+  }
+  expect(await readdir(outside)).toEqual(["sentinel.lua"]);
+  expect(await Bun.file(outsideSentinel).text()).toBe("-- keep outside\n");
+});
+
+test("characterization: refuses duplicate output paths across spellings, symlinks, and presets", async () => {
+  const p = await project();
+  const guard = await writeGuardHook(p.dir);
+  const generator = createGenerator();
+
+  const realDir = join(p.dir, "real-dir");
+  const aliasDir = join(p.dir, "alias-dir");
+  await mkdir(realDir);
+  await symlink(realDir, aliasDir);
+
+  const realFile = join(p.dir, "real.lua");
+  const aliasFile = join(p.dir, "alias.lua");
+  await Bun.write(realFile, "-- keep real\n");
+  await symlink(realFile, aliasFile);
+
+  const cleanSibling = join(p.dir, "clean.lua");
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    // Different relative spellings resolving to the same path (with a clean sibling).
+    [
+      '[generates."./actions.lua"]\npreset = "bundle"\n[generates."actions.lua"]\npreset = "bundle"\n[generates."clean.lua"]\npreset = "bundle"\n',
+      `${join(p.dir, "actions.lua")}: duplicate output path`,
+    ],
+    // Symlinked parent directory for outputs that do not exist yet.
+    [
+      '[generates."alias-dir/actions.lua"]\npreset = "bundle"\n[generates."real-dir/actions.lua"]\npreset = "bundle"\n',
+      `${join(p.dir, "real-dir/actions.lua")}: duplicate output path`,
+    ],
+    // Symlinked existing file colliding with its target path.
+    [
+      '[generates."alias.lua"]\npreset = "bundle"\n[generates."real.lua"]\npreset = "bundle"\n',
+      `${realFile}: duplicate output path`,
+    ],
+    // Cross-preset: per-input colliding with explicit bundle file.
+    [
+      '[generates."out"]\npreset = "per-input"\n[generates."out/file.actions.lua"]\npreset = "bundle"\n',
+      `${join(p.dir, "out/file.actions.lua")}: duplicate output path`,
+    ],
+    // Two near-source targets expanding to the same input output file.
+    [
+      '[generates."first"]\npreset = "near-source"\n[generates."second"]\npreset = "near-source"\n',
+      `${join(p.dir, "client/lua/file.actions.lua")}: duplicate output path`,
+    ],
+    // Cross-preset: per-group colliding with per-input in the same folder.
+    [
+      '[generates."./shared"]\npreset = "per-group"\npreset_config.groups = { file = ["file"] }\n[generates."shared"]\npreset = "per-input"\n',
+      `${join(p.dir, "shared/file.actions.lua")}: duplicate output path`,
+    ],
+  ];
+
+  for (const [generatesToml, expected] of cases) {
+    await Bun.write(p.config, `${input("file")}${generatesToml}${guard.toml}`);
+    for (const check of [false, true]) {
+      await expectRejectMessage(generator.generate(p.config, { check }), expected);
+      expect(await Bun.file(guard.marker).exists()).toBe(false);
+    }
+  }
+  expect(await Bun.file(cleanSibling).exists()).toBe(false);
+  expect(await Bun.file(realFile).text()).toBe("-- keep real\n");
+
+  // Also pin CLI stderr for duplicate output path.
+  await Bun.write(
+    p.config,
+    `${input("file")}[generates."./actions.lua"]\n[generates."actions.lua"]\n${guard.toml}`,
+  );
+  const cliResult = await generate(p.config);
+  expect(cliResult.exitCode).toBe(1);
+  expect(cliResult.stderr).toBe(`${join(p.dir, "actions.lua")}: duplicate output path\n`);
+  expect(await Bun.file(guard.marker).exists()).toBe(false);
+});
+
+test("characterization: refuses unknown output inputs and invalid per-group selections before loading inputs", async () => {
+  const p = await project();
+  const guard = await writeGuardHook(p.dir);
+  const generator = createGenerator();
+  const liveInputs = `${input("a", "openrpc-discover")}${input("b", "openrpc-discover")}`;
+
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ['[generates."actions.lua"]\ninputs = ["missing"]\n', "actions.lua: unknown input missing"],
+    ['[generates."actions.lua"]\ninputs = ["toString"]\n', "actions.lua: unknown input toString"],
+    [
+      '[generates."by-group"]\npreset = "per-group"\n',
+      "by-group: per-group requires preset_config.groups",
+    ],
+    [
+      '[generates."by-group"]\npreset = "per-group"\npreset_config.groups = {}\n',
+      "by-group: per-group requires preset_config.groups",
+    ],
+    [
+      '[generates."by-group"]\ninputs = ["a"]\npreset = "per-group"\npreset_config.groups = { g = ["a", "b"] }\n',
+      "by-group: group g contains unselected input b",
+    ],
+    [
+      '[generates."by-group"]\npreset = "per-group"\npreset_config.groups = { g = ["ghost"] }\n',
+      "by-group: group g contains unselected input ghost",
+    ],
+  ];
+
+  for (const [generatesToml, expected] of cases) {
+    await Bun.write(p.config, `${liveInputs}${generatesToml}${guard.toml}`);
+    for (const check of [false, true]) {
+      await expectRejectMessage(generator.generate(p.config, { check }), expected);
+      expect(await Bun.file(p.discover).exists()).toBe(false);
+      expect(await Bun.file(guard.marker).exists()).toBe(false);
+    }
+  }
 });
