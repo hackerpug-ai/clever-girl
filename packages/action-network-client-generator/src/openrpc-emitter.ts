@@ -2240,6 +2240,21 @@ export function formatOpenRpcJson(document: OpenRpcDocument): string {
   return `${formatNode(document, 0, 0, false)}\n`;
 }
 
+/**
+ * Parses YAML with the Bun runtime's built-in parser.
+ *
+ * `Bun.YAML` is newer than some consumers' `@types/bun`, and the published package ships
+ * TypeScript source, so a direct `Bun.YAML` reference fails their `tsc`. Read it through a
+ * local structural type instead; the runtime check fails closed when the field is absent.
+ */
+function parseBunYaml(text: string): unknown {
+  const yaml = (Bun as unknown as { readonly YAML?: { parse(value: string): unknown } }).YAML;
+  if (yaml === undefined) {
+    throw new Error("Bun.YAML is unavailable in this Bun runtime");
+  }
+  return yaml.parse(text);
+}
+
 function parseOpenApiText(text: string, format: "json" | "yaml" | "auto"): Record<string, unknown> {
   const trimmed = text.trim();
   if (trimmed.length === 0) {
@@ -2248,7 +2263,7 @@ function parseOpenApiText(text: string, format: "json" | "yaml" | "auto"): Recor
   const useJson = format === "json" || (format === "auto" && trimmed.startsWith("{"));
   let parsed: unknown;
   try {
-    parsed = useJson ? JSON.parse(text) : Bun.YAML.parse(text);
+    parsed = useJson ? JSON.parse(text) : parseBunYaml(text);
   } catch (error) {
     throw new OpenRpcTranslationError(
       "parse_error",

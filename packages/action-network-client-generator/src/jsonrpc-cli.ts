@@ -995,7 +995,9 @@ function readCredentialFile(
 
     let text: string;
     try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(0, offset));
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+        buf.subarray(0, offset),
+      );
     } catch {
       return { ok: false, reason: "credential_file_invalid_utf8" };
     }
@@ -1520,7 +1522,7 @@ function extractTrpcErrorCodeKey(bytes: Uint8Array): string | undefined {
   if (bytes.byteLength === 0) return undefined;
   let parsed: unknown;
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
     parsed = JSON.parse(text);
   } catch {
     return undefined;
@@ -1589,7 +1591,7 @@ export async function handleJsonRpcRequest(
 
   let rawText: string;
   try {
-    rawText = new TextDecoder("utf-8", { fatal: true }).decode(stdinBytes);
+    rawText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(stdinBytes);
   } catch {
     return jsonRpcError(null, JSONRPC_ERROR_CODES.parse_error, "Invalid UTF-8");
   }
@@ -1898,7 +1900,9 @@ export async function handleJsonRpcRequest(
     } else {
       let parsedBody: unknown;
       try {
-        const bodyText = new TextDecoder("utf-8", { fatal: true }).decode(bodyRead.bytes);
+        const bodyText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+          bodyRead.bytes,
+        );
         parsedBody = JSON.parse(bodyText);
       } catch {
         return badBodyOutcome(id, mutating, "invalid_json", status);
