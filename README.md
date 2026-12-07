@@ -34,7 +34,8 @@ See [How it works](docs/how-it-works.md) for the architecture or follow the
 ## Contributing
 
 The repository is a Bun workspace. Each package lives under `packages/` and has its own `src/`,
-`test/` and `package.json`. Read [CONTRIBUTING.md](CONTRIBUTING.md) to add a package.
+`test/` and `package.json`. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the toolchain, verification
+gates, and extension points.
 
 ## License
 

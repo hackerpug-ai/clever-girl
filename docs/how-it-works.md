@@ -69,7 +69,7 @@ the emitted runtime at call time.
 - To expose a Just recipe, add an input with `loader = "just"`, `command = "just"`,
   and `path = "justfile"`. An output selected for that input exposes recipes from
   the typed dump as argv calls. The [Just fixture](../packages/rex-codegen/test/fixtures/justfile)
-  includes a recipe with a required positional and a defaulted positional.
+  includes recipes for a nonzero exit, a timeout, and a required positional with a pattern.
 - The [end-to-end configuration](../packages/rex-codegen/test/fixtures/e2e.rex-codegen.toml)
   shows the live network modules and direct CLI inputs used in the receipt.
 
