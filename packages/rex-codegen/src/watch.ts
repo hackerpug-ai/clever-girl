@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type FSWatcher, watch } from "node:fs";
+import { type BigIntStats, type FSWatcher, watch } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { inputWatchPaths, readGeneratorConfig } from "./config.ts";
@@ -14,16 +14,20 @@ export async function watchGenerator(
 ): Promise<void> {
   const POLL_INTERVAL_MS = 500;
   type Identity = { stamp: string; hash: string };
+  function stampOf(info: BigIntStats | null): string {
+    return info ? `${info.isFile() ? "f" : "o"}:${info.size}:${info.mtimeNs}` : "missing";
+  }
+  function hashBytes(bytes: Uint8Array): string {
+    return createHash("sha256").update(bytes).digest("hex");
+  }
   async function fileIdentity(path: string, hashContent = true): Promise<Identity> {
     try {
       const info = await stat(path, { bigint: true });
-      const stamp = `${info.isFile() ? "f" : "o"}:${info.size}:${info.mtimeNs}`;
+      const stamp = stampOf(info);
       if (!hashContent || !info.isFile()) return { stamp, hash: "" };
       return {
         stamp,
-        hash: createHash("sha256")
-          .update(await readFile(path))
-          .digest("hex"),
+        hash: hashBytes(await readFile(path)),
       };
     } catch {
       return { stamp: "missing", hash: "" };
@@ -92,7 +96,10 @@ export async function watchGenerator(
     }
     return snapshot;
   }
-  async function syncWatchers(preRun?: ReadonlyMap<string, Identity>) {
+  async function syncWatchers(
+    preRun?: ReadonlyMap<string, Identity>,
+    consumed?: ReadonlyMap<string, Identity>,
+  ) {
     const next = new Map<string, Set<string> | null>([[configPath, null]]);
     track(
       config.watch.paths.map((path) => resolve(dir, path)),
@@ -111,7 +118,7 @@ export async function watchGenerator(
     }
     for (const path of next.keys()) {
       if (!identities.has(path)) {
-        const prior = preRun?.get(path);
+        const prior = consumed?.get(path) ?? preRun?.get(path);
         identities.set(path, prior ?? (await fileIdentity(path)));
         if (prior) pending.add(path);
       }
@@ -177,6 +184,24 @@ export async function watchGenerator(
     }
     if (queued) schedule();
   }
+  async function consumingRun(options: Parameters<Generator["run"]>[2] = {}) {
+    const preRun = await capturePreRunIdentities();
+    const consumed = new Map<string, Identity>();
+    const result = await generator.run(configPath, config, {
+      ...options,
+      onRead(path, info, bytes) {
+        if (!consumed.has(path)) {
+          consumed.set(path, { stamp: stampOf(info), hash: hashBytes(bytes) });
+        }
+      },
+    });
+    current = result;
+    await syncWatchers(preRun, consumed);
+    for (const [path, identity] of consumed) {
+      if (dependencies.has(path)) identities.set(path, identity);
+    }
+    return result;
+  }
   async function processChanges() {
     const paths = [...pending];
     pending.clear();
@@ -198,22 +223,14 @@ export async function watchGenerator(
       await syncWatchers();
     }
     const affected = new Set(changed.flatMap((path) => [...(dependencies.get(path) ?? [])]));
-    const preRun = await capturePreRunIdentities();
-    current = await generator.run(
-      configPath,
-      config,
-      all || !current ? {} : { affected, cache: current.loaded },
+    report(
+      (await consumingRun(all || !current ? {} : { affected, cache: current.loaded })).summary,
     );
-    await syncWatchers(preRun);
-    report(current.summary);
   }
 
   try {
     await syncWatchers();
-    const preRun = await capturePreRunIdentities();
-    current = await generator.run(configPath, config);
-    await syncWatchers(preRun);
-    report(current.summary);
+    report((await consumingRun()).summary);
     ready = true;
     for (const path of dependencies.keys()) pending.add(path);
     schedule();

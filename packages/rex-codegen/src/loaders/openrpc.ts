@@ -4,8 +4,13 @@ import { type CommandStrategy, type OpenRpcToModelOptions, openRpcToCliModel } f
 import { parseOpenRpcJson } from "../openrpc.ts";
 import type { LoaderContext, SpecLoader } from "../registry.ts";
 
-export async function readOpenRpcFile(path: string) {
-  return parseOpenRpcJson(await Bun.file(path).text());
+type FileReader = (path: string) => Promise<Uint8Array>;
+
+export async function readOpenRpcFile(
+  path: string,
+  read: FileReader = (file) => Bun.file(file).bytes(),
+) {
+  return parseOpenRpcJson(new TextDecoder().decode(await read(path)));
 }
 
 export function modelOptions(config: InputConfig, context: LoaderContext): OpenRpcToModelOptions {
@@ -44,10 +49,10 @@ export function modelOptions(config: InputConfig, context: LoaderContext): OpenR
 
 export const openRpcLoader: SpecLoader<InputConfig> = {
   kind: "openrpc",
-  async load(config, context) {
+  async load(config, context: LoaderContext & { read?: FileReader }) {
     if (!config.path) throw new Error("Expected an OpenRPC file");
     const path = resolve(context.configDir, config.path);
-    const document = await readOpenRpcFile(path);
+    const document = await readOpenRpcFile(path, context.read);
     return openRpcToCliModel(document, modelOptions(config, context));
   },
 };
