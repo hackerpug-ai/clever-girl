@@ -2,7 +2,7 @@
   "setup": [
     {
       "name": "umask",
-      "run": "set -eu\n# `check` compares exact file modes, so a checkout made under Ubuntu's umask 002 reads as drift.\ngrep -qx 'umask 022' \"$HOME/.bashrc\" || sed -i '1i umask 022' \"$HOME/.bashrc\"\ngit ls-files -z | xargs -0 chmod g-w"
+      "run": "set -eu\n# `check` compares exact file modes. Kamino clones under umask 077 and Ubuntu logs in under 002, so set 022 modes.\ngrep -qx 'umask 022' \"$HOME/.bashrc\" || sed -i '1i umask 022' \"$HOME/.bashrc\"\ngit ls-files -z | xargs -0 chmod a+rX,go-w"
     },
     {
       "name": "apt-tools",
