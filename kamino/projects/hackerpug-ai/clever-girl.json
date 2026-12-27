@@ -6,7 +6,7 @@
     },
     {
       "name": "apt-tools",
-      "run": "set -eu\nsudo -n apt-get update -qq\nsudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential docker-buildx docker-compose-v2 docker.io jq lua5.1 python3 python3-pip ripgrep shellcheck unzip\nluac5.1 -v\nsudo -n usermod -aG docker \"$(id -un)\""
+      "run": "set -eu\nsudo -n apt-get update -qq\nsudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential docker-buildx docker-compose-v2 docker.io jq lua5.1 python3 python3-pip ripgrep shellcheck unzip zsh\n# Brain starts agent panes with `/bin/zsh -ilc`. Give zsh the PATH, keys and umask that bash logins get.\nprintf '%s\\n' \"emulate sh -c '. \\\"\\$HOME/.profile\\\"'\" 'umask 022' > \"$HOME/.zprofile\"\nluac5.1 -v\nsudo -n usermod -aG docker \"$(id -un)\""
     },
     {
       "name": "rex",
@@ -50,7 +50,7 @@
   "checks": [
     {
       "name": "check-tools",
-      "run": "set -eu\nexport PATH=\"$HOME/.local/bin:$PATH\"\nbun --version | grep -x 1.4.2\nrex version | grep -x 'rex 1.0.1'\nmise --version | grep '^2026\\.11\\.10 '\njust --version | grep -x 'just 1.59.0'\n\"$(mise where usage@7.5.0)/usage\" --version | grep '7\\.5\\.0'\nnode --version | grep '^v24\\.'\nluac5.1 -v\ntest \"$(bash -lc umask)\" = 0022"
+      "run": "set -eu\nexport PATH=\"$HOME/.local/bin:$PATH\"\nbun --version | grep -x 1.4.2\nrex version | grep -x 'rex 1.0.1'\nmise --version | grep '^2026\\.11\\.10 '\njust --version | grep -x 'just 1.59.0'\n\"$(mise where usage@7.5.0)/usage\" --version | grep '7\\.5\\.0'\nnode --version | grep '^v24\\.'\nluac5.1 -v\ntest \"$(bash -lc umask)\" = 0022\ntest \"$(/bin/zsh -ilc umask)\" = 022\n/bin/zsh -ilc 'command -v hc claude codex opencode agy && test -n \"$AGENT_CONTENT_MCP_TOKEN\"'"
     },
     {
       "name": "check-repo",
