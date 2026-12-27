@@ -38,7 +38,7 @@ github() {
   local real
   real="$(cat "$HOME/.config/kamino/gh-real")"
   [ -e "$bin/gh-kamino" ] || cp "$bin/gh" "$bin/gh-kamino"
-  printf '%s\n' '#!/bin/sh' "GH_TOKEN=\"\$(doppler secrets get GITHUB_PAT --plain --scope \"\$HOME\")\" || exit 1" \
+  printf '%s\n' '#!/bin/sh' "GH_TOKEN=\"\$($bin/doppler secrets get GITHUB_PAT --plain --scope \"\$HOME\")\" || exit 1" \
     'export GH_TOKEN' "exec \"$real\" \"\$@\"" > "$bin/gh.new"
   chmod 755 "$bin/gh.new"
   mv -f "$bin/gh.new" "$bin/gh"
