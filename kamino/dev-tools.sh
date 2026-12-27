@@ -154,8 +154,16 @@ UNIT
 # Claude and Codex use the shared accounts on home-one. Needs Tailscale, which a person approves once per box.
 pool() {
   command -v tailscale > /dev/null || fetch https://tailscale.com/install.sh | sh
-  "$python" "$brain/tools/inference-pool/pool.py" on ||
+  if ! "$python" "$brain/tools/inference-pool/pool.py" on; then
     echo 'inference pool: off. Run "sudo tailscale up", approve the link, then rerun: bash kamino/dev-tools.sh pool'
+    return
+  fi
+  # Claude Code will not start without a sign-in or a token. The pool replaces whatever is sent, so this is only a
+  # placeholder. After "pool.py off", delete it from settings.json and sign in with "claude auth login".
+  local settings="$HOME/.claude/settings.json"
+  jq '.env.ANTHROPIC_AUTH_TOKEN = "inference-pool"' "$settings" > "$settings.new"
+  chmod 600 "$settings.new"
+  mv -f "$settings.new" "$settings"
 }
 
 case "${1:-}" in
