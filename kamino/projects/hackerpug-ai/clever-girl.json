@@ -11,16 +11,12 @@
     {
       "name": "rex",
       "run": "set -eu\n# The live suite requires exactly Rex 1.0.1 (packages/rex-codegen/test).\ncase \"$(dpkg --print-architecture)\" in\n  arm64) sum=17e27134ab9568cac696ab0661597b4d7789d606fb035dc684b6e2d9e86f280a ;;\n  amd64) sum=184bdd3c16baac8f9aa5b9624b129962ad3e9e6b717b13a6388be1ee07a13810 ;;\n  *) echo \"kamino: no Rex package for this architecture\" >&2; exit 1 ;;\nesac\ndeb=\"$(mktemp --suffix=.deb)\"\ntrap 'rm -f \"$deb\"' EXIT\ncurl --proto '=https' --tlsv1.2 --retry 3 -fsSL -o \"$deb\" \"https://pkgs.superlogical.com/rex/apt/pool/main/r/rex/rex_1.0.1_$(dpkg --print-architecture).deb\"\necho \"$sum  $deb\" | sha256sum -c -\nchmod 644 \"$deb\"\nsudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --allow-downgrades \"$deb\"\nrex version | grep -x 'rex 1.0.1'",
-      "requires": [
-        "curl"
-      ]
+      "requires": ["curl"]
     },
     {
       "name": "mise-tools",
       "run": "set -eu\nexport PATH=\"$HOME/.local/bin:$PATH\"\ncurl --proto '=https' --tlsv1.2 --retry 3 -fsSL https://mise.run | MISE_VERSION=v2026.11.10 MISE_INSTALL_PATH=\"$HOME/.local/bin/mise\" sh\n# Biome and openrpc-linter start through `env node`.\nmise use --global node@24 bun@1.4.2 just@1.59.0 usage@7.5.0 yq@4.53.6\n# Link the binaries so every shell finds them without mise activation.\nfor tool in node npm npx bun just usage yq; do ln -sf \"$(mise which \"$tool\")\" \"$HOME/.local/bin/$tool\"; done\nln -sf bun \"$HOME/.local/bin/bunx\"",
-      "requires": [
-        "curl"
-      ]
+      "requires": ["curl"]
     },
     {
       "name": "bun-install",
