@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Coding agents and their shared tooling for the Kamino dev box. Every part is safe to rerun.
-#   usage: bash kamino/dev-tools.sh secrets|github|agents|plugins|brain|sync|pool
+#   usage: bash kamino/dev-tools.sh secrets|github|agents|plugins|brain|sync|hooks|agy_mcp|pool
 # Credentials come from the Doppler config that DOPPLER_TOKEN (or this box's saved token) can read.
 set -euo pipefail
 umask 022
@@ -57,6 +57,7 @@ agents() {
     ln -sf "$HOME/.opencode/bin/opencode" "$bin/opencode"
   fi
   command -v pi >/dev/null || npm install --global --prefix "$HOME/.local" --ignore-scripts --silent @earendil-works/pi-coding-agent
+  command -v mcp-remote >/dev/null || npm install --global --prefix "$HOME/.local" --ignore-scripts --silent mcp-remote@0.20.0
   command -v rtk >/dev/null || fetch https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh | sh
   mkdir -p "$HOME/.pi/agent/extensions" # brain finds Pi by this folder
   local tool
@@ -84,7 +85,7 @@ plugins() {
   done
 }
 
-# Full home-one checkout (brain lives inside it), its Python packages, guard hooks, hc and the kb settings.
+# Full home-one checkout (brain lives inside it), its Python packages, hc and the kb settings.
 brain() {
   local key pair
   for key in credential.helper credential.https://github.com.helper credential.https://github.com.usehttppath; do
@@ -93,7 +94,6 @@ brain() {
   git -C "$home_one" sparse-checkout disable
   git -C "$home_one" pull --quiet --ff-only
   "$python" -m pip install --quiet --user --break-system-packages -r "$brain/requirements.txt"
-  "$python" "$brain/tools/guards/install.py"
   ln -sfn "$HOME/.local/state/kamino/mount-guest/hc" "$bin/hc" # the copy Kamino keeps at the core's version
   mkdir -p "$HOME/.config/kb"
   for pair in kb-config.json:kb-config.global.json MODEL-CHOICES.md:kb-model-choices.md; do
@@ -149,6 +149,68 @@ UNIT
   systemctl --user daemon-reload
   systemctl --user enable --now brain-main-sync.timer
   systemctl --user start brain-main-sync.service
+  agy_mcp
+  hooks
+}
+
+# Brain's full hook set, the same installer the laptop uses. Kamino's own hook step wires only part of it.
+hooks() {
+  "$python" "$brain/tools/guards/sync-device-hooks.py" --apply --trust --no-disk-hygiene --rtk-bin "$bin/rtk"
+  # Kamino's step already added its own copies of some hooks. Keep brain's managed one, which sets a timeout.
+  "$python" - <<'PY'
+import json, os, re
+from pathlib import Path
+home = Path.home()
+def save(path, data):
+    tmp = path.with_name(path.name + ".new")
+    tmp.touch(mode=0o600)
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, path)
+def script(hook):
+    found = re.findall(r"[\w-]+\.(?:py|sh)\b", hook.get("command", ""))
+    return found[-1] if found else None
+for path in (home / ".claude/settings.json", home / ".codex/hooks.json"):
+    data = json.loads(path.read_text())
+    for groups in data["hooks"].values():
+        managed = {script(h) for g in groups for h in g["hooks"] if "timeout" in h} - {None}
+        for group in groups:
+            group["hooks"] = [h for h in group["hooks"] if "timeout" in h or script(h) not in managed]
+        groups[:] = [g for g in groups if g["hooks"]]
+    save(path, data)
+path = home / ".gemini/config/hooks.json"
+data = json.loads(path.read_text())
+if {"auto-snapshot", "subagent-gates", "sync-on-edit"} <= data.keys() and data.pop("kamino-hooks", None):
+    save(path, data)
+PY
+  bash "$HOME/.local/state/kamino/agent-policy" final # Codex trusts hooks by position, so refresh that
+}
+
+# Antigravity cannot read a token from the environment, so each server runs through mcp-remote, which can.
+# The file holds variable names, never values.
+agy_mcp() {
+  printf '%s\n' '#!/usr/bin/env bash' 'set -a; . "$HOME/.kamino/env"; set +a' 'exec "$HOME/.local/bin/mcp-remote" "$@"' > "$bin/mcp-env-remote"
+  chmod 755 "$bin/mcp-env-remote"
+  "$python" - "$brain/mcp.yaml" "$bin/mcp-env-remote" <<'PY'
+import json, os, sys, yaml
+from pathlib import Path
+servers = yaml.safe_load(open(sys.argv[1]))["servers"]
+path = Path.home() / ".gemini/config/mcp_config.json"
+text = path.read_text() if path.exists() else ""
+config = json.loads(text) if text.strip() else {}
+for name in ["agent-content", "context7", "exa", "jina"]:
+    server = servers[name]
+    headers = {k: "${%s}" % v["fromEnv"] for k, v in server.get("headers", {}).items()}
+    if "bearerToken" in server:
+        headers["Authorization"] = "Bearer ${%s}" % server["bearerToken"]["fromEnv"]
+    args = [server["url"], "--transport", "http-only"]
+    for key, value in headers.items():
+        args += ["--header", f"{key}:{value}"]
+    config.setdefault("mcpServers", {})[name] = {"command": sys.argv[2], "args": args}
+tmp = path.with_name("mcp_config.json.new")
+tmp.touch(mode=0o600)
+tmp.write_text(json.dumps(config, indent=2) + "\n")
+os.replace(tmp, path)
+PY
 }
 
 # Claude and Codex use the shared accounts on home-one. Needs Tailscale, which a person approves once per box.
@@ -167,6 +229,6 @@ pool() {
 }
 
 case "${1:-}" in
-  secrets | github | agents | plugins | brain | sync | pool) "$1" ;;
+  secrets | github | agents | plugins | brain | sync | hooks | agy_mcp | pool) "$1" ;;
   *) sed -n '2,4p' "$0" >&2; exit 2 ;;
 esac
