@@ -6,7 +6,7 @@
     },
     {
       "name": "apt-tools",
-      "run": "set -eu\nsudo -n apt-get update -qq\nsudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential jq lua5.1 python3 ripgrep unzip\nluac5.1 -v"
+      "run": "set -eu\nsudo -n apt-get update -qq\nsudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential docker-buildx docker-compose-v2 docker.io jq lua5.1 python3 python3-pip ripgrep shellcheck unzip\nluac5.1 -v\nsudo -n usermod -aG docker \"$(id -un)\""
     },
     {
       "name": "rex",
@@ -15,12 +15,36 @@
     },
     {
       "name": "mise-tools",
-      "run": "set -eu\nexport PATH=\"$HOME/.local/bin:$PATH\"\ncurl --proto '=https' --tlsv1.2 --retry 3 -fsSL https://mise.run | MISE_VERSION=v2026.11.10 MISE_INSTALL_PATH=\"$HOME/.local/bin/mise\" sh\n# Biome and openrpc-linter start through `env node`.\nmise use --global node@24 bun@1.4.2 just@1.59.0 usage@7.5.0 yq@4.53.6\n# Link the binaries so every shell finds them without mise activation.\nfor tool in node npm npx bun just usage yq; do ln -sf \"$(mise which \"$tool\")\" \"$HOME/.local/bin/$tool\"; done\nln -sf bun \"$HOME/.local/bin/bunx\"",
+      "run": "set -eu\nexport PATH=\"$HOME/.local/bin:$PATH\"\ncurl --proto '=https' --tlsv1.2 --retry 3 -fsSL https://mise.run | MISE_VERSION=v2026.11.10 MISE_INSTALL_PATH=\"$HOME/.local/bin/mise\" sh\n# Biome and openrpc-linter start through `env node`.\nmise use --global node@24 bun@1.4.2 just@1.59.0 usage@7.5.0 yq@4.53.6 actionlint@1.7.12 doppler@3.77.1\n# Link the binaries so every shell finds them without mise activation.\nfor tool in node npm npx bun just usage yq actionlint doppler; do ln -sf \"$(mise which \"$tool\")\" \"$HOME/.local/bin/$tool\"; done\nln -sf bun \"$HOME/.local/bin/bunx\"",
       "requires": ["curl"]
     },
     {
       "name": "bun-install",
       "run": "set -eu\nexport PATH=\"$HOME/.local/bin:$PATH\"\nbun install --frozen-lockfile"
+    },
+    {
+      "name": "dev-secrets",
+      "run": "bash kamino/dev-tools.sh secrets"
+    },
+    {
+      "name": "github-account",
+      "run": "bash kamino/dev-tools.sh github"
+    },
+    {
+      "name": "coding-agents",
+      "run": "bash kamino/dev-tools.sh agents"
+    },
+    {
+      "name": "agent-plugins",
+      "run": "bash kamino/dev-tools.sh plugins"
+    },
+    {
+      "name": "brain-tools",
+      "run": "bash kamino/dev-tools.sh brain"
+    },
+    {
+      "name": "inference-pool",
+      "run": "bash kamino/dev-tools.sh pool"
     }
   ],
   "checks": [
@@ -31,11 +55,22 @@
     {
       "name": "check-repo",
       "run": "set -eu\nexport PATH=\"$HOME/.local/bin:$PATH\"\nbun run lint\nbun run typecheck\nbash scripts/check-workflows.sh"
+    },
+    {
+      "name": "agent-sync",
+      "run": "set -eu\nbash kamino/dev-tools.sh sync\nfor dir in .claude/skills .agents/skills .config/opencode/skills .pi/agent/skills .gemini/config/skills; do test -f \"$HOME/$dir/kb-run/SKILL.md\"; done\nls \"$HOME/.claude/agents\" | grep -q code-reviewer"
     }
   ],
   "workspace": {
     "role": "client",
     "multiplexer": "herdr",
     "ttlMinutes": 0
+  },
+  "secrets": ["DOPPLER_TOKEN"],
+  "agents": {
+    "model": {
+      "opencode": "openrouter/deepseek/deepseek-v4.1-flash-1214",
+      "pi": "openrouter/deepseek/deepseek-v4.1-flash-1017"
+    }
   }
 }

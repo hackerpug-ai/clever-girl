@@ -21,3 +21,6 @@ coverage/
 .kb-run-outcome/
 .gate-evidence/
 .gate-judge/
+
+# Pi keeps its own state here
+.pi/
